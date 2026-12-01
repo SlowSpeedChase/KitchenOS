@@ -209,51 +209,61 @@ and every stale server reports as fresh.
 
 ## 2. MCP tools
 
-15 tools, registered once in `mcp_server.py` (implementations in
+20 tools, defined once in `mcp_server.py` (`TOOLS`; implementations in
 `lib/mcp_tools.py`, which wraps the HTTP API above plus the Things 3 URL
-scheme). All tools except `create_things_task` require the API server to be
-running (`localhost:5001/health`); they return a fixed "API server is not
-running" message otherwise.
+scheme) and served two ways:
+
+- **Local** — `python mcp_server.py` (stdio, Claude Desktop): all 20 tools.
+- **Remote** — `remote_mcp_server.py serve` (Streamable HTTP + OAuth, claude.ai /
+  Claude app custom connector, `com.kitchenos.mcp-remote`): the 18 tools marked
+  **R** below. See `docs/OPERATIONS.md` → "Remote MCP connector".
+
+Every tool carries MCP annotations: 🔍 = `readOnlyHint: true`; ✏️ = changes
+data (`destructiveHint` on removals and cooks). All tools except
+`create_things_task` require the API (`/health`); they return a fixed "API
+server is not running" message otherwise. Tools taking `week` default to the
+current ISO week. `KITCHENOS_MCP_API_BASE` overrides the loopback API base
+(scratch testing).
 
 ### Recipes
 
-| Tool | Signature | Purpose |
-|------|-----------|---------|
-| `extract_recipe` | `(url: str)` | Extract a recipe from a YouTube URL and save it. Calls `POST /extract`. |
-| `save_recipe` | `(recipe_name, ingredients: list[dict], instructions: list[dict], description="", servings=4, cuisine=None, protein=None, dish_type=None, difficulty=None, prep_time=None, cook_time=None)` | Save a recipe that came up in conversation (not from YouTube). Calls `POST /api/recipes/save`. |
-| `search_recipes` | `(query=None, cuisine=None, protein=None)` | Search the recipe library by name/cuisine/protein. Calls `GET /api/recipes` and filters client-side. |
-| `get_recipe` | `(name: str)` | Full recipe details. Calls `GET /api/recipes/<name>`. |
+| Tool | | Signature | Purpose |
+|------|-|-----------|---------|
+| `search_recipes` | 🔍 R | `(query=None, cuisine=None, protein=None, ingredient=None, limit=50)` | Search by name/short name, cuisine, protein, or an ingredient substring (`GET /api/recipes[?ingredient=]`). |
+| `find_recipes_by_ingredients` | 🔍 R | `(ingredients: list[str], limit=15)` | Rank recipes by shared ingredients. `POST /api/recipes/by-ingredients`. |
+| `get_recipe` | 🔍 R | `(name: str)` | Full recipe details. `GET /api/recipes/<name>`. |
+| `save_recipe` | ✏️ R | `(recipe_name, ingredients: list[dict], instructions: list[dict], description="", servings=4, cuisine=None, protein=None, dish_type=None, difficulty=None, prep_time=None, cook_time=None)` | Save a recipe from conversation. `POST /api/recipes/save`. |
+| `extract_recipe` | ✏️ R | `(url: str)` | Extract + save from a video/recipe URL. `POST /extract`. Waits 45 s, then reports "still extracting" while the worker finishes (clients time out long before the API's 5-minute bound). |
 
-### Meal plans
+### Meal plans & shopping lists
 
-| Tool | Signature | Purpose |
-|------|-----------|---------|
-| `get_meal_plan` | `(week: str)` | View a week's meal plan. Calls `GET /api/meal-plan/<week>`. |
-| `update_meal_plan` | `(week: str, days: list[dict])` | Modify a week's meal plan; each day has `breakfast`/`lunch`/`dinner`, each meal is `null` or `{name, servings}`. Calls `PUT /api/meal-plan/<week>`. |
-| `generate_shopping_list` | `(week: str)` | Generate a shopping list from a meal plan. Calls `POST /generate-shopping-list`. |
-| `send_to_reminders` | `(week: str)` | Push a shopping list to Apple Reminders. Calls `POST /send-to-reminders`. |
+| Tool | | Signature | Purpose |
+|------|-|-----------|---------|
+| `get_meal_plan` | 🔍 R | `(week=None)` | View a week's plan. `GET /api/meal-plan/<week>`. |
+| `get_shopping_list` | 🔍 R | `(week=None)` | Saved list rows with checked state. `GET /api/shopping-list/saved/<week>`. |
+| `preview_shopping_list` | 🔍 R | `(week=None)` | Need-to-buy vs. inventory matches, nothing saved. `POST /api/shopping-list/preview`. |
+| `generate_shopping_list` | ✏️ R | `(week=None)` | Generate and save the list. `POST /generate-shopping-list`. |
+| `check_off_shopping_item` | ✏️ R | `(item, checked=True, week=None)` | Check/uncheck one row, matched by id, exact text, or a unique substring. Optimistic: `POST …/saved/<week>/completion` with the list's current `content_hash`. |
+| `send_to_reminders` | ✏️ R | `(week=None)` | `POST /send-to-reminders` (native destination rules apply; a missing destination is reported, never bypassed). |
+| `update_meal_plan` | ✏️ local | `(week, days)` | Legacy `PUT /api/meal-plan/<week>`. **Not remote**: it writes scale-less Markdown over ledger cooks. |
 
-### Inventory
+### Inventory & cooking
 
-| Tool | Signature | Purpose |
-|------|-----------|---------|
-| `add_to_inventory` | `(items: list[dict], trip: dict = None)` | Batch add — items may carry optional `unit_price`/`line_total`; optional `trip` `{date, store, total, source_id, source}` records into the price ledger, but a supplied trip needs a nonempty string `source_id`. Calls `POST /api/inventory/add`. |
-| `list_inventory` | `(category: str = None, location: str = None)` | List items, with optional filters. Calls `GET /api/inventory`. |
-| `remove_from_inventory` | `(name: str, location: str = None)` | Remove an item (used up). Calls `POST /api/inventory/remove`. |
-| `update_inventory_item` | `(name: str, quantity: float, location: str = None)` | Adjust quantity (e.g. 0.5 for half-used). Calls `POST /api/inventory/update`. |
-
-### Waste reduction / cooking
-
-| Tool | Signature | Purpose |
-|------|-----------|---------|
-| `use_it_up` | `(limit: int = 10)` | Suggest recipes that use up food about to expire ("what can I make to use up what's expiring?"). Staples excluded. Calls `GET /api/use-it-up`. |
-| `cook_recipe` | `(recipe: str, servings: float = 1.0)` | Mark a recipe cooked — subtracts its non-staple ingredients from inventory so partial-package leftovers stay accurate. Calls `POST /api/cook`. |
+| Tool | | Signature | Purpose |
+|------|-|-----------|---------|
+| `list_inventory` | 🔍 R | `(category=None, location=None)` | Inventory / pantry view. `GET /api/inventory`. |
+| `use_it_up` | 🔍 R | `(limit=10)` | Recipes that use expiring food. `GET /api/use-it-up`. |
+| `cook_now` | 🔍 R | `(limit=10)` | Cookable-now recipes per group, with what's missing. `GET /api/cook-now`. |
+| `add_to_inventory` | ✏️ R | `(items: list[dict], trip: dict = None)` | Batch add; optional `trip` records prices (nonempty `source_id` required). `POST /api/inventory/add`. |
+| `update_inventory_item` | ✏️ R | `(name, quantity, location=None)` | Set quantity. `POST /api/inventory/update`. |
+| `remove_from_inventory` | ✏️ R | `(name, location=None)` | Remove (used up). `POST /api/inventory/remove`. |
+| `cook_recipe` | ✏️ R | `(recipe, servings=1.0)` | Mark cooked; decrements non-staples. `POST /api/cook`. |
 
 ### Other
 
-| Tool | Signature | Purpose |
-|------|-----------|---------|
-| `create_things_task` | `(title: str, notes: str = None)` | Create a Things 3 task via the `things:///add` URL scheme. Local-only, no API call. |
+| Tool | | Signature | Purpose |
+|------|-|-----------|---------|
+| `create_things_task` | ✏️ local | `(title, notes=None)` | Things 3 via `things:///add`. Not remote (opens a URL on the Mac). |
 
 ## 3. Siri / App Intents surface
 

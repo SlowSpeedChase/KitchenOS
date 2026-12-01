@@ -526,6 +526,52 @@ Run before changing `lib/command/decider.DEFAULT_MODEL` or any prompt in that fi
 
 ---
 
+### Remote MCP connector (claude.ai / Claude app)
+
+`remote_mcp_server.py` serves the MCP tools over Streamable HTTP at
+`https://<mac>.ts.net:10000/mcp` so claude.ai's servers can call them without a
+local session. Pieces:
+
+- **Server**: `com.kitchenos.mcp-remote` LaunchAgent → `127.0.0.1:8765` only.
+  Logs: `~/Library/Logs/KitchenOS/mcp-remote.log`. Process title
+  `kitchenos-mcp-remote` (so `pkill -f kitchenos-api` never matches it — and
+  never use that pattern anyway).
+- **Public HTTPS**: Tailscale Funnel on **10000** (Caddy owns 443/8443 on this
+  host; Funnel only offers 443/8443/10000). Only that port is public; the
+  gateway and API stay tailnet-only.
+  `tailscale funnel --bg --https=10000 http://127.0.0.1:8765` (persists across
+  reboots); check with `tailscale funnel status`; remove with
+  `tailscale funnel --https=10000 off`.
+- **Auth**: OAuth 2.1 + PKCE + dynamic client registration (`lib/mcp_oauth.py`).
+  Redirects allowlisted to Claude's callbacks (+ loopback for the Inspector).
+  Sign-in is a passphrase page; 5 wrong tries lock it for 15 minutes. State and
+  the scrypt hash live in `~/Library/Application Support/KitchenOS MCP/state`
+  (0700). Access tokens 1 h, refresh 30 d (rotating).
+
+Operator commands (from the staged release):
+
+```bash
+cd "$HOME/Library/Application Support/KitchenOS MCP/current"
+KITCHENOS_MCP_STATE_DIR="$HOME/Library/Application Support/KitchenOS MCP/state" \
+  ~/Dev/KitchenOS/.venv/bin/python remote_mcp_server.py set-passphrase   # or: status | revoke-all
+```
+
+**Deploy** a merged commit (never a worktree): from a checkout,
+`scripts/deploy_remote_mcp.sh <full-sha>` — refuses SHAs not on `origin/main`,
+`git archive`s into `releases/<sha>`, repoints `current`, renders
+`ops/com.kitchenos.mcp-remote.plist`, and re-bootstraps only that label, then
+waits for `/healthz`. It never touches `com.kitchenos.api`. Python defaults to
+`~/Dev/KitchenOS/.venv` (`KITCHENOS_MCP_PYTHON` overrides).
+
+**Testing without real data**: run `api_server` against copies
+(`KITCHENOS_VAULT`, `KITCHENOS_DB`, `KITCHENOS_ITEM_ALIASES`,
+`KITCHENOS_STORAGE_TABLE`, bound to 127.0.0.1, Reminders stubbed), then
+`remote_mcp_server.py serve` with `KITCHENOS_MCP_PUBLIC_URL=http://localhost:<port>`
+and `KITCHENOS_MCP_API_BASE` pointing at it. Drive it with
+`npx @modelcontextprotocol/inspector --cli <url>/mcp --transport http --header "Authorization: Bearer …"`.
+For stdio, pass env with `--cli -e KEY=VAL` — the Inspector does **not**
+inherit your shell environment, so without `-e` a local server hits the live API.
+
 ## 2. LaunchAgents (all 9)
 
 All 9 agents use the labels below. The API can be deployed through the reviewed

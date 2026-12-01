@@ -1,0 +1,193 @@
+"""Remote MCP server: tool exposure, annotations, and the HTTP surface."""
+import asyncio
+from unittest.mock import patch
+
+import pytest
+from starlette.testclient import TestClient
+
+import mcp_server
+from lib.mcp_oauth import set_passphrase
+from remote_mcp_server import build_app
+
+PUBLIC = "https://kitchen.example.ts.net:10000"
+
+READ_ONLY = {"search_recipes", "find_recipes_by_ingredients", "get_recipe", "get_meal_plan",
+             "get_shopping_list", "preview_shopping_list", "list_inventory", "use_it_up", "cook_now"}
+WRITES = {"save_recipe", "extract_recipe", "generate_shopping_list", "check_off_shopping_item",
+          "send_to_reminders", "add_to_inventory", "update_inventory_item", "remove_from_inventory",
+          "cook_recipe"}
+
+
+def _tools(server):
+    return {t.name: t for t in asyncio.run(server.list_tools())}
+
+
+class TestToolExposure:
+    def test_remote_set_is_exact(self):
+        assert set(_tools(mcp_server.build_server(remote=True))) == READ_ONLY | WRITES
+
+    def test_local_keeps_everything(self):
+        assert set(_tools(mcp_server.mcp)) == READ_ONLY | WRITES | {"update_meal_plan", "create_things_task"}
+
+    def test_every_exclusion_has_a_reason(self):
+        excluded = {fn.__name__ for fn, _, remote in mcp_server.TOOLS if not remote}
+        assert excluded == set(mcp_server.REMOTE_EXCLUDED_REASONS)
+
+    @pytest.mark.parametrize("name", sorted(READ_ONLY))
+    def test_read_only_annotated(self, name):
+        assert _tools(mcp_server.mcp)[name].annotations.readOnlyHint is True
+
+    @pytest.mark.parametrize("name", sorted(WRITES))
+    def test_writes_annotated(self, name):
+        assert _tools(mcp_server.mcp)[name].annotations.readOnlyHint is False
+
+
+class TestNewTools:
+    def test_week_defaults_to_current(self):
+        assert mcp_server._week(None).count("-W") == 1
+        assert mcp_server._week(" 2026-W07 ") == "2026-W07"
+
+    @patch("mcp_server._require_api", return_value=None)
+    @patch("mcp_server._get_saved_shopping_list")
+    def test_get_shopping_list_lists_unchecked_first(self, saved, _):
+        saved.return_value = {"rows": [{"text": "eggs", "completed": True},
+                                       {"text": "rice", "completed": False}], "content_hash": "h"}
+        out = mcp_server.get_shopping_list("2026-W49")
+        assert out.index("[ ] rice") < out.index("[x] eggs") and "1 to buy, 1 checked off" in out
+
+    @patch("mcp_server._require_api", return_value=None)
+    @patch("mcp_server._search_recipes")
+    def test_search_caps_and_passes_ingredient(self, search, _):
+        search.return_value = [{"name": f"R{i}"} for i in range(5)]
+        out = mcp_server.search_recipes(ingredient="tofu", limit=2)
+        search.assert_called_once_with(query=None, cuisine=None, protein=None, ingredient="tofu")
+        assert "Found 5" in out and "3 more" in out
+
+
+class TestCheckOff:
+    DOC = {"week": "2026-W49", "content_hash": "a" * 64, "rows": [
+        {"id": "gen:aaa", "text": "4 garlic cloves", "completed": False},
+        {"id": "gen:bbb", "text": "1 garlic bulb", "completed": False},
+        {"id": "gen:ccc", "text": "2 limes", "completed": False}]}
+
+    @patch("lib.mcp_tools.requests.post")
+    @patch("lib.mcp_tools.get_saved_shopping_list")
+    def test_unique_substring_posts_hash_and_row(self, saved, post):
+        from lib.mcp_tools import set_shopping_item_checked
+        saved.return_value = self.DOC
+        post.return_value.json.return_value = {"rows": []}
+        result = set_shopping_item_checked("2026-W49", "lime")
+        body = post.call_args.kwargs["json"]
+        assert result == {"status": "updated", "item": "2 limes", "checked": True}
+        assert body["row_id"] == "gen:ccc" and body["expected_hash"] == "a" * 64 and body["completed"] is True
+
+    @patch("lib.mcp_tools.requests.post")
+    @patch("lib.mcp_tools.get_saved_shopping_list")
+    def test_ambiguous_refuses(self, saved, post):
+        from lib.mcp_tools import set_shopping_item_checked
+        saved.return_value = self.DOC
+        result = set_shopping_item_checked("2026-W49", "garlic")
+        assert "2 rows" in result["error"] and post.call_count == 0
+
+    @patch("lib.mcp_tools.requests.post")
+    @patch("lib.mcp_tools.get_saved_shopping_list")
+    def test_exact_text_beats_substring(self, saved, post):
+        from lib.mcp_tools import set_shopping_item_checked
+        saved.return_value = self.DOC
+        post.return_value.json.return_value = {"rows": []}
+        assert set_shopping_item_checked("2026-W49", "4 GARLIC CLOVES")["item"] == "4 garlic cloves"
+
+    @patch("lib.mcp_tools.requests.post")
+    @patch("lib.mcp_tools.get_saved_shopping_list")
+    def test_conflict_surfaces(self, saved, post):
+        from lib.mcp_tools import set_shopping_item_checked
+        saved.return_value = self.DOC
+        post.return_value.json.return_value = {"error": "changed elsewhere"}
+        assert set_shopping_item_checked("2026-W49", "lime") == {"error": "changed elsewhere"}
+
+
+class TestHttpSurface:
+    @pytest.fixture
+    def client(self, tmp_path):
+        set_passphrase(tmp_path, "correct horse battery")
+        _, _, app = build_app(PUBLIC, 8765, tmp_path)
+        with TestClient(app, base_url=PUBLIC) as c:
+            yield c
+
+    def test_mcp_requires_bearer(self, client):
+        r = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                        headers={"Accept": "application/json, text/event-stream"})
+        assert r.status_code == 401
+        assert "resource_metadata" in r.headers.get("www-authenticate", "")
+
+    def test_bad_bearer_refused(self, client):
+        r = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                        headers={"Authorization": "Bearer nope",
+                                 "Accept": "application/json, text/event-stream"})
+        assert r.status_code == 401
+
+    def test_metadata_advertises_issuer_and_registration(self, client):
+        meta = client.get("/.well-known/oauth-authorization-server").json()
+        assert meta["issuer"].rstrip("/") == PUBLIC
+        assert meta["registration_endpoint"] == f"{PUBLIC}/register"
+        assert "S256" in meta["code_challenge_methods_supported"]
+        prm = client.get("/.well-known/oauth-protected-resource/mcp").json()
+        assert prm["resource"] == f"{PUBLIC}/mcp"
+
+    def test_register_rejects_foreign_redirect(self, client):
+        r = client.post("/register", json={"redirect_uris": ["https://evil.example/cb"],
+                                           "token_endpoint_auth_method": "none"})
+        assert r.status_code == 400
+
+    def test_login_page_cannot_be_framed(self, client):
+        r = client.get("/login?request=unknown")
+        assert r.status_code == 400 and r.headers["x-frame-options"] == "DENY"
+
+    @staticmethod
+    def _token(provider):
+        from tests.test_mcp_oauth import _signed_in
+        return _signed_in(provider)[1].access_token
+
+    def test_valid_token_lists_tools(self, tmp_path):
+        set_passphrase(tmp_path, "correct horse battery")
+        _, provider, app = build_app(PUBLIC, 8765, tmp_path)
+        with TestClient(app, base_url=PUBLIC) as c:
+            r = c.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                       headers={"Authorization": f"Bearer {self._token(provider)}",
+                                "Accept": "application/json, text/event-stream"})
+        assert r.status_code == 200
+        assert {t["name"] for t in r.json()["result"]["tools"]} == READ_ONLY | WRITES
+
+    def test_foreign_host_refused_even_with_token(self, tmp_path):
+        set_passphrase(tmp_path, "correct horse battery")
+        _, provider, app = build_app(PUBLIC, 8765, tmp_path)
+        with TestClient(app, base_url="https://attacker.example") as c:
+            r = c.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                       headers={"Authorization": f"Bearer {self._token(provider)}",
+                                "Accept": "application/json, text/event-stream"})
+        assert r.status_code == 421
+
+    def test_public_url_must_be_origin(self, tmp_path):
+        with pytest.raises(SystemExit):
+            build_app(PUBLIC + "/mcp", 8765, tmp_path)
+
+
+class TestExtract:
+    @patch("mcp_server._require_api", return_value=None)
+    @patch("mcp_server._extract_recipe", return_value={"status": "success", "recipe": "Soup"})
+    def test_fast_extract_reports_saved(self, *_):
+        assert mcp_server.extract_recipe("https://x") == "Recipe saved: Soup"
+
+    @patch("mcp_server._require_api", return_value=None)
+    def test_slow_extract_returns_still_running(self, _, monkeypatch):
+        import threading
+        gate = threading.Event()
+        monkeypatch.setattr(mcp_server, "EXTRACT_WAIT_S", 0.05)
+        monkeypatch.setattr(mcp_server, "_extract_recipe", lambda url: gate.wait(2) or {"status": "success", "recipe": "x"})
+        assert "Still extracting" in mcp_server.extract_recipe("https://x")
+        gate.set()
+
+    @patch("mcp_server._require_api", return_value=None)
+    @patch("mcp_server._extract_recipe", return_value={"status": "error", "message": "FutureWarning: You are using Python"})
+    def test_warning_only_reads_as_probably_duplicate(self, *_):
+        assert "already" in mcp_server.extract_recipe("https://x")

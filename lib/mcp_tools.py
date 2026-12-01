@@ -1,11 +1,14 @@
 """MCP tool implementations — wraps KitchenOS Flask API and Things 3."""
 
+import os
 import subprocess
+import uuid
 from urllib.parse import quote
 
 import requests
 
-API_BASE = "http://localhost:5001"
+# Loopback by default; KITCHENOS_MCP_API_BASE points a test server at a scratch API.
+API_BASE = os.environ.get("KITCHENOS_MCP_API_BASE", "http://localhost:5001")
 
 
 def check_api_health() -> bool:
@@ -35,17 +38,24 @@ def save_recipe(recipe_data: dict) -> dict:
         return {"status": "error", "message": f"API request failed: {e}"}
 
 
-def search_recipes(query: str = None, cuisine: str = None, protein: str = None) -> list:
-    """Search recipe library. Filters client-side from cached index."""
+def search_recipes(query: str = None, cuisine: str = None, protein: str = None,
+                   ingredient: str = None) -> list:
+    """Search recipe library. Filters client-side from cached index.
+
+    ``ingredient`` is matched server-side (``GET /api/recipes?ingredient=``).
+    ``query`` matches the recipe name or its short display name.
+    """
+    params = {"ingredient": ingredient} if ingredient else None
     try:
-        r = requests.get(f"{API_BASE}/api/recipes", timeout=10)
+        r = requests.get(f"{API_BASE}/api/recipes", params=params, timeout=10)
         recipes = r.json()
     except requests.exceptions.RequestException:
         return []
 
     if query:
         q = query.lower()
-        recipes = [rec for rec in recipes if q in rec.get("name", "").lower()]
+        recipes = [rec for rec in recipes
+                   if q in rec.get("name", "").lower() or q in (rec.get("display_name") or "").lower()]
     if cuisine:
         c = cuisine.lower()
         recipes = [rec for rec in recipes if (rec.get("cuisine") or "").lower() == c]
@@ -199,3 +209,82 @@ def cook_recipe(recipe: str, servings: float = 1.0) -> dict:
         return r.json()
     except requests.exceptions.RequestException as e:
         return {"error": str(e), "consumed": []}
+
+
+def find_recipes_by_ingredients(ingredients: list, limit: int = 15) -> dict:
+    """Rank recipes by how many of the given ingredients they share."""
+    try:
+        r = requests.post(f"{API_BASE}/api/recipes/by-ingredients",
+                          json={"ingredients": ingredients, "limit": limit}, timeout=30)
+        return r.json()
+    except requests.exceptions.RequestException as e:
+        return {"error": f"API request failed: {e}"}
+
+
+def cook_now(limit: int = 10) -> dict:
+    """Recipes ranked by how much of what they need is already on hand."""
+    try:
+        r = requests.get(f"{API_BASE}/api/cook-now", params={"limit": limit}, timeout=30)
+        return r.json()
+    except requests.exceptions.RequestException as e:
+        return {"error": f"API request failed: {e}", "recipes": []}
+
+
+def get_saved_shopping_list(week: str) -> dict:
+    """The week's saved shopping list note: rows with ids and checked state."""
+    try:
+        r = requests.get(f"{API_BASE}/api/shopping-list/saved/{quote(week)}", timeout=10)
+        return r.json()
+    except requests.exceptions.RequestException as e:
+        return {"error": f"API request failed: {e}"}
+
+
+def preview_shopping_list(week: str) -> dict:
+    """What the week's plan would need to buy, compared to inventory. Writes nothing."""
+    try:
+        r = requests.post(f"{API_BASE}/api/shopping-list/preview",
+                          json={"week": week, "use_pantry": True}, timeout=30)
+        return r.json()
+    except requests.exceptions.RequestException as e:
+        return {"error": f"API request failed: {e}"}
+
+
+def set_shopping_item_checked(week: str, item: str, checked: bool = True) -> dict:
+    """Check (or uncheck) one row of the saved shopping list.
+
+    ``item`` is a row id (``gen:…``/``manual:…``) or text that identifies exactly
+    one row (case-insensitive; an exact text match wins over a substring match).
+    The write is optimistic: it carries the list's current content hash, so an
+    edit made elsewhere in between is refused (409) rather than overwritten.
+    """
+    doc = get_saved_shopping_list(week)
+    if "error" in doc:
+        return doc
+    rows = doc.get("rows", [])
+    needle = item.strip().lower()
+    matches = [r for r in rows if r.get("id") == item.strip()]
+    if not matches:
+        matches = [r for r in rows if (r.get("text") or "").strip().lower() == needle]
+    if not matches:
+        matches = [r for r in rows if needle and needle in (r.get("text") or "").lower()]
+    if not matches:
+        return {"error": f"No shopping list row matches '{item}'"}
+    if len(matches) > 1:
+        return {"error": f"'{item}' matches {len(matches)} rows; be more specific",
+                "candidates": [r.get("text") for r in matches[:10]]}
+    row = matches[0]
+    if not row.get("id"):
+        return {"error": f"Row '{row.get('text')}' has no stable id yet; open the list in KitchenOS once"}
+    try:
+        r = requests.post(
+            f"{API_BASE}/api/shopping-list/saved/{quote(week)}/completion",
+            json={"row_id": row["id"], "completed": bool(checked),
+                  "expected_hash": doc["content_hash"], "operation_id": str(uuid.uuid4())},
+            timeout=15,
+        )
+        result = r.json()
+    except requests.exceptions.RequestException as e:
+        return {"error": f"API request failed: {e}"}
+    if "error" in result:
+        return result
+    return {"status": "updated", "item": row.get("text"), "checked": bool(checked)}
