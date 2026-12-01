@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- TEMPLATE — rendered and installed by scripts/deploy_remote_mcp.sh; do not load directly.
+     __ROOT__ = ~/Library/Application Support/KitchenOS MCP, __LOG__ = ~/Library/Logs/KitchenOS/mcp-remote.log -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.kitchenos.mcp-remote</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>__ROOT__/bin/KitchenOS · Remote MCP</string>
+		<string>serve</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+		<key>KITCHENOS_MCP_PUBLIC_URL</key>
+		<string>__PUBLIC_URL__</string>
+		<key>KITCHENOS_MCP_PORT</key>
+		<string>__PORT__</string>
+		<key>KITCHENOS_MCP_STATE_DIR</key>
+		<string>__ROOT__/state</string>
+		<key>PYTHONUNBUFFERED</key>
+		<string>1</string>
+	</dict>
+	<key>WorkingDirectory</key>
+	<string>__ROOT__/current</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>StandardOutPath</key>
+	<string>__LOG__</string>
+	<key>StandardErrorPath</key>
+	<string>__LOG__</string>
+</dict>
+</plist>

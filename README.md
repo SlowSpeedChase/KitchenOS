@@ -337,7 +337,8 @@ KitchenOS/
 ├── extract_recipe.py      # Recipe extraction entry point
 ├── main.py                # Video/page data fetcher
 ├── api_server.py          # Flask API (com.kitchenos.api LaunchAgent)
-├── mcp_server.py           # MCP server exposing KitchenOS to Claude Desktop
+├── mcp_server.py           # MCP tools (stdio for Claude Desktop; shared with the remote server)
+├── remote_mcp_server.py    # Remote MCP connector: Streamable HTTP + OAuth (claude.ai)
 ├── lib/                    # Core modules (paths, inventory DB, nutrition, tasks, ...)
 ├── prompts/                 # AI prompts
 ├── templates/                # Markdown formatters
