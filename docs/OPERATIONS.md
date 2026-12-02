@@ -554,6 +554,19 @@ local session. Pieces:
   the scrypt hash live in `~/Library/Application Support/KitchenOS MCP/state`
   (0700). Access tokens 1 h, refresh 30 d (rotating).
 
+- **Personal tools** (targets, schedule, food log) read and write the vault
+  directly — `lib/food_log.py`, `lib/my_schedule.py` — not through the API:
+  - `My Macros.md` frontmatter: `calories`, `protein`, `carbs`, `fat`, `fiber`, `water_oz`.
+  - `My Schedule.md` frontmatter `cook_minutes_mon` … `cook_minutes_sun`, plus a
+    "Fixed commitments" bullet list; merged with the synced planning calendar (fresh < 6 h).
+  - `Food Log/YYYY-MM-DD.md`: the `## Entries` table, `## Notes` bullets and
+    `water_oz` are the source of truth (edit them in Obsidian); frontmatter totals
+    are recomputed on every write; other `##` sections are kept. Free-text foods
+    are estimated with the recipe nutrition engine (FDC) and stored with a
+    confidence; unmatched lines are left for Claude's estimate (`claude-estimate`).
+  - The deploy script passes only `KITCHENOS_VAULT` / `KITCHENOS_DB` (read from the
+    API's `private/api.env`) into the service; the MCP process never loads an env file.
+
 Operator commands (from the staged release):
 
 ```bash

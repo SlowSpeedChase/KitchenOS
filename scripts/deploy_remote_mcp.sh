@@ -13,7 +13,10 @@
 #
 # Env: KITCHENOS_MCP_PUBLIC_URL (default https://<this Mac's MagicDNS name>; sign-in on :10000),
 #      KITCHENOS_MCP_PORT (default 8765),
-#      KITCHENOS_MCP_PYTHON (default ~/Dev/KitchenOS/.venv/bin/python — already has mcp/uvicorn).
+#      KITCHENOS_MCP_PYTHON (default ~/Dev/KitchenOS/.venv/bin/python — already has mcp/uvicorn),
+#      KITCHENOS_VAULT / KITCHENOS_DB (default: the live API's values from
+#      ~/Library/Application Support/KitchenOS/private/api.env — only these two keys are
+#      read; the MCP process never loads that file, so no API keys reach it).
 # Only starts/restarts com.kitchenos.mcp-remote; never touches com.kitchenos.api.
 set -euo pipefail
 
@@ -28,6 +31,11 @@ LABEL="com.kitchenos.mcp-remote"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 
 [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "need a full 40-char sha" >&2; exit 2; }
+API_ENV="$HOME/Library/Application Support/KitchenOS/private/api.env"
+_env_key() { [[ -f "$API_ENV" ]] && sed -n "s/^$1=//p" "$API_ENV" | tail -1 | sed -e "s/^['\"]//" -e "s/['\"]$//"; }
+VAULT="${KITCHENOS_VAULT:-$(_env_key KITCHENOS_VAULT)}"
+DB="${KITCHENOS_DB:-$(_env_key KITCHENOS_DB)}"
+[[ -d "$VAULT" && -f "$DB" ]] || { echo "vault ($VAULT) or db ($DB) not found — set KITCHENOS_VAULT/KITCHENOS_DB" >&2; exit 2; }
 git -C "$REPO" fetch -q origin main
 git -C "$REPO" merge-base --is-ancestor "$SHA" origin/main \
   || { echo "$SHA is not on origin/main — deploy only reviewed, merged commits" >&2; exit 2; }
@@ -56,7 +64,7 @@ SH
 chmod 755 "$SHIM"
 
 sed -e "s#__ROOT__#$ROOT#g" -e "s#__PUBLIC_URL__#$KITCHENOS_MCP_PUBLIC_URL#g" \
-    -e "s#__PORT__#$PORT#g" -e "s#__LOG__#$LOG#g" \
+    -e "s#__PORT__#$PORT#g" -e "s#__LOG__#$LOG#g" -e "s#__VAULT__#$VAULT#g" -e "s#__DB__#$DB#g" \
     "$REL/ops/$LABEL.plist" > "$PLIST.tmp"
 plutil -lint "$PLIST.tmp" >/dev/null && mv "$PLIST.tmp" "$PLIST"
 echo "staged $SHA → $ROOT/current; plist $PLIST; public $KITCHENOS_MCP_PUBLIC_URL/mcp"
@@ -65,6 +73,9 @@ echo "staged $SHA → $ROOT/current; plist $PLIST; public $KITCHENOS_MCP_PUBLIC_
 DOMAIN="gui/$(id -u)"
 if launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; then
   launchctl bootout "$DOMAIN/$LABEL" || true
+  # bootout returns before the job is gone; bootstrapping too early fails with
+  # "Bootstrap failed: 5: Input/output error".
+  for _ in $(seq 1 40); do launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1 || break; sleep 0.25; done
 fi
 launchctl bootstrap "$DOMAIN" "$PLIST"
 for _ in $(seq 1 20); do
