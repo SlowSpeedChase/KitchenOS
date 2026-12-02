@@ -5,6 +5,8 @@ writer verifies per-object ownership and the exact title/fields hash at apply.
 """
 
 from __future__ import annotations
+
+from contextlib import closing
 from datetime import datetime, timezone
 import json
 from threading import RLock
@@ -56,7 +58,7 @@ def _owner(context=None, *, active=False, conn=None):
 
 def configured() -> bool:
     """Disconnected/paused native integrations remain configured; no fallback."""
-    with db.connect() as conn:
+    with closing(db.connect()) as conn, conn:
         return (
             conn.execute("SELECT 1 FROM apple_bridge WHERE id=1").fetchone() is not None
         )
@@ -158,7 +160,7 @@ def _recover():
     conflicts = recover_note_edits()
     for adapter in ADAPTERS.values():
         conflicts.extend(adapter.recover_pending())
-    with db.connect() as conn:
+    with closing(db.connect()) as conn, conn:
         records = [
             dict(r)
             for r in conn.execute(
@@ -167,14 +169,14 @@ def _recover():
         ]
     for record in records:
         item = store.get_item(record["token"])
-        with db.connect() as conn:
+        with closing(db.connect()) as conn, conn:
             resolved = conn.execute(
                 "SELECT 1 FROM apple_conflicts WHERE token=? AND field='source_recovery' AND status='resolved'",
                 (item.token,),
             ).fetchone()
         if not resolved:
             _conflict(item, "source_recovery")
-    with db.connect() as conn:
+    with closing(db.connect()) as conn, conn:
         resolutions = [
             dict(r)
             for r in conn.execute(
@@ -199,7 +201,7 @@ def _recover():
 
 
 def _scopes():
-    with db.connect() as conn:
+    with closing(db.connect()) as conn, conn:
         return [
             dict(r)
             for r in conn.execute("SELECT * FROM apple_scopes ORDER BY domain,week")
@@ -306,7 +308,7 @@ def _queue_new(unavailable=()):
             or _block_retained(item)
         ):
             continue
-        with db.connect() as conn:
+        with closing(db.connect()) as conn, conn:
             last = store._row(conn, item.token)["last_observation"]
             last = json.loads(last) if last else {}
             if last.get("availability") == "unavailable" or (
@@ -359,7 +361,7 @@ def update_scope(request):
 
 
 def _report(**changes):
-    with db.connect() as conn:
+    with closing(db.connect()) as conn, conn:
         owner = conn.execute("SELECT * FROM apple_bridge WHERE id=1").fetchone()
         observations = conn.execute(
             "SELECT item.revision,item.last_observation FROM apple_items AS item "
@@ -408,7 +410,7 @@ def _report(**changes):
 
 
 def status():
-    with db.connect() as conn:
+    with closing(db.connect()) as conn, conn:
         owner = conn.execute("SELECT * FROM apple_bridge WHERE id=1").fetchone()
         conflicts = [
             dict(r)
@@ -470,7 +472,7 @@ def work(context: BridgeContext) -> dict:
         _recover()
         unavailable = _refresh()
         _queue_new(unavailable)
-        with db.connect() as conn:
+        with closing(db.connect()) as conn, conn:
             retries = [
                 {
                     "request_id": r["request_id"],
@@ -562,7 +564,7 @@ def _recover_first_save(context, item, observation):
     """
     if item.common_fields is not None or item.locator is not None:
         return item
-    with db.connect() as conn:
+    with closing(db.connect()) as conn, conn:
         rows = conn.execute(
             "SELECT payload FROM apple_operations WHERE token=? AND generation=? "
             "AND revision=? AND action='upsert' AND status='pending' "
@@ -598,7 +600,7 @@ def _resolved_export(item):
     The operation and resolved conflict are durable intent, not a new common
     value. A fresh observation must still match the evidence the user chose.
     """
-    with db.connect() as conn:
+    with closing(db.connect()) as conn, conn:
         operations = conn.execute(
             "SELECT payload FROM apple_operations WHERE token=? AND generation=? "
             "AND revision=? AND action='upsert' AND status='pending'",
@@ -647,7 +649,7 @@ def _apply_observation(observation, request_id, context):
     if item.state in {"history", "conflict", "suppressed"}:
         return
     if item.state == "retired":
-        with db.connect() as conn:
+        with closing(db.connect()) as conn, conn:
             if conn.execute(
                 "SELECT 1 FROM apple_conflicts WHERE token=? AND field='retired_unavailable' "
                 "AND status='open'",
@@ -691,7 +693,7 @@ def _apply_observation(observation, request_id, context):
     item = _recover_first_save(context, item, observation)
     resolution = _resolved_export(item)
     item = _record_observation(item, observation)
-    with db.connect() as conn:
+    with closing(db.connect()) as conn, conn:
         common_title = store._row(conn, item.token)["common_title"]
     if item.state == "retired":
         if observation.fields.get("completed"):
@@ -737,7 +739,7 @@ def _apply_observation(observation, request_id, context):
             return
         # Exact desired state may be a saved update whose ack was lost. Normal
         # equality reconciliation can advance common without another write.
-    with db.connect() as conn:
+    with closing(db.connect()) as conn, conn:
         if conn.execute(
             "SELECT 1 FROM apple_conflicts WHERE token=? AND field='recovery' AND status='open'",
             (item.token,),
@@ -808,7 +810,7 @@ def observe(
     payload = canonical_json([o.to_dict() for o in observations])
     with _LOCK:
         _owner(context, active=True)
-        with db.connect() as conn:
+        with closing(db.connect()) as conn, conn:
             old = conn.execute(
                 "SELECT * FROM apple_requests WHERE request_id=?", (request_id,)
             ).fetchone()
@@ -833,7 +835,7 @@ def observe(
                 return _available_operations(unavailable, cached)
         else:
             # Validate the whole incoming batch before recovery/import or any writes.
-            with db.connect() as conn:
+            with closing(db.connect()) as conn, conn:
                 for observation in observations:
                     row = store._row(conn, observation.token)
                     store._current(conn, row)
@@ -923,7 +925,7 @@ def acknowledge(context: BridgeContext, operation_id: str, result: dict) -> Sync
         raise InvalidPayload("Operation path mismatch")
     with _LOCK:
         _owner(context, active=True)
-        with db.connect() as conn:
+        with closing(db.connect()) as conn, conn:
             row = conn.execute(
                 "SELECT * FROM apple_operations WHERE operation_id=?", (operation_id,)
             ).fetchone()
@@ -1187,7 +1189,7 @@ def enqueue(domain, week):
             _recover()
             unavailable = _refresh()
             _queue_new(unavailable)
-    with db.connect() as conn:
+    with closing(db.connect()) as conn, conn:
         count = conn.execute(
             "SELECT COUNT(*) FROM apple_operations o JOIN apple_items i ON i.token=o.token "
             "WHERE i.domain=? AND i.week=? AND o.status='pending'",
@@ -1232,7 +1234,7 @@ def item_details(domain, week):
     from .models import validate_scope
 
     validate_scope(domain, week)
-    with db.connect() as conn:
+    with closing(db.connect()) as conn, conn:
         count = conn.execute(
             "SELECT COUNT(*) FROM apple_items WHERE domain=? AND week=?", (domain, week)
         ).fetchone()[0]
@@ -1258,7 +1260,7 @@ def item_details(domain, week):
 
 def conflict_detail(conflict_id):
     _uuid(conflict_id)
-    with db.connect() as conn:
+    with closing(db.connect()) as conn, conn:
         row = conn.execute(
             "SELECT * FROM apple_conflicts WHERE conflict_id=? AND status='open'",
             (conflict_id,),
@@ -1484,7 +1486,7 @@ def resolve_conflict(
         _owner(active=True)
         if _recover_first:
             _recover()
-        with db.connect() as conn:
+        with closing(db.connect()) as conn, conn:
             conflict = conn.execute(
                 "SELECT * FROM apple_conflicts WHERE conflict_id=?", (conflict_id,)
             ).fetchone()
@@ -1506,7 +1508,7 @@ def resolve_conflict(
             "keep_kitchenos",
             "keep_apple",
         }:
-            with db.connect() as conn:
+            with closing(db.connect()) as conn, conn:
                 scope = conn.execute(
                     "SELECT status FROM apple_scopes WHERE domain=? AND week=?",
                     (item.domain, item.week),

@@ -7,6 +7,7 @@ source/file drift leaves a conflict rather than asserting synchronized success.
 
 from __future__ import annotations
 
+from contextlib import closing
 import json
 from uuid import uuid4
 
@@ -237,7 +238,7 @@ def apply(item: SyncItem, patch: dict, operation_id: str) -> SourceItem:
     journal = store.reserve_source_patch(item, patch, operation_id)
     path = shopping_list_path(paths.shopping_lists_dir(), item.week)
     try:
-        with db.connect() as conn:
+        with closing(db.connect()) as conn, conn:
             edit = conn.execute(
                 "SELECT * FROM apple_file_edits WHERE operation_id=?", (operation_id,)
             ).fetchone()
@@ -348,7 +349,7 @@ def resolve(item: SyncItem, choice: str, operation_id: str) -> SourceItem | None
         document = read_shopping_note(item.week)
         row = next((r for r in document.rows if r.id == item.logical_id), None)
         issue = document.issues.get(item.logical_id)
-        with db.connect() as conn:
+        with closing(db.connect()) as conn, conn:
             edit = conn.execute(
                 "SELECT * FROM apple_file_edits WHERE operation_id=?", (operation_id,)
             ).fetchone()
