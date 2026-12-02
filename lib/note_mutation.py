@@ -7,7 +7,7 @@ cannot be recovered or claimed as journaled. Atomic rename is not filesystem CAS
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import fcntl
 import hashlib
 import os
@@ -143,7 +143,7 @@ def mutate_note(
     if not isinstance(operation_id, str) or not operation_id or len(operation_id) > 128:
         raise ValueError("Invalid operation ID")
     with _locked(path):
-        with db.connect() as conn:
+        with closing(db.connect()) as conn, conn:
             previous = conn.execute(
                 "SELECT * FROM apple_file_edits WHERE operation_id=?", (operation_id,)
             ).fetchone()
@@ -195,7 +195,7 @@ def mutate_note(
 
 def recover_note_edits() -> list[str]:
     """Finish pending edits only at their exact before/after image; report drift."""
-    with db.connect() as conn:
+    with closing(db.connect()) as conn, conn:
         pending = list(
             conn.execute(
                 "SELECT * FROM apple_file_edits WHERE status='pending' ORDER BY created_at, rowid"

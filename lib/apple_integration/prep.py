@@ -6,6 +6,7 @@ changes are journal metadata only: they never move cooks, plans or task IDs.
 
 from __future__ import annotations
 
+from contextlib import closing
 from datetime import date
 import json
 
@@ -161,7 +162,7 @@ def apply(item: SyncItem, patch: dict, operation_id: str) -> SourceItem:
     path = task_extractor._sidecar_path(item.week)
     try:
         with mutation_lock(path):
-            with db.connect() as conn:
+            with closing(db.connect()) as conn, conn:
                 edit = conn.execute(
                     "SELECT * FROM apple_file_edits WHERE operation_id=?",
                     (operation_id,),
@@ -210,7 +211,7 @@ def apply(item: SyncItem, patch: dict, operation_id: str) -> SourceItem:
                 )
                 if not result["success"]:
                     raise RevisionConflict("Prep task was removed")
-                with db.connect() as conn:
+                with closing(db.connect()) as conn, conn:
                     written_hash = conn.execute(
                         "SELECT after_hash FROM apple_file_edits WHERE operation_id=?",
                         (operation_id,),
