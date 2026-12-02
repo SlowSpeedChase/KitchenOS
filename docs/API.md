@@ -245,6 +245,8 @@ current ISO week. `KITCHENOS_MCP_API_BASE` overrides the loopback API base
 | `generate_shopping_list` | ✏️ R | `(week=None)` | Generate and save the list. `POST /generate-shopping-list`. |
 | `check_off_shopping_item` | ✏️ R | `(item, checked=True, week=None)` | Check/uncheck one row, matched by id, exact text, or a unique substring. Optimistic: `POST …/saved/<week>/completion` with the list's current `content_hash`. |
 | `send_to_reminders` | ✏️ R | `(week=None)` | `POST /send-to-reminders` (native destination rules apply; a missing destination is reported, never bypassed). |
+| `add_meal_to_plan` | ✏️ R | `(recipe, date, meal="dinner", servings_made=None, leftovers: list[dict]=None, notes=None)` | Ledger-only: `POST /api/cooks` (exact recipe name required; near misses are suggested, nothing written), then `POST /api/placements` per leftover `{date, meal, count?}`. A double-tap returns the existing cook. |
+| `remove_meal_from_plan` | 🗑 R | `(date, meal, recipe=None)` | Cook slot → `DELETE /api/cooks/<id>` (leftovers too); leftover slot → `DELETE /api/placements/<id>`. Never removes a cooked meal. |
 | `update_meal_plan` | ✏️ local | `(week, days)` | Legacy `PUT /api/meal-plan/<week>`. **Not remote**: it writes scale-less Markdown over ledger cooks. |
 
 ### Inventory & cooking
@@ -258,6 +260,19 @@ current ISO week. `KITCHENOS_MCP_API_BASE` overrides the loopback API base
 | `update_inventory_item` | ✏️ R | `(name, quantity, location=None)` | Set quantity. `POST /api/inventory/update`. |
 | `remove_from_inventory` | ✏️ R | `(name, location=None)` | Remove (used up). `POST /api/inventory/remove`. |
 | `cook_recipe` | ✏️ R | `(recipe, servings=1.0)` | Mark cooked; decrements non-staples. `POST /api/cook`. |
+
+### Nutrition, schedule & food log (vault, not API)
+
+| Tool | | Signature | Purpose |
+|------|-|-----------|---------|
+| `get_nutrition_targets` | 🔍 R | `()` | `My Macros.md`: calories, protein, carbs, fat, fiber, water_oz. |
+| `get_schedule` | 🔍 R | `(start_date=None, days=7)` | `My Schedule.md` cook minutes + synced planning calendar (workouts flagged). |
+| `get_food_log` | 🔍 R | `(date=None, end_date=None)` | `Food Log/YYYY-MM-DD.md`, totals vs targets, ≤31 days. |
+| `log_food` | ✏️ R | `(food, meal_slot, date, time, items, recipe, recipe_servings, calories…fiber, confidence, notes, skipped)` | Caller estimate > recipe × servings > FDC engine on `items`. |
+| `update_food_log_entry` | ✏️ R | `(entry_id, date=None, …)` | Only passed fields change. |
+| `delete_food_log_entry` | 🗑 R | `(entry_id, date=None)` | |
+| `log_water` | ✏️ R | `(ounces, date=None, mode="add")` | |
+| `add_food_log_note` | ✏️ R | `(note, date=None, time=None)` | Day-level note. |
 
 ### Other
 
