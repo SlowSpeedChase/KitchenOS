@@ -28,6 +28,7 @@ import json
 import logging
 import os
 import sys
+import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -35,6 +36,77 @@ DEFAULT_STATE_DIR = "~/Library/Application Support/KitchenOS MCP/state"
 CLAUDE_ORIGINS = ["https://claude.ai", "https://claude.com"]
 
 log = logging.getLogger("kitchenos.mcp_remote")
+access_log = logging.getLogger("kitchenos.mcp_remote.access")
+
+_METADATA_PREFIXES = ("/.well-known/oauth-authorization-server", "/.well-known/oauth-protected-resource")
+
+
+class PublicEdge:
+    """ASGI wrapper for what the SDK app can't express.
+
+    1. **Exact issuer.** RFC 8414 §3.3 requires the metadata ``issuer`` to equal
+       the issuer the client derived. Clients that go straight to authorization-
+       server metadata derive it from the MCP URL's origin (no trailing slash),
+       but pydantic's AnyHttpUrl serialises the SDK's issuer as ``origin/``.
+       claude.ai stops at that mismatch and reports "Couldn't reach". Both
+       metadata documents are rewritten to the bare origin so every discovery
+       path agrees.
+    2. **Access log.** One line per request: method, path (never the query —
+       it carries login request ids), status, ms, forwarded client, User-Agent.
+    """
+
+    def __init__(self, app, issuer: str):
+        self.app = app
+        self.issuer = issuer.rstrip("/")
+
+    def _fix(self, body: bytes) -> bytes:
+        try:
+            doc = json.loads(body)
+        except ValueError:
+            return body
+        if isinstance(doc.get("issuer"), str):
+            doc["issuer"] = doc["issuer"].rstrip("/")
+        if isinstance(doc.get("authorization_servers"), list):
+            doc["authorization_servers"] = [u.rstrip("/") if isinstance(u, str) else u
+                                            for u in doc["authorization_servers"]]
+        return json.dumps(doc, separators=(",", ":")).encode()
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        start = time.monotonic()
+        path = scope.get("path", "")
+        headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
+        rewrite = scope.get("method") == "GET" and path.startswith(_METADATA_PREFIXES)
+        status = {"code": 0}
+        held = {"start": None, "body": b""}
+
+        async def _send(message):
+            if message["type"] == "http.response.start":
+                status["code"] = message["status"]
+                if rewrite and message["status"] == 200:
+                    held["start"] = message
+                    return
+            elif message["type"] == "http.response.body" and held["start"] is not None:
+                held["body"] += message.get("body", b"")
+                if message.get("more_body"):
+                    return
+                body = self._fix(held["body"])
+                start_msg = held["start"]
+                start_msg["headers"] = [(k, v) for k, v in start_msg["headers"]
+                                        if k.lower() != b"content-length"] + [
+                    (b"content-length", str(len(body)).encode())]
+                await send(start_msg)
+                await send({"type": "http.response.body", "body": body})
+                return
+            await send(message)
+
+        try:
+            await self.app(scope, receive, _send)
+        finally:
+            access_log.info("%s %s %s %dms client=%s ua=%s", scope.get("method"), path, status["code"],
+                            (time.monotonic() - start) * 1000,
+                            headers.get("x-forwarded-for", "-"), headers.get("user-agent", "-")[:120])
 
 
 def state_dir() -> Path:
@@ -109,7 +181,7 @@ def build_app(public_url: str, port: int, state: Path, allow_loopback: bool = Tr
     async def healthz(_: Request):
         return PlainTextResponse("ok")
 
-    return server, provider, server.streamable_http_app()
+    return server, provider, PublicEdge(server.streamable_http_app(), public_url)
 
 
 def cmd_serve(_args) -> int:
@@ -130,8 +202,9 @@ def cmd_serve(_args) -> int:
     except ImportError:
         pass
     # proxy_headers off: Funnel's X-Forwarded-* must not be trusted for anything.
+    # access_log off: PublicEdge writes the richer line (timestamp, UA, client).
     uvicorn.run(app, host="127.0.0.1", port=port, proxy_headers=False, log_level="info",
-                server_header=False)
+                server_header=False, access_log=False)
     return 0
 
 
