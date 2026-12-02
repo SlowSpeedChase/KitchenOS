@@ -53,6 +53,9 @@ SECTIONS = [
             ("🥘", "Cook Now", "/cook-now",
              "what you could cook right now, ranked by how much you already "
              "have; filter by meal type to drop desserts"),
+            ("➕", "Add a recipe", "/add-recipe",
+             "paste a cooking-video or recipe link; it's extracted and saved "
+             "to the vault"),
             ("✨", "New recipes", "/recent",
              "what the extraction pipeline has landed lately, newest first, "
              "grouped by the day it arrived"),
@@ -66,6 +69,9 @@ SECTIONS = [
             ("🖨️", "Print this week", "/print/week",
              "one printable page — the week's plan, macros vs targets, shopping "
              "list, and do-ahead prep, for the fridge"),
+            ("📒", "Cooking packet", "/cooking-packet",
+             "this week's recipes as one packet for the counter (?week= for "
+             "another week)"),
         ],
     ),
     (

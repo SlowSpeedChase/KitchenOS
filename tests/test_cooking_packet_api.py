@@ -170,7 +170,9 @@ def test_print_missing_links_to_builder_and_requires_single_week(client):
     assert missing.status_code == 404 and 'Build cooking packet' in missing.text
     assert '/cooking-packet?week=2026-W40' in missing.text
     for path in ('/cooking-packet', '/print/cooking-packet'):
-        assert client.get(path).status_code == 400
+        # No ?week= now means this week (the Home page links the bare path);
+        # two weeks is still a client bug.
+        assert client.get(path).status_code != 400
         assert client.get(path+'?week=2026-W40&week=2026-W41').status_code == 400
 
 

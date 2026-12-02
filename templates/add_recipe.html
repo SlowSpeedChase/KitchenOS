@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>KitchenOS · Add a Recipe</title>
+    <meta name="theme-color" content="#f4ede3" media="(prefers-color-scheme: light)">
+    <meta name="theme-color" content="#0f1116" media="(prefers-color-scheme: dark)">
+    <link rel="stylesheet" href="/static/tokens.css">
+    <link rel="stylesheet" href="/static/kitchenos.css">
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+            background: var(--bg);
+            background-image: var(--dots);
+            background-size: var(--dot-size) var(--dot-size);
+            color: var(--ink);
+            min-height: 100vh;
+            padding: 24px;
+            max-width: 640px;
+            margin: 0 auto;
+        }
+        header { margin-bottom: 20px; }
+        h1 { font-size: 24px; font-weight: 700; }
+        .sub { color: var(--muted); font-size: 14px; margin-top: 4px; }
+        .card {
+            background: var(--surface);
+            border: 1px solid var(--line);
+            border-radius: 14px;
+            padding: 18px;
+        }
+        label { display: block; font-size: 14px; font-weight: 600; margin-bottom: 8px; }
+        input[type=url] {
+            width: 100%; font: inherit; font-size: 16px; /* 16px: no iOS zoom on focus */
+            padding: 12px; border: 1px solid var(--line); border-radius: 10px;
+            background: var(--surface); color: var(--ink);
+        }
+        input[type=url]:focus-visible, button:focus-visible, a:focus-visible {
+            outline: 2px solid var(--app-kitchenos); outline-offset: 2px;
+        }
+        .row { display: flex; gap: 10px; margin-top: 12px; flex-wrap: wrap; }
+        button {
+            font: inherit; font-weight: 600; cursor: pointer;
+            border: none; border-radius: 10px; padding: 12px 20px; min-height: 44px;
+            background: var(--app-kitchenos); color: var(--text-on-accent);
+        }
+        button.secondary { background: var(--raised); color: var(--ink); }
+        button:disabled { opacity: .5; cursor: progress; }
+        #status { margin-top: 16px; font-size: 15px; line-height: 1.45; }
+        #status:empty { display: none; }
+        #status.working { color: var(--muted); }
+        #status.ok { color: var(--done); font-weight: 600; }
+        #status.error { color: var(--alert); }
+        #status a { color: inherit; }
+        .hint { color: var(--muted); font-size: 13px; margin-top: 14px; }
+    </style>
+</head>
+<body>
+    <header>
+        <h1>Add a recipe</h1>
+        <p class="sub">Paste a cooking-video or recipe link. KitchenOS extracts it and saves it to your vault.</p>
+    </header>
+
+    <form class="card" id="add-form" novalidate>
+        <label for="url">Recipe link</label>
+        <input type="url" id="url" name="url" inputmode="url" autocomplete="off" autocapitalize="off"
+               spellcheck="false" placeholder="https://www.youtube.com/watch?v=…" required>
+        <div class="row">
+            <button type="submit" id="submit">Add recipe</button>
+            <button type="button" class="secondary" id="paste" hidden>Paste</button>
+        </div>
+        <p id="status" role="status" aria-live="polite"></p>
+        <p class="hint">Extraction usually takes 1–3 minutes. Keep this page open until it finishes.</p>
+    </form>
+
+    <script>
+    (() => {
+        const form = document.getElementById('add-form');
+        const input = document.getElementById('url');
+        const submit = document.getElementById('submit');
+        const paste = document.getElementById('paste');
+        const status = document.getElementById('status');
+
+        const fromQuery = new URLSearchParams(location.search).get('url');
+        if (fromQuery) input.value = fromQuery;
+
+        if (navigator.clipboard && navigator.clipboard.readText) {
+            paste.hidden = false;
+            paste.addEventListener('click', async () => {
+                try { input.value = (await navigator.clipboard.readText()).trim(); input.focus(); }
+                catch { setStatus('error', 'Couldn’t read the clipboard. Paste into the box instead.'); }
+            });
+        }
+
+        function setStatus(kind, text, recipe) {
+            status.className = kind;
+            status.textContent = text;
+            if (recipe) {
+                const a = document.createElement('a');
+                a.href = '/recipe/' + encodeURIComponent(recipe);
+                a.textContent = 'Open ' + recipe;
+                status.append(' ', a);
+            }
+        }
+
+        function validUrl(value) {
+            try { const u = new URL(value); return u.protocol === 'https:' || u.protocol === 'http:'; }
+            catch { return false; }
+        }
+
+        form.addEventListener('submit', async (event) => {
+            event.preventDefault();
+            const url = input.value.trim();
+            if (!validUrl(url)) {
+                setStatus('error', 'That doesn’t look like a link. It should start with https://');
+                input.focus();
+                return;
+            }
+            submit.disabled = true;
+            submit.textContent = 'Adding…';
+            setStatus('working', 'Extracting the recipe. This usually takes 1–3 minutes.');
+            try {
+                const res = await fetch('/extract', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ url }),
+                });
+                let data = {};
+                try { data = await res.json(); } catch { /* non-JSON error page */ }
+                if (res.ok && data.status === 'success') {
+                    setStatus('ok', 'Saved.', data.recipe);
+                    input.value = '';
+                } else if (res.status === 504) {
+                    setStatus('error', 'It took longer than 5 minutes and stopped. Try again, or try a different link to the same recipe.');
+                } else {
+                    const msg = (data.message || data.error || '').split('\n').filter(Boolean).pop() || '';
+                    setStatus('error', 'Couldn’t add that recipe.' + (msg ? ' ' + msg : '')
+                        + ' It may already be in your vault; check Recent.');
+                }
+            } catch {
+                setStatus('error', 'Lost the connection to KitchenOS. The recipe may still be saving; check Recent in a few minutes.');
+            } finally {
+                submit.disabled = false;
+                submit.textContent = 'Add recipe';
+            }
+        });
+    })();
+    </script>
+</body>
+</html>
