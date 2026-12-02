@@ -11,7 +11,7 @@
 #     state/            OAuth db + passphrase hash (0700; never touched by deploys)
 #   ~/Library/Logs/KitchenOS/mcp-remote.log
 #
-# Env: KITCHENOS_MCP_PUBLIC_URL (default https://<this Mac's MagicDNS name>:10000),
+# Env: KITCHENOS_MCP_PUBLIC_URL (default https://<this Mac's MagicDNS name>; sign-in on :10000),
 #      KITCHENOS_MCP_PORT (default 8765),
 #      KITCHENOS_MCP_PYTHON (default ~/Dev/KitchenOS/.venv/bin/python — already has mcp/uvicorn).
 # Only starts/restarts com.kitchenos.mcp-remote; never touches com.kitchenos.api.
@@ -35,7 +35,7 @@ git -C "$REPO" merge-base --is-ancestor "$SHA" origin/main \
 
 if [[ -z "${KITCHENOS_MCP_PUBLIC_URL:-}" ]]; then
   DNS="$(tailscale status --self --json | "$PY" -c 'import json,sys;print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')"
-  KITCHENOS_MCP_PUBLIC_URL="https://$DNS:10000"
+  KITCHENOS_MCP_PUBLIC_URL="https://$DNS"
 fi
 
 REL="$ROOT/releases/$SHA"

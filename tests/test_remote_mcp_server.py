@@ -232,3 +232,42 @@ class TestRequestLog:
         assert len(lines) == 1
         assert "GET /login 400" in lines[0] and "Claude-User/1.0" in lines[0]
         assert "SECRET123" not in lines[0]
+
+
+class TestBrowserSignIn:
+    """Claude's servers call 443; the owner's browser signs in on :10000 (443 is Caddy at home)."""
+    ORIGIN = "https://kitchen.example.ts.net"
+
+    def test_default_browser_origin(self):
+        from remote_mcp_server import browser_url_for
+        assert browser_url_for(self.ORIGIN) == self.ORIGIN + ":10000"
+        assert browser_url_for(self.ORIGIN + ":10000/") == self.ORIGIN + ":10000"
+
+    @pytest.fixture
+    def built(self, tmp_path):
+        set_passphrase(tmp_path, "correct horse battery")
+        return build_app(self.ORIGIN, 8765, tmp_path)
+
+    def test_metadata_splits_browser_and_server_endpoints(self, built):
+        with TestClient(built[2], base_url=self.ORIGIN) as c:
+            meta = c.get("/.well-known/oauth-authorization-server").json()
+        assert meta["issuer"] == self.ORIGIN
+        assert meta["authorization_endpoint"] == self.ORIGIN + ":10000/authorize"
+        assert meta["token_endpoint"] == self.ORIGIN + "/token"
+        assert meta["registration_endpoint"] == self.ORIGIN + "/register"
+
+    def test_authorize_sends_browser_to_10000_login(self, built):
+        from tests.test_mcp_oauth import _client, _params, run
+        provider = built[1]
+        client = _client()
+        run(provider.register_client(client))
+        assert run(provider.authorize(client, _params())).startswith(self.ORIGIN + ":10000/login?request=")
+
+    def test_login_page_served_on_browser_host(self, built):
+        with TestClient(built[2], base_url=self.ORIGIN + ":10000") as c:
+            r = c.get("/login?request=unknown")
+        assert r.status_code == 400 and r.headers["x-frame-options"] == "DENY"
+
+    def test_browser_url_must_be_origin(self, tmp_path):
+        with pytest.raises(SystemExit):
+            build_app(self.ORIGIN, 8765, tmp_path, browser_url=self.ORIGIN + ":10000/x")
