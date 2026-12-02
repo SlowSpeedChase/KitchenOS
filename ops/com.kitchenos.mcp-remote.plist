@@ -21,6 +21,10 @@
 		<string>__PORT__</string>
 		<key>KITCHENOS_MCP_STATE_DIR</key>
 		<string>__ROOT__/state</string>
+		<key>KITCHENOS_VAULT</key>
+		<string>__VAULT__</string>
+		<key>KITCHENOS_DB</key>
+		<string>__DB__</string>
 		<key>PYTHONUNBUFFERED</key>
 		<string>1</string>
 	</dict>

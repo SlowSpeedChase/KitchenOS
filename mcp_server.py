@@ -9,8 +9,9 @@ One set of tools, two servers:
 - **Remote** (``remote_mcp_server.py``): Streamable HTTP behind OAuth, for
   claude.ai / Claude app custom connectors. ``REMOTE_TOOLS`` only.
 
-Every tool is a thin formatter over ``lib/mcp_tools.py``, which calls the
-KitchenOS HTTP API on loopback — no kitchen logic lives here.
+Every kitchen tool is a thin formatter over ``lib/mcp_tools.py``, which calls the
+KitchenOS HTTP API on loopback. The personal tools (targets, schedule, food log)
+format ``lib/food_log.py`` / ``lib/my_schedule.py``, which own their vault notes.
 """
 
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeout
@@ -587,6 +588,237 @@ def check_off_shopping_item(item: str, checked: bool = True, week: str = None) -
     return f"{'Checked off' if checked else 'Un-checked'}: {result['item']} ({week})"
 
 
+# ----- Nutrition targets, schedule, food log -----
+# These read/write the vault directly (lib/food_log.py, lib/my_schedule.py) rather
+# than via the HTTP API: the log is new, owned only by these tools, and keeping it
+# off the API adds no unauthenticated write endpoint on the LAN.
+
+def _fl():
+    from lib import food_log
+    return food_log
+
+
+def _fmt_entry(e) -> str:
+    macros = ("—" if e.calories is None else
+              f"{e.calories} kcal, P {e.protein} / C {e.carbs} / F {e.fat}"
+              + (f", fiber {e.fiber}" if e.fiber is not None else "") + " g")
+    conf = "" if e.confidence is None else f", {e.source} conf {e.confidence:.2f}"
+    bits = [f"{e.id} {e.time or '--:--'} {e.slot}: {e.food} — {macros}{conf}"]
+    if e.recipe:
+        bits.append(f"recipe [[{e.recipe}]]")
+    if e.notes:
+        bits.append(f"notes: {e.notes}")
+    return " · ".join(bits)
+
+
+def _fmt_day(day, targets) -> str:
+    fl = _fl()
+    t = day.totals()
+    out = [f"{day.date.isoformat()} ({day.date.strftime('%A')})",
+           fl.totals_line(t, targets)]
+    out += [f"- {_fmt_entry(e)}" for e in sorted(day.entries, key=lambda e: e.time or "99:99")] or ["- (no entries)"]
+    if day.notes:
+        out.append("Day notes: " + "; ".join(day.notes))
+    return "\n".join(out)
+
+
+def _estimate_report(info: dict) -> str:
+    est = info.get("fdc")
+    msg = []
+    if est and est.get("unmatched"):
+        msg.append("FDC could not size: " + ", ".join(est["unmatched"])
+                   + ". If you can estimate those, call update_food_log_entry with calories/protein/carbs/fat"
+                   " (and a confidence) for this entry.")
+    if info.get("recipe_missing_nutrition"):
+        msg.append("That recipe has no nutrition data; pass items or an estimate.")
+    return (" " + " ".join(msg)) if msg else ""
+
+
+def get_nutrition_targets() -> str:
+    """Daily nutrition targets: calories, protein, carbs, fat, fiber (g) and water (oz), from My Macros.md."""
+    t = _fl().load_targets()
+    if not any(v is not None for v in t.values()):
+        return "No targets found (My Macros.md missing or empty)."
+    labels = [("calories", "kcal"), ("protein", "g"), ("carbs", "g"), ("fat", "g"), ("fiber", "g"),
+              ("water_oz", "oz")]
+    lines = [f"- {k.replace('_oz', '')}: {t[k]} {u}" if t[k] is not None else f"- {k.replace('_oz', '')}: not set"
+             for k, u in labels]
+    return "Daily targets (My Macros.md):\n" + "\n".join(lines)
+
+
+def get_schedule(start_date: str = None, days: int = 7) -> str:
+    """Cooking/prep time available per day and fixed commitments (gym etc.) for planning meals.
+
+    Combines My Schedule.md (cook minutes per weekday, standing commitments) with the
+    calendar synced from Apple Calendar (firm vs flexible events; workouts flagged).
+
+    Args:
+        start_date: YYYY-MM-DD; defaults to today.
+        days: how many days (1–14, default 7).
+    """
+    from lib.my_schedule import get_schedule as _get
+    try:
+        s = _get(start_date, days)
+    except ValueError:
+        return "start_date must be YYYY-MM-DD."
+    out = []
+    if not s["schedule_file"]:
+        out.append("Note: My Schedule.md not found — cook minutes unknown.")
+    if not s["calendar_fresh"]:
+        out.append("Note: the calendar copy is stale or missing (synced "
+                   f"{s['calendar_synced_at'] or 'never'}); events below may be incomplete.")
+    if s["standing_commitments"]:
+        out.append("Standing commitments: " + "; ".join(s["standing_commitments"]))
+    for d in s["days"]:
+        cm = "unknown" if d["cook_minutes"] is None else f"{d['cook_minutes']} min"
+        out.append(f"\n{d['date']} {d['weekday']} — cook/prep time: {cm}")
+        for ev in d["events"]:
+            when = "all day" if ev["all_day"] else f"{ev['start']}–{ev['end']}"
+            tag = " [workout]" if ev.get("workout") else ""
+            out.append(f"  - {when} {ev['title']} ({ev['role']}){tag}")
+        if not d["events"]:
+            out.append("  - no calendar events")
+    return "\n".join(out).strip()
+
+
+def log_food(food: str, meal_slot: str = "other", date: str = None, time: str = None,
+             items: list[str] = None, recipe: str = None, recipe_servings: float = None,
+             calories: float = None, protein: float = None, carbs: float = None, fat: float = None,
+             fiber: float = None, confidence: float = None, notes: str = None,
+             skipped: bool = False) -> str:
+    """Log a meal, snack or drink in the daily food log (vault: Food Log/YYYY-MM-DD.md).
+
+    Nutrition, in order of preference: your explicit numbers (stored as claude-estimate
+    with `confidence`, default 0.5) > a linked recipe's per-serving nutrition ×
+    recipe_servings > an FDC estimate from `items`. Pass `items` as quantified lines
+    ("12 oz coffee", "1 tbsp sugar", "1/2 banana"); lines FDC can't size are reported
+    back so you can supply an estimate. Fiber is only stored when you give it.
+
+    Args:
+        food: what was eaten, in plain words.
+        meal_slot: breakfast, lunch, dinner, snack, drink or other.
+        date: YYYY-MM-DD (default today).
+        time: 24-hour HH:MM, approximate is fine.
+        items: quantified food lines for the FDC estimate.
+        recipe: exact KitchenOS recipe name, if it was a recipe.
+        recipe_servings: servings of that recipe eaten (default 1).
+        calories, protein, carbs, fat, fiber: your estimate (g; kcal for calories).
+        confidence: 0–1 for your estimate.
+        notes: how it felt, timing, context.
+        skipped: true to record a skipped meal (logs 0).
+    """
+    fl = _fl()
+    try:
+        entry, info, day = fl.add_entry(
+            date_=date, time=time, slot=meal_slot, food=food, items=items, recipe=recipe,
+            recipe_servings=recipe_servings, calories=calories, protein=protein, carbs=carbs,
+            fat=fat, fiber=fiber, confidence=confidence, notes=notes or "", skipped=skipped)
+    except fl.FoodLogError as exc:
+        return f"Not logged: {exc}"
+    return (f"Logged {entry.id} on {day.date}: {_fmt_entry(entry)}.{_estimate_report(info)}\n"
+            + fl.totals_line(day.totals(), fl.load_targets()))
+
+
+def get_food_log(date: str = None, end_date: str = None) -> str:
+    """Food log entries for a day or a date range (max 31 days), with daily totals vs targets.
+
+    Args:
+        date: YYYY-MM-DD, "today" or "yesterday" (default today). Start of a range.
+        end_date: YYYY-MM-DD for a range (inclusive).
+    """
+    fl = _fl()
+    try:
+        days = fl.read_range(date, end_date)
+    except fl.FoodLogError as exc:
+        return str(exc)
+    targets = fl.load_targets()
+    logged = [d for d in days if d.entries or d.notes or d.water_oz]
+    if not logged:
+        return f"Nothing logged {days[0].date}" + (f" to {days[-1].date}." if len(days) > 1 else ".")
+    out = [_fmt_day(d, targets) for d in logged]
+    if len(logged) > 1:
+        n = len(logged)
+        avg = {k: round(sum((d.totals()[k] or 0) for d in logged) / n)
+               for k in ("calories", "protein", "carbs", "fat")}
+        out.append(f"Average over {n} logged days: {avg['calories']} kcal, P {avg['protein']} / "
+                   f"C {avg['carbs']} / F {avg['fat']} g")
+    return "\n\n".join(out)
+
+
+def update_food_log_entry(entry_id: str, date: str = None, food: str = None, meal_slot: str = None,
+                          time: str = None, items: list[str] = None, recipe: str = None,
+                          recipe_servings: float = None, calories: float = None,
+                          protein: float = None, carbs: float = None, fat: float = None,
+                          fiber: float = None, confidence: float = None, notes: str = None) -> str:
+    """Change a food log entry. Only the fields you pass change.
+
+    Passing `items` (or a new `recipe` without numbers) re-estimates nutrition;
+    passing calories/protein/carbs/fat stores them as your estimate with `confidence`.
+
+    Args:
+        entry_id: e.g. "e2" (from get_food_log).
+        date: the entry's day, YYYY-MM-DD (default today).
+    """
+    fl = _fl()
+    try:
+        entry, info, day = fl.update_entry(
+            date_=date, entry_id=entry_id, food=food, slot=meal_slot, time=time, items=items,
+            recipe=recipe, recipe_servings=recipe_servings, calories=calories, protein=protein,
+            carbs=carbs, fat=fat, fiber=fiber, confidence=confidence, notes=notes)
+    except fl.FoodLogError as exc:
+        return f"Not changed: {exc}"
+    return (f"Updated {entry.id} on {day.date}: {_fmt_entry(entry)}.{_estimate_report(info)}\n"
+            + fl.totals_line(day.totals(), fl.load_targets()))
+
+
+def delete_food_log_entry(entry_id: str, date: str = None) -> str:
+    """Delete one food log entry. Confirm with the user first.
+
+    Args:
+        entry_id: e.g. "e2" (from get_food_log).
+        date: the entry's day, YYYY-MM-DD (default today).
+    """
+    fl = _fl()
+    try:
+        entry, day = fl.delete_entry(date_=date, entry_id=entry_id)
+    except fl.FoodLogError as exc:
+        return f"Not deleted: {exc}"
+    return f"Deleted {entry.id} ({entry.food}) from {day.date}."
+
+
+def log_water(ounces: float, date: str = None, mode: str = "add") -> str:
+    """Record water for a day, in fluid ounces.
+
+    Args:
+        ounces: amount to add (or the day's total with mode="set").
+        date: YYYY-MM-DD (default today).
+        mode: "add" (default) or "set".
+    """
+    fl = _fl()
+    try:
+        day = fl.log_water(date_=date, ounces=ounces, mode=mode)
+    except fl.FoodLogError as exc:
+        return f"Not logged: {exc}"
+    goal = fl.load_targets().get("water_oz")
+    return f"Water on {day.date}: {day.water_oz:g} oz" + (f" of {goal} oz." if goal else ".")
+
+
+def add_food_log_note(note: str, date: str = None, time: str = None) -> str:
+    """Add a day-level note to the food log (symptoms, energy, skipped workout, low water…).
+
+    Args:
+        note: the note.
+        date: YYYY-MM-DD (default today).
+        time: optional 24-hour HH:MM.
+    """
+    fl = _fl()
+    try:
+        day = fl.add_note(date_=date, note=note, time=time)
+    except fl.FoodLogError as exc:
+        return f"Not added: {exc}"
+    return f"Noted on {day.date}: {day.notes[-1]}"
+
+
 # ----- Registry -----
 
 def _ro(title):
@@ -611,6 +843,9 @@ TOOLS = [
     (list_inventory, _ro("List inventory / pantry"), True),
     (use_it_up, _ro("Use it up (expiring food)"), True),
     (cook_now, _ro("What can I cook now"), True),
+    (get_nutrition_targets, _ro("Get nutrition targets"), True),
+    (get_schedule, _ro("Get cooking schedule"), True),
+    (get_food_log, _ro("Get food log"), True),
     # changes data
     (save_recipe, _rw("Save recipe"), True),
     (extract_recipe, _rw("Extract recipe from URL", open_world=True), True),
@@ -621,6 +856,11 @@ TOOLS = [
     (update_inventory_item, _rw("Update inventory quantity", destructive=True, idempotent=True), True),
     (remove_from_inventory, _rw("Remove from inventory", destructive=True, idempotent=True), True),
     (cook_recipe, _rw("Mark recipe cooked", destructive=True), True),
+    (log_food, _rw("Log food"), True),
+    (update_food_log_entry, _rw("Update food log entry", idempotent=True), True),
+    (delete_food_log_entry, _rw("Delete food log entry", destructive=True, idempotent=True), True),
+    (log_water, _rw("Log water"), True),
+    (add_food_log_note, _rw("Add food log note"), True),
     # local only — see REMOTE_EXCLUDED_REASONS
     (update_meal_plan, _rw("Update meal plan", destructive=True), False),
     (create_things_task, _rw("Create Things task", open_world=True), False),
@@ -639,7 +879,9 @@ INSTRUCTIONS = (
     "plans, weekly shopping lists (ISO weeks like 2026-W49; tools default to the current week) "
     "and a kitchen inventory (fridge, freezer, pantry). Prefer the read-only tools to answer "
     "questions. Tools that change data say so in their annotations; confirm with the user "
-    "before removing inventory or marking a recipe cooked."
+    "before removing inventory or marking a recipe cooked. It also holds the user's daily "
+    "nutrition targets, cooking schedule (time per day, gym and other commitments) and a food "
+    "log; use them to plan meals that fit the day, and confirm before deleting a log entry."
 )
 
 

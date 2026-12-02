@@ -12,10 +12,12 @@ from remote_mcp_server import build_app
 PUBLIC = "https://kitchen.example.ts.net:10000"
 
 READ_ONLY = {"search_recipes", "find_recipes_by_ingredients", "get_recipe", "get_meal_plan",
-             "get_shopping_list", "preview_shopping_list", "list_inventory", "use_it_up", "cook_now"}
+             "get_shopping_list", "preview_shopping_list", "list_inventory", "use_it_up", "cook_now",
+             "get_nutrition_targets", "get_schedule", "get_food_log"}
 WRITES = {"save_recipe", "extract_recipe", "generate_shopping_list", "check_off_shopping_item",
           "send_to_reminders", "add_to_inventory", "update_inventory_item", "remove_from_inventory",
-          "cook_recipe"}
+          "cook_recipe", "log_food", "update_food_log_entry", "delete_food_log_entry", "log_water",
+          "add_food_log_note"}
 
 
 def _tools(server):
@@ -271,3 +273,11 @@ class TestBrowserSignIn:
     def test_browser_url_must_be_origin(self, tmp_path):
         with pytest.raises(SystemExit):
             build_app(self.ORIGIN, 8765, tmp_path, browser_url=self.ORIGIN + ":10000/x")
+
+
+def test_only_delete_style_food_log_tools_are_destructive():
+    tools = _tools(mcp_server.mcp)
+    assert tools["delete_food_log_entry"].annotations.destructiveHint is True
+    for name in ("log_food", "update_food_log_entry", "log_water", "add_food_log_note"):
+        assert tools[name].annotations.readOnlyHint is False
+        assert tools[name].annotations.destructiveHint is False
