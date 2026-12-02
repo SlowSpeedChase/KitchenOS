@@ -1167,9 +1167,18 @@ def api_cooking_packet_refresh_status(week, operation_id):
 
 
 def _packet_page_week():
-    if len(request.args.getlist('week')) != 1:
+    """The ?week= a packet page was asked for; the current ISO week when none was.
+
+    No week means "this week" — the Home page links to the bare path. Two
+    ``week`` params is still a client bug and stays an error.
+    """
+    weeks = request.args.getlist('week')
+    if not weeks:
+        from lib.plan_week import current_week
+        return current_week()
+    if len(weeks) != 1:
         raise ValueError('one week required')
-    return parse_iso_week(request.args.get('week'))
+    return parse_iso_week(weeks[0])
 
 
 @app.route('/cooking-packet', methods=['GET'])
@@ -1359,6 +1368,11 @@ def extract_recipe():
 
     if not url:
         return jsonify({'error': 'No URL provided'}), 400
+    parts = urlsplit(url.strip()) if isinstance(url, str) else None
+    if parts is None or parts.scheme not in ('http', 'https') or not parts.netloc:
+        msg = 'URL must start with http:// or https://'
+        return jsonify({'status': 'error', 'error': msg, 'message': msg}), 400
+    url = url.strip()
 
     try:
         result = subprocess.run(
@@ -4487,6 +4501,27 @@ def review_page():
 def cook_now_page():
     """What you could cook right now, filterable by meal type."""
     return _serve_page('cook_now.html')
+
+
+@app.route('/add-recipe', methods=['GET'])
+def add_recipe_page():
+    """Paste a recipe/video link; the page POSTs it to /extract and reports back."""
+    return _serve_page('add_recipe.html')
+
+
+@app.route('/nutrition', methods=['GET'])
+def nutrition_page():
+    """Weekly nutrition lives on Plan your week; this path is the Home page's link to it.
+
+    Goes to the *current* week (Plan your week alone defaults to next week).
+    A valid ?week= is passed through; anything else falls back to this week.
+    """
+    from flask import redirect
+    from lib.plan_week import current_week
+    week = request.args.get('week', '')
+    if not re.match(r'^\d{4}-W\d{2}$', week):
+        week = current_week()
+    return redirect(f'/plan-week?week={week}', code=302)
 
 
 @app.route('/receipt-paste', methods=['GET'])

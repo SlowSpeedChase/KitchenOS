@@ -154,6 +154,7 @@ CONTEXT_OTHER = {
     "plan_week.html": "the weekly front door; planner commands run from the planner",
     "prep.html": "today's tasks; no command acts on prep steps",
     "receipt_paste.html": "a paste form",
+    "add_recipe.html": "a paste form; extraction acts on no particular week",
     "recent.html": "a list of new recipes",
     "system_health.html": "operator page",
     "cooking_packet.html": "a printable week view",
