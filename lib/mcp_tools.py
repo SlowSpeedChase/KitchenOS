@@ -288,3 +288,71 @@ def set_shopping_item_checked(week: str, item: str, checked: bool = True) -> dic
     if "error" in result:
         return result
     return {"status": "updated", "item": row.get("text"), "checked": bool(checked)}
+
+
+# ----- meal planner (serving ledger) -----
+# Planner writes go through the ledger API — POST /api/cooks, /api/placements,
+# DELETE /api/cooks/<id>, /api/placements/<id> — never the legacy meal-plan PUT,
+# which rewrites a week without scales (CLAUDE.md: "A cook card moves only
+# through the ledger API").
+
+def _iso_week(date_str: str) -> str:
+    from datetime import date as _d
+    y, w, _ = _d.fromisoformat(date_str).isocalendar()
+    return f"{y}-W{w:02d}"
+
+
+def week_board(week: str) -> dict:
+    try:
+        r = requests.get(f"{API_BASE}/api/week-board/{week}", timeout=15)
+        return r.json()
+    except (requests.exceptions.RequestException, ValueError) as e:
+        return {"error": f"API request failed: {e}"}
+
+
+def plan_cook(recipe: str, date: str, meal: str, servings_produced=None, notes=None) -> dict:
+    body = {"recipe": recipe, "week": _iso_week(date), "date": date, "meal": meal, "scale": 1.0,
+            "initial_placement_count": 1.0}
+    if servings_produced is not None:
+        body["servings_produced"] = float(servings_produced)
+    if notes:
+        body["notes"] = notes
+    try:
+        r = requests.post(f"{API_BASE}/api/cooks", json=body, timeout=30)
+        data = r.json()
+    except (requests.exceptions.RequestException, ValueError) as e:
+        return {"error": f"API request failed: {e}"}
+    if r.status_code >= 400 or "error" in data:
+        return {"error": data.get("error") or f"HTTP {r.status_code}"}
+    data["_duplicate"] = r.status_code == 200
+    return data
+
+
+def place_leftover(cook_id: int, date: str, meal: str, count: float = 1.0) -> dict:
+    try:
+        r = requests.post(f"{API_BASE}/api/placements", timeout=30, json={
+            "cook_id": cook_id, "destination": "slot", "count": float(count), "date": date, "meal": meal})
+        data = r.json()
+    except (requests.exceptions.RequestException, ValueError) as e:
+        return {"error": f"API request failed: {e}"}
+    if r.status_code >= 400 or "error" in data:
+        return {"error": data.get("error") or f"HTTP {r.status_code}"}
+    return data
+
+
+def delete_cook(cook_id: int) -> dict:
+    try:
+        r = requests.delete(f"{API_BASE}/api/cooks/{cook_id}", timeout=30)
+        data = r.json()
+    except (requests.exceptions.RequestException, ValueError) as e:
+        return {"error": f"API request failed: {e}"}
+    return data if r.status_code < 400 else {"error": data.get("error") or f"HTTP {r.status_code}"}
+
+
+def delete_placement(placement_id: int) -> dict:
+    try:
+        r = requests.delete(f"{API_BASE}/api/placements/{placement_id}", timeout=30)
+        data = r.json() if r.content else {}
+    except (requests.exceptions.RequestException, ValueError) as e:
+        return {"error": f"API request failed: {e}"}
+    return data if r.status_code < 400 else {"error": data.get("error") or f"HTTP {r.status_code}"}

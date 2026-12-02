@@ -819,6 +819,131 @@ def add_food_log_note(note: str, date: str = None, time: str = None) -> str:
     return f"Noted on {day.date}: {day.notes[-1]}"
 
 
+# ----- Meal planner (serving ledger) -----
+
+PLAN_MEALS = ("breakfast", "lunch", "snack", "dinner")
+
+
+def _check_slot_args(date_str, meal):
+    from datetime import date as _d
+    try:
+        _d.fromisoformat((date_str or "").strip())
+    except ValueError:
+        return f"Date must be YYYY-MM-DD (got {date_str!r})."
+    if (meal or "").strip().lower() not in PLAN_MEALS:
+        return f"Meal must be one of {', '.join(PLAN_MEALS)} (got {meal!r})."
+    return None
+
+
+def _exact_recipe(name: str):
+    """(exact recipe name, None) or (None, message with close matches)."""
+    name = (name or "").strip()
+    if not name:
+        return None, "Give a recipe name."
+    results = _search_recipes(query=name)
+    names = [r.get("name", "") for r in results]
+    for n in names:
+        if n.lower() == name.lower():
+            return n, None
+    if not names:
+        return None, f"No recipe matches {name!r}. Use search_recipes to find the exact name."
+    return None, (f"No recipe is named exactly {name!r}. Did you mean: "
+                  + "; ".join(names[:5]) + "?")
+
+
+def add_meal_to_plan(recipe: str, date: str, meal: str = "dinner", servings_made: float = None,
+                     leftovers: list[dict] = None, notes: str = None) -> str:
+    """Put a recipe on the meal planner: cooked on `date` for `meal`, optionally with leftovers.
+
+    Uses the planner's own cook ledger (the same path as adding a meal in the app),
+    so existing servings and scales are never overwritten. Confirm the plan with the
+    user first.
+
+    Args:
+        recipe: exact recipe name (use search_recipes if unsure).
+        date: YYYY-MM-DD the dish is cooked and first eaten.
+        meal: breakfast, lunch, snack or dinner (default dinner).
+        servings_made: servings this cook produces (default: the recipe's servings).
+        leftovers: extra servings to eat later, e.g. [{"date": "2026-12-03", "meal": "lunch"}];
+            add "count" for more than one serving in a slot.
+        notes: shown on the planner card (shopping reminders, prep tips).
+    """
+    from lib import mcp_tools as mt
+    if err := _require_api():
+        return err
+    if msg := _check_slot_args(date, meal):
+        return f"Not added: {msg}"
+    for lo in leftovers or []:
+        if not isinstance(lo, dict) or (msg := _check_slot_args(lo.get("date"), lo.get("meal"))):
+            return f"Not added: leftover {lo!r}: {msg or 'needs date and meal'}"
+    name, msg = _exact_recipe(recipe)
+    if msg:
+        return f"Not added: {msg}"
+    cook = mt.plan_cook(name, date.strip(), meal.strip().lower(), servings_made, notes)
+    if "error" in cook:
+        return f"Not added: {cook['error']}"
+    out = [("Already on the plan" if cook.get("_duplicate") else "Added")
+           + f": {name} — {cook['date']} {cook['meal']} (cook #{cook['id']}, makes "
+           f"{cook.get('servings_produced', '?'):g} servings)"]
+    for lo in leftovers or []:
+        p = mt.place_leftover(cook["id"], lo["date"].strip(), lo["meal"].strip().lower(),
+                              float(lo.get("count", 1)))
+        out.append(f"- leftover {lo['date']} {lo['meal']}: "
+                   + (f"not placed ({p['error']})" if "error" in p else "placed"))
+    for hit in cook.get("dislike_hits") or []:
+        out.append(f"Heads up — contains something on the dislike list: {hit.get('item')}")
+    return "\n".join(out)
+
+
+def remove_meal_from_plan(date: str, meal: str, recipe: str = None) -> str:
+    """Take a planned meal off the planner. Confirm with the user first.
+
+    If the slot is where the dish is cooked, the whole cook is removed, leftovers
+    included. If it is a leftover serving, only that serving is removed. A meal
+    already marked cooked is never removed.
+
+    Args:
+        date: YYYY-MM-DD.
+        meal: breakfast, lunch, snack or dinner.
+        recipe: recipe name, when the slot holds more than one dish.
+    """
+    from lib import mcp_tools as mt
+    if err := _require_api():
+        return err
+    if msg := _check_slot_args(date, meal):
+        return f"Not removed: {msg}"
+    date, meal = date.strip(), meal.strip().lower()
+    board = mt.week_board(mt._iso_week(date))
+    if "error" in board:
+        return f"Not removed: {board['error']}"
+    hits = []
+    for cook in board.get("cooks", []):
+        if recipe and cook.get("recipe", "").lower() != recipe.strip().lower():
+            continue
+        for p in cook.get("placements", []):
+            if p.get("destination") == "slot" and p.get("date") == date and p.get("meal") == meal:
+                hits.append((cook, p))
+    if not hits:
+        return f"Nothing planned for {date} {meal}" + (f" named {recipe!r}." if recipe else ".")
+    if len(hits) > 1:
+        return ("More than one dish in that slot: " + "; ".join(c["recipe"] for c, _ in hits)
+                + ". Pass recipe to choose.")
+    cook, p = hits[0]
+    if cook.get("cooked_at"):
+        return f"Not removed: {cook['recipe']} is already marked cooked; change it in the planner."
+    if cook.get("date") == date and cook.get("meal") == meal:
+        leftovers = [q for q in cook.get("placements", []) if q.get("id") != p.get("id")]
+        r = mt.delete_cook(cook["id"])
+        if "error" in r:
+            return f"Not removed: {r['error']}"
+        extra = f" and its {len(leftovers)} leftover/freezer placement(s)" if leftovers else ""
+        return f"Removed {cook['recipe']} from {date} {meal}{extra}."
+    r = mt.delete_placement(p["id"])
+    if "error" in r:
+        return f"Not removed: {r['error']}"
+    return f"Removed the leftover {cook['recipe']} serving from {date} {meal}."
+
+
 # ----- Registry -----
 
 def _ro(title):
@@ -856,6 +981,8 @@ TOOLS = [
     (update_inventory_item, _rw("Update inventory quantity", destructive=True, idempotent=True), True),
     (remove_from_inventory, _rw("Remove from inventory", destructive=True, idempotent=True), True),
     (cook_recipe, _rw("Mark recipe cooked", destructive=True), True),
+    (add_meal_to_plan, _rw("Add meal to plan"), True),
+    (remove_meal_from_plan, _rw("Remove meal from plan", destructive=True), True),
     (log_food, _rw("Log food"), True),
     (update_food_log_entry, _rw("Update food log entry", idempotent=True), True),
     (delete_food_log_entry, _rw("Delete food log entry", destructive=True, idempotent=True), True),
@@ -868,7 +995,8 @@ TOOLS = [
 
 REMOTE_EXCLUDED_REASONS = {
     "update_meal_plan": "Legacy PUT writes scale-less Markdown over ledger-authored cooks, "
-                        "wiping their scales (CLAUDE.md: 'A cook card moves only through the ledger API').",
+                        "wiping their scales (CLAUDE.md: 'A cook card moves only through the ledger API'). "
+                        "Remote clients use add_meal_to_plan / remove_meal_from_plan instead.",
     "create_things_task": "Opens a things:/// URL on the Mac; meaningless from a phone or claude.ai.",
 }
 

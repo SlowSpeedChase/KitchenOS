@@ -17,7 +17,8 @@ READ_ONLY = {"search_recipes", "find_recipes_by_ingredients", "get_recipe", "get
 WRITES = {"save_recipe", "extract_recipe", "generate_shopping_list", "check_off_shopping_item",
           "send_to_reminders", "add_to_inventory", "update_inventory_item", "remove_from_inventory",
           "cook_recipe", "log_food", "update_food_log_entry", "delete_food_log_entry", "log_water",
-          "add_food_log_note"}
+          "add_food_log_note",
+          "add_meal_to_plan", "remove_meal_from_plan"}
 
 
 def _tools(server):
