@@ -529,19 +529,25 @@ Run before changing `lib/command/decider.DEFAULT_MODEL` or any prompt in that fi
 ### Remote MCP connector (claude.ai / Claude app)
 
 `remote_mcp_server.py` serves the MCP tools over Streamable HTTP at
-`https://<mac>.ts.net:10000/mcp` so claude.ai's servers can call them without a
+`https://<mac>.ts.net/mcp` so claude.ai's servers can call them without a
 local session. Pieces:
 
 - **Server**: `com.kitchenos.mcp-remote` LaunchAgent → `127.0.0.1:8765` only.
   Logs: `~/Library/Logs/KitchenOS/mcp-remote.log`. Process title
   `kitchenos-mcp-remote` (so `pkill -f kitchenos-api` never matches it — and
   never use that pattern anyway).
-- **Public HTTPS**: Tailscale Funnel on **10000** (Caddy owns 443/8443 on this
-  host; Funnel only offers 443/8443/10000). Only that port is public; the
-  gateway and API stay tailnet-only.
-  `tailscale funnel --bg --https=10000 http://127.0.0.1:8765` (persists across
-  reboots); check with `tailscale funnel status`; remove with
-  `tailscale funnel --https=10000 off`.
+- **Public HTTPS**: Tailscale Funnel, **path by path, never `/`**:
+  - **443** — what Claude's servers call (they reach no other port):
+    `/mcp`, `/token`, `/register`, `/revoke`,
+    `/.well-known/oauth-authorization-server`, `/.well-known/oauth-protected-resource/mcp`.
+  - **10000** — the sign-in page your browser opens: `/authorize`, `/login`.
+    On the LAN/tailnet, 443 on this host is the Home Gateway's Caddy, so a
+    sign-in page on 443 would 404 from home; Tailscale answers :10000 everywhere.
+    Metadata advertises `authorization_endpoint` on :10000 (`KITCHENOS_MCP_BROWSER_URL`).
+  - Add one path: `tailscale funnel --bg --yes --https=443 --set-path /mcp http://127.0.0.1:8765/mcp`.
+    Remove one: `tailscale funnel --https=443 --set-path /mcp off`. **Never**
+    `--https=443 off` or `--https=10000 off` — Voice Practice shares both ports.
+  - Port map of record: `~/Dev/dotfiles/docs/home-web-gateway.md` → "Port map".
 - **Auth**: OAuth 2.1 + PKCE + dynamic client registration (`lib/mcp_oauth.py`).
   Redirects allowlisted to Claude's callbacks (+ loopback for the Inspector).
   Sign-in is a passphrase page; 5 wrong tries lock it for 15 minutes. State and

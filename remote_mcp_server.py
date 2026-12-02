@@ -11,8 +11,13 @@ itself never listens on another interface.
     remote_mcp_server.py revoke-all       # sign every connector out
 
 Environment:
-    KITCHENOS_MCP_PUBLIC_URL   public origin, e.g. https://chases-mac-mini.taila69703.ts.net:10000
-                               (required for serve; also the OAuth issuer)
+    KITCHENOS_MCP_PUBLIC_URL   public origin, e.g. https://chases-mac-mini.taila69703.ts.net
+                               (required for serve; also the OAuth issuer). Claude's servers
+                               only reach port 443, so this is a portless origin.
+    KITCHENOS_MCP_BROWSER_URL  origin of the sign-in page (/authorize, /login) that opens in
+                               your browser. Default: the public origin on port 10000. On the
+                               LAN/tailnet, 443 on this host is the Home Gateway's Caddy, so
+                               the sign-in page must live where Tailscale answers (:10000).
     KITCHENOS_MCP_PORT         loopback port (default 8765)
     KITCHENOS_MCP_STATE_DIR    OAuth state + passphrase hash
                                (default ~/Library/Application Support/KitchenOS MCP/state)
@@ -51,13 +56,17 @@ class PublicEdge:
        claude.ai stops at that mismatch and reports "Couldn't reach". Both
        metadata documents are rewritten to the bare origin so every discovery
        path agrees.
-    2. **Access log.** One line per request: method, path (never the query —
+    2. **Browser sign-in origin.** ``authorization_endpoint`` points at the
+       browser origin (see ``browser_url_for``); every server-to-server endpoint
+       stays on the issuer.
+    3. **Access log.** One line per request: method, path (never the query —
        it carries login request ids), status, ms, forwarded client, User-Agent.
     """
 
-    def __init__(self, app, issuer: str):
+    def __init__(self, app, issuer: str, browser_url: str | None = None):
         self.app = app
         self.issuer = issuer.rstrip("/")
+        self.browser_url = (browser_url or issuer).rstrip("/")
 
     def _fix(self, body: bytes) -> bytes:
         try:
@@ -66,6 +75,8 @@ class PublicEdge:
             return body
         if isinstance(doc.get("issuer"), str):
             doc["issuer"] = doc["issuer"].rstrip("/")
+        if "authorization_endpoint" in doc:
+            doc["authorization_endpoint"] = f"{self.browser_url}/authorize"
         if isinstance(doc.get("authorization_servers"), list):
             doc["authorization_servers"] = [u.rstrip("/") if isinstance(u, str) else u
                                             for u in doc["authorization_servers"]]
@@ -113,7 +124,14 @@ def state_dir() -> Path:
     return Path(os.environ.get("KITCHENOS_MCP_STATE_DIR", DEFAULT_STATE_DIR)).expanduser()
 
 
-def build_app(public_url: str, port: int, state: Path, allow_loopback: bool = True):
+def browser_url_for(public_url: str) -> str:
+    """Default sign-in origin: the public origin on :10000 when it has no port of its own."""
+    public_url = public_url.rstrip("/")
+    return public_url if urlparse(public_url).port else f"{public_url}:10000"
+
+
+def build_app(public_url: str, port: int, state: Path, allow_loopback: bool = True,
+              browser_url: str | None = None):
     """The Starlette app: /mcp (bearer-protected), OAuth endpoints, /login, /healthz."""
     from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
     from mcp.server.transport_security import TransportSecuritySettings
@@ -129,8 +147,13 @@ def build_app(public_url: str, port: int, state: Path, allow_loopback: bool = Tr
         raise SystemExit("KITCHENOS_MCP_PUBLIC_URL must be a bare origin like https://host:10000")
     host = parsed.hostname
     netloc = parsed.netloc
+    browser_url = (browser_url or browser_url_for(public_url)).rstrip("/")
+    browser = urlparse(browser_url)
+    if browser.path not in ("", "/") or browser.query or not browser.hostname:
+        raise SystemExit("KITCHENOS_MCP_BROWSER_URL must be a bare origin like https://host:10000")
 
-    provider = KitchenOSOAuthProvider(state, issuer_url=public_url, allow_loopback_redirects=allow_loopback)
+    provider = KitchenOSOAuthProvider(state, issuer_url=public_url, allow_loopback_redirects=allow_loopback,
+                                      browser_url=browser_url)
     server = build_server(
         remote=True,
         auth_server_provider=provider,
@@ -147,8 +170,8 @@ def build_app(public_url: str, port: int, state: Path, allow_loopback: bool = Tr
         json_response=True,
         transport_security=TransportSecuritySettings(
             enable_dns_rebinding_protection=True,
-            allowed_hosts=[netloc, host, f"127.0.0.1:{port}", f"localhost:{port}"],
-            allowed_origins=[*CLAUDE_ORIGINS, public_url, f"http://127.0.0.1:{port}",
+            allowed_hosts=sorted({netloc, host, browser.netloc, f"127.0.0.1:{port}", f"localhost:{port}"}),
+            allowed_origins=[*CLAUDE_ORIGINS, public_url, browser_url, f"http://127.0.0.1:{port}",
                              f"http://localhost:{port}", "http://localhost:6274", "http://127.0.0.1:6274"],
         ),
     )
@@ -181,7 +204,7 @@ def build_app(public_url: str, port: int, state: Path, allow_loopback: bool = Tr
     async def healthz(_: Request):
         return PlainTextResponse("ok")
 
-    return server, provider, PublicEdge(server.streamable_http_app(), public_url)
+    return server, provider, PublicEdge(server.streamable_http_app(), public_url, browser_url)
 
 
 def cmd_serve(_args) -> int:
@@ -193,7 +216,8 @@ def cmd_serve(_args) -> int:
         return 2
     port = int(os.environ.get("KITCHENOS_MCP_PORT", "8765"))
     allow_loopback = os.environ.get("KITCHENOS_MCP_ALLOW_LOOPBACK_REDIRECTS", "1") != "0"
-    _, provider, app = build_app(public_url, port, state_dir(), allow_loopback)
+    _, provider, app = build_app(public_url, port, state_dir(), allow_loopback,
+                                 os.environ.get("KITCHENOS_MCP_BROWSER_URL") or None)
     log.info("KitchenOS remote MCP on 127.0.0.1:%d — public %s/mcp — %s", port, public_url.rstrip("/"),
              json.dumps(provider.status()))
     try:

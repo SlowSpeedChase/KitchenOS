@@ -130,9 +130,13 @@ def check_passphrase(state_dir: Path, passphrase: str) -> bool:
 class KitchenOSOAuthProvider:
     """OAuthAuthorizationServerProvider backed by a small SQLite file."""
 
-    def __init__(self, state_dir: Path, issuer_url: str, allow_loopback_redirects: bool = True):
+    def __init__(self, state_dir: Path, issuer_url: str, allow_loopback_redirects: bool = True,
+                 browser_url: str | None = None):
         self.state_dir = Path(state_dir)
         self.issuer_url = issuer_url.rstrip("/")
+        # Where the owner's browser opens the sign-in page; may differ from the issuer
+        # (see remote_mcp_server.browser_url_for).
+        self.browser_url = (browser_url or issuer_url).rstrip("/")
         self.allow_loopback = allow_loopback_redirects
         self.state_dir.mkdir(parents=True, exist_ok=True)
         os.chmod(self.state_dir, 0o700)
@@ -188,7 +192,7 @@ class KitchenOSOAuthProvider:
             db.execute("INSERT INTO pending VALUES (?, ?, ?, ?)",
                        (_h(request_id), client.client_id, params.model_dump_json(),
                         time.time() + PENDING_TTL_S))
-        return f"{self.issuer_url}/login?request={request_id}"
+        return f"{self.browser_url}/login?request={request_id}"
 
     def _pending(self, db, request_id: str):
         row = db.execute("SELECT client_id, params, expires FROM pending WHERE id_hash = ?",
