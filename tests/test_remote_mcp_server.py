@@ -191,3 +191,44 @@ class TestExtract:
     @patch("mcp_server._extract_recipe", return_value={"status": "error", "message": "FutureWarning: You are using Python"})
     def test_warning_only_reads_as_probably_duplicate(self, *_):
         assert "already" in mcp_server.extract_recipe("https://x")
+
+
+class TestIssuerExactness:
+    """RFC 8414 §3.3: the metadata issuer must equal the issuer the client derived.
+
+    Clients that skip protected-resource metadata derive the issuer from the MCP
+    URL's origin — no trailing slash. Pydantic's AnyHttpUrl appends one, and
+    claude.ai stops at that mismatch and reports the server as unreachable.
+    """
+
+    @pytest.fixture
+    def client(self, tmp_path):
+        _, _, app = build_app(PUBLIC, 8765, tmp_path)
+        with TestClient(app, base_url=PUBLIC) as c:
+            yield c
+
+    def test_authorization_server_issuer_is_bare_origin(self, client):
+        assert client.get("/.well-known/oauth-authorization-server").json()["issuer"] == PUBLIC
+
+    def test_protected_resource_names_same_issuer(self, client):
+        prm = client.get("/.well-known/oauth-protected-resource/mcp").json()
+        assert prm["authorization_servers"] == [PUBLIC]
+        assert prm["resource"] == f"{PUBLIC}/mcp"
+
+    def test_other_metadata_untouched(self, client):
+        meta = client.get("/.well-known/oauth-authorization-server").json()
+        assert meta["token_endpoint"] == f"{PUBLIC}/token"
+        assert meta["registration_endpoint"] == f"{PUBLIC}/register"
+
+
+class TestRequestLog:
+    def test_one_line_per_request_without_query(self, tmp_path, caplog):
+        import logging
+        _, _, app = build_app(PUBLIC, 8765, tmp_path)
+        with caplog.at_level(logging.INFO, logger="kitchenos.mcp_remote.access"), \
+                TestClient(app, base_url=PUBLIC) as c:
+            c.get("/login?request=SECRET123", headers={"User-Agent": "Claude-User/1.0"})
+        lines = [r.getMessage() for r in caplog.records if r.name == "kitchenos.mcp_remote.access"]
+        assert len(lines) == 1
+        assert "GET /login 400" in lines[0] and "Claude-User/1.0" in lines[0]
+        assert "SECRET123" not in lines[0]
