@@ -121,8 +121,8 @@ import KitchenOSKit
         defaults.set(id, forKey: "appleIntegration.destination.\(domain.rawValue)")
     }
     /// Intent and UI sends must retain the selected exact writable identity.
-    func validatedPreferredDestination(for domain: AppleDomain) async throws -> String {
-        guard isLocalServer, let id = preferredDestination(for: domain),
+    func validatedPreferredDestination(for domain: AppleDomain, week: String, status: IntegrationStatus) async throws -> String {
+        guard isLocalServer, let id = status.preferredDestination(for: domain, week: week, lastUsed: preferredDestination(for: domain)),
               try await store.destinations(for: domain).contains(where: { $0.id == id }) else {
             throw AppleIntegrationError.unavailable
         }
@@ -139,7 +139,8 @@ import KitchenOSKit
         }
         return IntegrationStatus(modelVersion: remote.modelVersion, configured: remote.configured, connected: remote.connected,
             paused: remote.paused, settingsRevision: remote.settingsRevision, report: remote.report,
-            permissions: permissions, destinations: destinations, scopes: remote.scopes, conflicts: remote.conflicts)
+            permissions: permissions, destinations: destinations, scopes: remote.scopes, conflicts: remote.conflicts,
+            defaults: remote.defaults)
     }
     func refreshStatus() async {
         do {

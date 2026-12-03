@@ -553,7 +553,9 @@ from the user's display override. Locators follow moved Apple objects; configure
 defaults never move existing objects back. A retained incomplete old object blocks
 replacement export until explicit detach/removal; completed history stays detached.
 
-Send-to-Reminders, prep send and the CLI call `configured`/`enqueue`. Once native
+Send-to-Reminders, prep send and the CLI call `configured`/`enqueue`. A shopping send for
+a week with no scope activates it on the saved default (`apple_default_destinations`);
+without a usable default it returns the list names and writes nothing. Once native
 mode is configured, paused/disconnected owners cannot trigger AppleScript fallback.
 Completion only changes the exact source checkbox/task; Calendar absence only
 unschedules. No Apple content reaches prompts or application logs. Native ownership

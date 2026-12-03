@@ -1493,10 +1493,17 @@ def send_to_reminders_endpoint():
     from lib.apple_integration import service as apple_service
     try:
         queued = apple_service.enqueue('shopping', week)
+    except apple_service.DestinationRequired as exc:
+        # A question for the user, not a failure: say which lists they can pick.
+        return jsonify(success=False, needs_list=True, error=str(exc),
+                       lists=exc.lists, queued=0, delivered=0)
     except (apple_service.RevisionConflict, apple_service.SourceUnavailable) as exc:
         return jsonify(success=False, error=str(exc), queued=0, delivered=0), 409
     if queued is not None:
-        return jsonify(queued)
+        target = f" for {queued['list']}" if queued['list'] else ""
+        return jsonify({**queued, 'message': (
+            f"Queued {queued['queued']} change(s){target}; the Mac app delivers them"
+            if queued['queued'] else "Reminders is up to date")})
 
     # Parse shopping list
     result = parse_shopping_list_file(week)

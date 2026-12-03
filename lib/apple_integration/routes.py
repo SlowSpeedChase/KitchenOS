@@ -88,6 +88,10 @@ def register_routes(app, require_token, is_local_client):
     def settings():
         return service.settings(**body(["paused", "expected_revision"]))
 
+    @endpoint("/defaults/<domain>", ["PUT"])
+    def default_destination(domain):
+        return service.set_default(domain, **body([], ["destination_id", "title"]))
+
     @endpoint("/scopes/<domain>/<week>", ["PUT"])
     def scope(domain, week):
         data = body(["domain", "week", "destination_id", "state", "expected_revision"])

@@ -360,6 +360,115 @@ def update_scope(request):
         }
 
 
+class DestinationRequired(RevisionConflict):
+    """No usable list for this week; carries the names the user can choose."""
+
+    def __init__(self, message, lists):
+        super().__init__(message)
+        self.lists = lists
+
+
+def _known_destinations(domain):
+    """Lists the designated Mac last reported for one domain."""
+    with closing(db.connect()) as conn, conn:
+        row = conn.execute("SELECT destinations FROM apple_bridge WHERE id=1").fetchone()
+    return json.loads(row["destinations"]).get(domain, []) if row else []
+
+
+def _defaults():
+    with closing(db.connect()) as conn, conn:
+        rows = [
+            dict(r) for r in conn.execute("SELECT * FROM apple_default_destinations")
+        ]
+    result = {}
+    for row in rows:
+        known = _known_destinations(row["domain"])
+        # Identity is the list ID, so a rename in Reminders is followed.
+        title = next(
+            (d["title"] for d in known if d["id"] == row["destination_id"]),
+            row["title"],
+        )
+        result[row["domain"]] = {"id": row["destination_id"], "title": title}
+    return result
+
+
+def set_default(domain, **choice):
+    """Save the list used by weeks with no list of their own, by ID or exact name.
+
+    ``destination_id=None`` clears it. Weeks already sent keep their list.
+    """
+    if domain != "shopping":
+        raise InvalidPayload("Only shopping has a default Reminders list")
+    if len(choice) != 1 or choice.keys() - {"destination_id", "title"}:
+        raise InvalidPayload("Provide exactly one of destination_id or title")
+    key, value = next(iter(choice.items()))
+    if key == "destination_id" and value is None:
+        with db.write_transaction() as conn:
+            conn.execute(
+                "DELETE FROM apple_default_destinations WHERE domain=?", (domain,)
+            )
+        return {"default": None}
+    if not isinstance(value, str) or not value.strip():
+        raise InvalidPayload("Choose a Reminders list")
+    known = _known_destinations(domain)
+    if key == "destination_id":
+        matches = [d for d in known if d["id"] == value]
+    else:
+        # An exact-case match settles names differing only by case.
+        matches = [d for d in known if d["title"] == value.strip()] or [
+            d for d in known if d["title"].casefold() == value.strip().casefold()
+        ]
+    if not matches:
+        names = ", ".join(d["title"] for d in known) or "none reported by the Mac app"
+        raise InvalidPayload(f"No such Reminders list. Available lists: {names}")
+    if len(matches) > 1:
+        raise InvalidPayload(
+            "There is more than one list with that name; choose it in the Mac app"
+        )
+    chosen = matches[0]
+    with db.write_transaction() as conn:
+        conn.execute(
+            "INSERT INTO apple_default_destinations(domain,destination_id,title) VALUES(?,?,?) "
+            "ON CONFLICT(domain) DO UPDATE SET destination_id=excluded.destination_id,title=excluded.title",
+            (domain, chosen["id"], chosen["title"]),
+        )
+    return {"default": chosen}
+
+
+def _activate_default(domain, week):
+    """Start a never-sent week on the saved default; explicit sends only."""
+    if domain != "shopping":
+        raise RevisionConflict(
+            "Select a native destination for this week in the Mac app"
+        )
+    known = _known_destinations(domain)
+    names = [d["title"] for d in known]
+    default = _defaults().get(domain)
+    if default is None:
+        raise DestinationRequired("No default Reminders list is set.", names)
+    if default["id"] not in {d["id"] for d in known}:
+        raise DestinationRequired(
+            f"The default Reminders list “{default['title']}” is no longer available.",
+            names,
+        )
+    state = status()
+    if not state["connected"]:
+        raise RevisionConflict(
+            "Apple integration is disconnected; connect it in the Mac app"
+        )
+    if state["paused"]:
+        raise RevisionConflict("Apple sync is paused; resume it in the Mac app")
+    with _LOCK:
+        _recover()
+        # A missing/unreadable source must not leave an activated empty week.
+        shopping.prepare_activation(week)
+        shopping.collect(week)
+        try:
+            store.activate_scope(domain, week, default["id"])
+        except OwnershipConflict as exc:  # paused/disconnected since the check
+            raise RevisionConflict(str(exc)) from exc
+
+
 def _report(**changes):
     with closing(db.connect()) as conn, conn:
         owner = conn.execute("SELECT * FROM apple_bridge WHERE id=1").fetchone()
@@ -428,6 +537,7 @@ def status():
         "permissions": json.loads(owner["permissions"]) if owner else {},
         "destinations": json.loads(owner["destinations"]) if owner else {},
         "scopes": _scopes(),
+        "defaults": _defaults(),
         "conflicts": conflicts,
     }
 
@@ -1176,9 +1286,8 @@ def enqueue(domain, week):
         return None
     scopes = [s for s in _scopes() if s["domain"] == domain and s["week"] == week]
     if not scopes:
-        raise RevisionConflict(
-            "Select a native destination for this week in the Mac app"
-        )
+        _activate_default(domain, week)
+        scopes = [s for s in _scopes() if s["domain"] == domain and s["week"] == week]
     if scopes[0]["status"] == "archived":
         raise RevisionConflict(
             "Reactivate this archived week in the Mac app before sending"
@@ -1189,6 +1298,9 @@ def enqueue(domain, week):
             _recover()
             unavailable = _refresh()
             _queue_new(unavailable)
+        if (domain, week) in unavailable:
+            # Zero queued would otherwise read as "already sent".
+            raise SourceUnavailable("This week's list could not be read; nothing sent")
     with closing(db.connect()) as conn, conn:
         count = conn.execute(
             "SELECT COUNT(*) FROM apple_operations o JOIN apple_items i ON i.token=o.token "
@@ -1227,6 +1339,14 @@ def enqueue(domain, week):
         "items_sent": 0,
         "sent": 0,
         "native": True,
+        "list": next(
+            (
+                d["title"]
+                for d in _known_destinations(domain)
+                if d["id"] == scopes[0]["destination_id"]
+            ),
+            None,
+        ),
     }
 
 

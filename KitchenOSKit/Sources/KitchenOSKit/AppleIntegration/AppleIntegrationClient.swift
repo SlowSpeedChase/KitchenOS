@@ -78,6 +78,18 @@ public struct AppleIntegrationClient: Sendable {
         let response: IntegrationStatus = try await send("/settings", method: "PUT", body: Request(paused: paused, expected_revision: expectedRevision))
         return response.report
     }
+    /// A nil destination clears the saved default.
+    public func setDefault(_ domain: AppleDomain, destinationID: String?) async throws {
+        struct Request: Encodable {
+            let destinationID: String?
+            enum CodingKeys: String, CodingKey { case destinationID = "destination_id" }
+            func encode(to encoder: Encoder) throws {
+                var c = encoder.container(keyedBy: CodingKeys.self); try c.encode(destinationID, forKey: .destinationID)
+            }
+        }
+        struct Response: Decodable { let `default`: AppleDestination? }
+        let _: Response = try await send("/defaults/\(domain.rawValue)", method: "PUT", body: Request(destinationID: destinationID))
+    }
     public func disconnect(context: BridgeContext) async throws -> SyncReport {
         struct Request: Encodable { let context: BridgeContext }
         let response: IntegrationStatus = try await send("/owner", method: "DELETE", body: Request(context: context))

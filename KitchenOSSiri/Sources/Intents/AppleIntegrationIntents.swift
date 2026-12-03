@@ -161,7 +161,7 @@ private extension AppIntent {
             return try await openAppleSetup(domain, week: week)
         }
         let destination: String
-        do { destination = try await coordinator.validatedPreferredDestination(for: domain) }
+        do { destination = try await coordinator.validatedPreferredDestination(for: domain, week: week, status: status) }
         catch { return try await openAppleSetup(domain, week: week) }
         do {
             let report = try await coordinator.perform(.activate(domain, week: week, destination: destination))

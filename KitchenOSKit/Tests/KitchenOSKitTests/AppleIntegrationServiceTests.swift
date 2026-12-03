@@ -157,6 +157,7 @@ private actor ServiceAPI: AppleIntegrationAPI {
     func setPaused(_ value: Bool, expectedRevision: Int) async throws -> SyncReport {
         calls.append("pause:\(value)"); paused = value; return report(value ? 7 : 3)
     }
+    func setDefault(_ domain: AppleDomain, destinationID: String?) async throws { calls.append("default:\(domain.rawValue):\(destinationID ?? "none")") }
     func resolve(_ resolution: ConflictResolution) async throws -> SyncReport { report() }
     func disconnect(context: BridgeContext) async throws -> SyncReport { calls.append("disconnect"); connected = false; return report() }
     func restore(token: UUID, expectedRevision: Int) async throws -> SyncReport { report() }
@@ -228,6 +229,13 @@ private actor ServiceAPI: AppleIntegrationAPI {
     }
     private var activeScope: AppleScope {
         AppleScope(domain: .shopping, week: "2026-W41", destinationID: "list", status: .active, revision: 1)
+    }
+    func testSetDefaultPublishesFreshListsAndSendsNothing() async throws {
+        let api = ServiceAPI()
+        let service = AppleIntegrationService(api: api, store: ServiceStore(), ownerID: UUID())
+        _ = try await service.perform(.setDefault(.shopping, destination: "list"))
+        let calls = await api.calls
+        XCTAssertEqual(calls, ["owner", "default:shopping:list", "status"])
     }
     func testNoopAndEmptyActivePassReportSuccessfulScan() async throws {
         for empty in [false, true] {

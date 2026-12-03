@@ -11,6 +11,7 @@ public protocol AppleIntegrationAPI: Sendable {
     func completeSync(context: BridgeContext, scopes: [AppleScope], requestIDs: [UUID]) async throws -> SyncReport
     func setScope(_ request: ScopeRequest) async throws -> SyncReport
     func setPaused(_ paused: Bool, expectedRevision: Int) async throws -> SyncReport
+    func setDefault(_ domain: AppleDomain, destinationID: String?) async throws
     func resolve(_ resolution: ConflictResolution) async throws -> SyncReport
     func disconnect(context: BridgeContext) async throws -> SyncReport
     func restore(token: UUID, expectedRevision: Int) async throws -> SyncReport
@@ -28,6 +29,7 @@ public enum AppleIntegrationCommand: Sendable {
     case activate(AppleDomain, week: String, destination: String)
     case sync
     case setPaused(Bool, revision: Int)
+    case setDefault(AppleDomain, destination: String?)
     case archive(AppleDomain, week: String)
     case resolve(UUID, choice: AppleConflictChoice, revision: Int)
     case disconnect
@@ -142,6 +144,7 @@ public actor AppleIntegrationService {
         try await checkAuthority()
         // Connecting is setup only, including when earlier delivery proof is retained.
         if case .connect = command { return try await executeCommand(command) }
+        if case .setDefault = command { return try await executeCommand(command) }
         var recovered = Totals()
         var command = command
         if pendingAcknowledgement != nil, case let .setPaused(value, revision) = command {
@@ -168,6 +171,12 @@ public actor AppleIntegrationService {
             _ = try await register()
             return try await api.status().report
         case .sync: return try await synchronize()
+        case let .setDefault(domain, destination):
+            // Register first so a list created moments ago is known to the server.
+            _ = try await register()
+            try await checkAuthority()
+            try await api.setDefault(domain, destinationID: destination)
+            return try await api.status().report
         case let .setPaused(value, revision):
             let report = try await api.setPaused(value, expectedRevision: revision)
             return value ? report : try await synchronize()

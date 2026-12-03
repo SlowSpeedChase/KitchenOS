@@ -1241,7 +1241,9 @@ for exact evidence, historical checkpoints and remaining limits.
 4. Choose an exact writable destination, or **Create destination**. Shopping and
    prep lists are separate selections; cooking has a calendar. IDs are stored,
    so a rename remains the same destination. Missing/read-only selections require
-   a new explicit choice; there is no automatic substitute.
+   a new explicit choice; there is no automatic substitute. **Default Reminders
+   list** saves one shopping list for every week that has no list of its own;
+   weeks already sent keep theirs.
 5. Choose **Week containing** (shown as a date range), then send shopping/prep or
    sync the cooking calendar for that week. Explicit shopping activation generates
    a missing list with pantry credit and migrates legacy row IDs through the normal
