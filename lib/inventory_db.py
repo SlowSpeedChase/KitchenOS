@@ -40,6 +40,10 @@ CREATE TABLE IF NOT EXISTS apple_scopes (
     status TEXT NOT NULL CHECK(status IN ('active','paused','archived')),
     revision INTEGER NOT NULL CHECK(revision > 0), PRIMARY KEY(domain, week)
 );
+CREATE TABLE IF NOT EXISTS apple_default_destinations (
+    domain TEXT PRIMARY KEY CHECK(domain IN ('shopping')),
+    destination_id TEXT NOT NULL, title TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS apple_items (
     token TEXT PRIMARY KEY, logical_id TEXT NOT NULL,
     domain TEXT NOT NULL, week TEXT NOT NULL, generation INTEGER NOT NULL,

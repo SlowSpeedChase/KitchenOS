@@ -22,6 +22,46 @@ final class AppleIntegrationClientTests: XCTestCase {
         let context = try await AppleIntegrationClient(client: .mock(token: "secret")).registerOwner(id)
         XCTAssertEqual(context.ownerGeneration, 2)
     }
+    func testDefaultIsSetAndClearedWithExplicitNull() async throws {
+        for value in ["list", nil] as [String?] {
+            MockURLProtocol.handler = { req in
+                XCTAssertEqual(req.httpMethod, "PUT")
+                XCTAssertEqual(req.url?.path, "/api/apple-integration/defaults/shopping")
+                let body = try Self.body(req)
+                XCTAssertEqual(Set(body.keys), ["destination_id"])
+                if let value { XCTAssertEqual(body["destination_id"] as? String, value) }
+                else { XCTAssertTrue(body["destination_id"] is NSNull) }
+                return Self.response(req, value == nil ? #"{"default":null}"# : #"{"default":{"id":"list","title":"Shopping"}}"#)
+            }
+            try await AppleIntegrationClient(client: .mock()).setDefault(.shopping, destinationID: value)
+        }
+    }
+    func testStatusDecodesDefaultsAndToleratesOlderServers() async throws {
+        MockURLProtocol.handler = { req in Self.response(req, self.statusJSON) }
+        let old = try await AppleIntegrationClient(client: .mock()).status()
+        XCTAssertNil(old.defaults["shopping"])
+        let json = statusJSON.replacingOccurrences(of: #""conflicts":[]}"#, with: #""conflicts":[],"defaults":{"shopping":{"id":"list","title":"Shopping"}}}"#)
+        MockURLProtocol.handler = { req in Self.response(req, json) }
+        let new = try await AppleIntegrationClient(client: .mock()).status()
+        XCTAssertEqual(new.defaults["shopping"], AppleDestination(id: "list", title: "Shopping"))
+    }
+    func testDestinationPrefersWeekPickThenDefaultThenLastUsed() {
+        func status(scope: String?, fallback: String?) -> IntegrationStatus {
+            IntegrationStatus(modelVersion: 1, configured: true, connected: true, paused: false, settingsRevision: 1,
+                report: SyncReport(created: 0, updated: 0, deleted: 0, queued: 0, conflicts: 0, unavailable: 0, lastSuccess: nil),
+                permissions: [:], destinations: [:],
+                scopes: scope.map { [AppleScope(domain: .shopping, week: "2026-W49", destinationID: $0, status: .active, revision: 1)] } ?? [],
+                conflicts: [], defaults: fallback.map { ["shopping": AppleDestination(id: $0, title: $0)] } ?? [:])
+        }
+        func pick(_ s: IntegrationStatus, _ domain: AppleDomain = .shopping, _ week: String = "2026-W49") -> String? {
+            s.preferredDestination(for: domain, week: week, lastUsed: "last")
+        }
+        XCTAssertEqual(pick(status(scope: "week", fallback: "default")), "week")
+        XCTAssertEqual(pick(status(scope: "week", fallback: "default"), .shopping, "2026-W50"), "default")
+        XCTAssertEqual(pick(status(scope: nil, fallback: "default")), "default")
+        XCTAssertEqual(pick(status(scope: nil, fallback: nil)), "last")
+        XCTAssertEqual(pick(status(scope: nil, fallback: "default"), .prep), "last")
+    }
     func testConflictAndOversizedBatchPreserveHTTPStatus() async {
         for code in [409, 413] {
             MockURLProtocol.handler = { req in Self.response(req, "{}", code: code) }

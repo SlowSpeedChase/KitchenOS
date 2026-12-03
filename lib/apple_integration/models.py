@@ -474,6 +474,7 @@ class IntegrationStatus(Wire):
     destinations: dict
     scopes: list[dict]
     conflicts: list[dict]
+    defaults: dict = dataclass_field(default_factory=dict)
     model_version: int = MODEL_VERSION
     configured: bool = False
     connected: bool = False
@@ -492,7 +493,7 @@ class IntegrationStatus(Wire):
             or self.settings_revision < 0
         ):
             raise InvalidPayload("Invalid status envelope")
-        for mapping in (self.permissions, self.destinations):
+        for mapping in (self.permissions, self.destinations, self.defaults):
             if not isinstance(mapping, dict) or mapping.keys() - DOMAINS:
                 raise InvalidPayload("Unknown status domain")
         if (

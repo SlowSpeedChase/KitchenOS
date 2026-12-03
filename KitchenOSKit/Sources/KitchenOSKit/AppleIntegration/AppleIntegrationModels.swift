@@ -831,6 +831,8 @@ public struct IntegrationStatus: Codable, Sendable, Equatable {
     public let destinations: [String: [AppleDestination]]
     public let scopes: [AppleScope]
     public let conflicts: [ConflictSummary]
+    /// Saved lists for weeks with no list of their own; empty from older servers.
+    public let defaults: [String: AppleDestination]
     enum CodingKeys: String, CodingKey {
         case modelVersion = "model_version"
         case configured
@@ -842,8 +844,9 @@ public struct IntegrationStatus: Codable, Sendable, Equatable {
         case destinations
         case scopes
         case conflicts
+        case defaults
     }
-    public init(modelVersion: Int, configured: Bool, connected: Bool, paused: Bool, settingsRevision: Int, report: SyncReport, permissions: [String: AppleAuthorization], destinations: [String: [AppleDestination]], scopes: [AppleScope], conflicts: [ConflictSummary]) {
+    public init(modelVersion: Int, configured: Bool, connected: Bool, paused: Bool, settingsRevision: Int, report: SyncReport, permissions: [String: AppleAuthorization], destinations: [String: [AppleDestination]], scopes: [AppleScope], conflicts: [ConflictSummary], defaults: [String: AppleDestination] = [:]) {
         self.modelVersion = modelVersion
         self.configured = configured
         self.connected = connected
@@ -854,6 +857,7 @@ public struct IntegrationStatus: Codable, Sendable, Equatable {
         self.destinations = destinations
         self.scopes = scopes
         self.conflicts = conflicts
+        self.defaults = defaults
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -867,6 +871,7 @@ public struct IntegrationStatus: Codable, Sendable, Equatable {
         destinations = try c.decode([String: [AppleDestination]].self, forKey: .destinations)
         scopes = try c.decode([AppleScope].self, forKey: .scopes)
         conflicts = try c.decode([ConflictSummary].self, forKey: .conflicts)
+        defaults = try c.decodeIfPresent([String: AppleDestination].self, forKey: .defaults) ?? [:]
         guard modelVersion == 1 else { throw AppleIntegrationError.unsupportedVersion }
     }
     public func encode(to encoder: Encoder) throws {
@@ -881,5 +886,11 @@ public struct IntegrationStatus: Codable, Sendable, Equatable {
         try c.encode(destinations, forKey: .destinations)
         try c.encode(scopes, forKey: .scopes)
         try c.encode(conflicts, forKey: .conflicts)
+        try c.encode(defaults, forKey: .defaults)
+    }
+    /// The week's own pick, then the saved default, then the last list used on this Mac.
+    public func preferredDestination(for domain: AppleDomain, week: String, lastUsed: String?) -> String? {
+        scopes.first { $0.domain == domain && $0.week == week }?.destinationID
+            ?? defaults[domain.rawValue]?.id ?? lastUsed
     }
 }

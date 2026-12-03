@@ -123,6 +123,28 @@ def send_to_reminders(week: str) -> dict:
         return {"status": "error", "message": f"API request failed: {e}"}
 
 
+def apple_integration_status() -> dict:
+    """Native Apple integration status, including lists and saved defaults."""
+    try:
+        r = requests.get(f"{API_BASE}/api/apple-integration/status", timeout=10)
+        return r.json()
+    except requests.exceptions.RequestException as e:
+        return {"error": f"API request failed: {e}"}
+
+
+def set_default_reminders_list(name: str) -> dict:
+    """Save the default shopping Reminders list by its exact name."""
+    try:
+        r = requests.put(
+            f"{API_BASE}/api/apple-integration/defaults/shopping",
+            json={"title": name},
+            timeout=10,
+        )
+        return r.json()
+    except requests.exceptions.RequestException as e:
+        return {"error": f"API request failed: {e}"}
+
+
 def add_to_inventory(items: list, trip: dict = None) -> dict:
     """Add items to the kitchen inventory, optionally recording a shopping trip."""
     payload = {"items": items}

@@ -244,7 +244,9 @@ current ISO week. `KITCHENOS_MCP_API_BASE` overrides the loopback API base
 | `preview_shopping_list` | 🔍 R | `(week=None)` | Need-to-buy vs. inventory matches, nothing saved. `POST /api/shopping-list/preview`. |
 | `generate_shopping_list` | ✏️ R | `(week=None)` | Generate and save the list. `POST /generate-shopping-list`. |
 | `check_off_shopping_item` | ✏️ R | `(item, checked=True, week=None)` | Check/uncheck one row, matched by id, exact text, or a unique substring. Optimistic: `POST …/saved/<week>/completion` with the list's current `content_hash`. |
-| `send_to_reminders` | ✏️ R | `(week=None)` | `POST /send-to-reminders` (native destination rules apply; a missing destination is reported, never bypassed). |
+| `send_to_reminders` | ✏️ R | `(week=None)` | `POST /send-to-reminders` (uses the week's list, else the saved default; with neither it returns the list names and sends nothing). |
+| `get_default_reminders_list` | 🔍 R | `()` | Saved default + available lists. `GET /api/apple-integration/status`. |
+| `set_default_reminders_list` | ✏️ R | `(name)` | Save the default by exact name (case-insensitive). `PUT /api/apple-integration/defaults/shopping` `{title}` or `{destination_id}` (null clears). |
 | `add_meal_to_plan` | ✏️ R | `(recipe, date, meal="dinner", servings_made=None, leftovers: list[dict]=None, notes=None)` | Ledger-only: `POST /api/cooks` (exact recipe name required; near misses are suggested, nothing written), then `POST /api/placements` per leftover `{date, meal, count?}`. A double-tap returns the existing cook. |
 | `remove_meal_from_plan` | 🗑 R | `(date, meal, recipe=None)` | Cook slot → `DELETE /api/cooks/<id>` (leftovers too); leftover slot → `DELETE /api/placements/<id>`. Never removes a cooked meal. |
 | `update_meal_plan` | ✏️ local | `(week, days)` | Legacy `PUT /api/meal-plan/<week>`. **Not remote**: it writes scale-less Markdown over ledger cooks. |

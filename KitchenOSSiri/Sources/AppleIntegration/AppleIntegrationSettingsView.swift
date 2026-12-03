@@ -38,6 +38,17 @@ struct AppleIntegrationSettingsView: View {
             } else { Button("Read integration status") { Task { await controls.load() } } }
         }
         .disabled(controls.busy)
+        Section("Default Reminders list") {
+            Picker("Shopping list goes to", selection: Binding(get: { defaultList?.id ?? "" }, set: { id in
+                Task { await controls.run(.setDefault(.shopping, destination: id.isEmpty ? nil : id)); selectPreferred() }
+            })) {
+                Text("No default").tag("")
+                ForEach(defaultChoices, id: \.id) { value in Text(value.title).tag(value.id) }
+            }
+            Text("Every week uses this list unless you pick another one for that week below. Weeks already sent keep their list.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .disabled(controls.busy || controls.status?.connected != true || !AppleIntegrationCoordinator.shared.isLocalServer)
         Section("Send a week") {
             Picker("Items", selection: $domain) {
                 Text("Shopping reminders").tag(AppleDomain.shopping)
@@ -71,7 +82,8 @@ struct AppleIntegrationSettingsView: View {
             }
         }
         .disabled(controls.busy || !AppleIntegrationCoordinator.shared.isLocalServer)
-        .onChange(of: domain) { _, value in destination = AppleIntegrationCoordinator.shared.preferredDestination(for: value) ?? "" }
+        .onChange(of: domain) { _, _ in selectPreferred() }
+        .onChange(of: week) { _, _ in selectPreferred() }
         Section("Review Apple changes") {
             if !detailError.isEmpty { Text(detailError) }
             ForEach(conflicts) { conflict in
@@ -125,8 +137,19 @@ struct AppleIntegrationSettingsView: View {
             }
             Button("Cancel", role: .cancel) { pendingRemoval = nil }
         }
-        .task { destination = AppleIntegrationCoordinator.shared.preferredDestination(for: domain) ?? ""; await controls.load() }
+        .task { selectPreferred(); await controls.load(); selectPreferred() }
         .task(id: domain.rawValue + week) { await loadDetails() }
+    }
+    private var defaultList: AppleDestination? { controls.status?.defaults[AppleDomain.shopping.rawValue] }
+    /// A deleted default stays visible so the picker never shows an unmatched selection.
+    private var defaultChoices: [AppleDestination] {
+        let known = controls.destinations[.shopping] ?? []
+        guard let saved = defaultList, !known.contains(where: { $0.id == saved.id }) else { return known }
+        return known + [AppleDestination(id: saved.id, title: "\(saved.title) (unavailable)")]
+    }
+    private func selectPreferred() {
+        let lastUsed = AppleIntegrationCoordinator.shared.preferredDestination(for: domain)
+        destination = controls.status.map { $0.preferredDestination(for: domain, week: week, lastUsed: lastUsed) ?? "" } ?? lastUsed ?? ""
     }
     private func run(_ command: AppleIntegrationCommand) {
         Task { await controls.run(command); await loadDetails() }

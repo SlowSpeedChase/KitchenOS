@@ -31,6 +31,8 @@ from lib.mcp_tools import (
     update_meal_plan as _update_meal_plan,
     generate_shopping_list as _generate_shopping_list,
     send_to_reminders as _send_to_reminders,
+    apple_integration_status as _apple_integration_status,
+    set_default_reminders_list as _set_default_reminders_list,
     create_things_task as _create_things_task,
     add_to_inventory as _add_to_inventory,
     list_inventory as _list_inventory,
@@ -256,6 +258,10 @@ def generate_shopping_list(week: str = None) -> str:
 def send_to_reminders(week: str = None) -> str:
     """Send the shopping list for a week to Apple Reminders.
 
+    Uses the list picked for that week, otherwise the saved default. With neither,
+    returns the user's list names and sends nothing: ask which one to use, then
+    call set_default_reminders_list.
+
     Args:
         week: ISO week, e.g. "2026-W49". Defaults to the current week.
     """
@@ -263,8 +269,54 @@ def send_to_reminders(week: str = None) -> str:
         return err
     week = _week(week)
     result = _send_to_reminders(week)
+    if result.get("needs_list"):
+        return (f"{result['error']} Nothing was sent.\n{_reminders_lists(result['lists'])}\n"
+                "Choose one with set_default_reminders_list, then send again.")
+    if result.get("success") and result.get("native"):
+        target = result.get("list") or "Reminders"
+        if not result["queued"]:
+            return f"{target} is up to date for {week}; nothing left to send."
+        return (f"Queued {result['queued']} change(s) for {target} ({week}). The Mac app "
+                "delivers them; delivery is not yet confirmed.")
     if result.get("success"):
-        return f"Sent {result['items_sent']} items to Reminders (skipped {result['items_skipped']} already checked)"
+        return f"Sent {result['items_sent']} items to Reminders (skipped {result.get('items_skipped', 0)} already checked)"
+    return f"Error: {result.get('error', 'Unknown error')}"
+
+
+def _reminders_lists(names) -> str:
+    if not names:
+        return "The Mac app has not reported any Reminders lists; open KitchenOS on the Mac."
+    return "Reminders lists:\n" + "\n".join(f"- {name}" for name in names)
+
+
+def get_default_reminders_list() -> str:
+    """Show the default Apple Reminders list for shopping, and the available lists."""
+    if err := _require_api():
+        return err
+    status = _apple_integration_status()
+    if status.get("error"):
+        return f"Error: {status['error']}"
+    default = status.get("defaults", {}).get("shopping")
+    head = (f"Default Reminders list: {default['title']}" if default
+            else "No default Reminders list is set.")
+    names = [d["title"] for d in status.get("destinations", {}).get("shopping", [])]
+    return f"{head}\n{_reminders_lists(names)}"
+
+
+def set_default_reminders_list(name: str) -> str:
+    """Set the Apple Reminders list every week's shopping list goes to by default.
+
+    A list picked for one week in the Mac app still wins for that week, and weeks
+    already sent keep their list. Sends nothing by itself.
+
+    Args:
+        name: Name of an existing Reminders list (case-insensitive exact match).
+    """
+    if err := _require_api():
+        return err
+    result = _set_default_reminders_list(name)
+    if result.get("default"):
+        return f"Default Reminders list is now {result['default']['title']}."
     return f"Error: {result.get('error', 'Unknown error')}"
 
 
@@ -971,11 +1023,13 @@ TOOLS = [
     (get_nutrition_targets, _ro("Get nutrition targets"), True),
     (get_schedule, _ro("Get cooking schedule"), True),
     (get_food_log, _ro("Get food log"), True),
+    (get_default_reminders_list, _ro("Get default Reminders list"), True),
     # changes data
     (save_recipe, _rw("Save recipe"), True),
     (extract_recipe, _rw("Extract recipe from URL", open_world=True), True),
     (generate_shopping_list, _rw("Generate shopping list", idempotent=True), True),
     (check_off_shopping_item, _rw("Check off shopping item", idempotent=True), True),
+    (set_default_reminders_list, _rw("Set default Reminders list", idempotent=True), True),
     (send_to_reminders, _rw("Send shopping list to Reminders", idempotent=True), True),
     (add_to_inventory, _rw("Add to inventory"), True),
     (update_inventory_item, _rw("Update inventory quantity", destructive=True, idempotent=True), True),
