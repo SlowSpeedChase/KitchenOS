@@ -14,7 +14,7 @@ from uuid import uuid4
 from lib import inventory_db as db, paths
 from lib.note_mutation import mutate_note
 from lib.safe_paths import shopping_list_path
-from lib.shopping_note import _text_identity, read_shopping_note, set_completed
+from lib.shopping_note import _id, _text_identity, read_shopping_note, set_completed
 from . import store
 from .models import (
     RevisionConflict,
@@ -38,7 +38,7 @@ def _latest(week):
     return latest
 
 
-def _demand(snapshot):
+def _demand(snapshot, row_id):
     """The exact generated outcome offered by Keep KitchenOS, not edited text."""
     text = snapshot.get("text")
     removed = snapshot.get("retired", False)
@@ -54,9 +54,13 @@ def _demand(snapshot):
             "Generated shopping snapshot has no safe resolution target"
         )
     # A visible edit can differ from the generated target, but that target must
-    # still describe the ingredient bucket whose stable ID owns this row.
+    # still be the one recorded for the ingredient bucket whose stable ID owns
+    # this row. Display text is not required to re-parse to that bucket: units
+    # like "stalks" or "6 oz fillets" read back as part of the ingredient name.
+    identity = snapshot.get("identity")
     if not removed and (
-        snapshot.get("identity") != _text_identity(text)
+        not isinstance(identity, str)
+        or _id(identity) != row_id
         or snapshot.get("text_identity") != _text_identity(text)
     ):
         raise RevisionConflict("Generated shopping target changed ingredient identity")
@@ -82,7 +86,7 @@ def _source(week, row, document, prior=None, due=None):
         "fields": fields,
         "identity": row.identity,
         "state": state,
-        "shopping_demand": _demand(snapshot) if row.kind == "gen" else None,
+        "shopping_demand": _demand(snapshot, row.id) if row.kind == "gen" else None,
     }
     return SourceItem(
         row.id, "shopping", week, row.text, fields, canonical_hash(values), state
@@ -90,7 +94,7 @@ def _source(week, row, document, prior=None, due=None):
 
 
 def _record_conflict(item, field, source, snapshot):
-    evidence = {**source.to_dict(), "shopping_demand": _demand(snapshot)}
+    evidence = {**source.to_dict(), "shopping_demand": _demand(snapshot, source.logical_id)}
     payload = canonical_json(evidence)
     with db.write_transaction() as conn:
         # A generated row has one source-review decision, even when an amount
@@ -202,7 +206,7 @@ def collect(week: str) -> list[SourceItem]:
         # evidence. A malformed later row must not leave a partial review set.
         for row in document.rows:
             if row.kind == "gen":
-                _demand(document.metadata["rows"][row.id])
+                _demand(document.metadata["rows"][row.id], row.id)
     except (OSError, UnicodeError, ValueError, RevisionConflict) as exc:
         raise SourceUnavailable("Shopping note is unavailable or unsafe") from exc
     latest = _latest(week)
