@@ -157,6 +157,7 @@ search for `kitchenos-*` instead.
 | `com.kitchenos.api` | Runs `api_server.py` — the always-on Flask API (port 5001) |
 | `com.kitchenos.batch-extract` | Hourly (:10) — extracts YouTube/Instagram/web URLs from the "Recipies to Process" Reminders list |
 | `com.kitchenos.calendar-sync` | Daily 6:05am — regenerates the ICS meal calendar from meal plans |
+| `com.kitchenos.mac-app` | Opens the native Mac app at login (it pushes calendar availability) |
 | `com.kitchenos.cleanup-icloud-old` | Housekeeping — prunes stale iCloud/backup artifacts |
 | `com.kitchenos.dashboard-update` | Regenerates the nutrition/price dashboards |
 | `com.kitchenos.mealplan` | Daily 6am — generates weekly meal plan templates 2 weeks ahead |
