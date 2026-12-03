@@ -56,6 +56,7 @@ LAUNCHERS=(
   "KitchenOS · Cleanup iCloud|shim|/bin/bash|$REPO/scripts/cleanup_old_icloud.sh"
   "KitchenOS · Dashboard Update|shim|$PY|$REPO/scripts/update_dashboard_canvas.py"
   "KitchenOS · Enrich Recipes|shim|$PY|$REPO/scripts/enrich_recipes.py|--out|$REPO/logs/enrich-latest.json"
+  "KitchenOS · Mac App|shim|/bin/bash|$REPO/scripts/launch_mac_app.sh"
   "KitchenOS · Meal Plan|shim|$PY|$REPO/generate_meal_plan.py"
   "KitchenOS · Receipt Ingest|shim|$PY|$REPO/ingest_receipts.py"
   "KitchenOS · Verdict Nudge|shim|$PY|$REPO/scripts/nudge_verdicts.py"

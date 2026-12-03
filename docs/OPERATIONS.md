@@ -888,6 +888,28 @@ launchctl load ~/Library/LaunchAgents/com.kitchenos.calendar-sync.plist
 Output ICS file: `{Obsidian Vault}/meal_calendar.ics`, also served at
 `https://chases-mac-mini.taila69703.ts.net/calendar.ics`.
 
+### com.kitchenos.mac-app
+
+Opens `~/Applications/KitchenOS Native.app` at login via
+`scripts/launch_mac_app.sh`. Calendar availability syncs only while that app
+runs. It uses `open`, so the app keeps its own Calendar/Reminders identity and an
+already-running copy is reused. It retries every 60s if the launch command
+fails. It does **not** restart the app after a quit or crash.
+
+Installing it opens the app immediately. Verify with a reboot, then check for
+`POST /api/cooking-availability` in the API log.
+
+```bash
+cp ops/com.kitchenos.mac-app.plist ~/Library/LaunchAgents/
+launchctl load ~/Library/LaunchAgents/com.kitchenos.mac-app.plist
+
+tail -f logs/mac_app.log
+
+# remove
+launchctl unload ~/Library/LaunchAgents/com.kitchenos.mac-app.plist
+rm ~/Library/LaunchAgents/com.kitchenos.mac-app.plist
+```
+
 ### com.kitchenos.cleanup-icloud-old
 
 Runs `scripts/cleanup_old_icloud.sh` (a bash script, not Python) once a
