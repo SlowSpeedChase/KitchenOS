@@ -940,6 +940,7 @@ def test_generate_shopping_list_splits_inventory_matches_from_purchase_items(
         client, tmp_vault, tmp_path, monkeypatch):
     from lib import pantry as pantry_module
     from lib.shopping_list_generator import parse_shopping_list_file
+    monkeypatch.setattr("lib.par_staples.fallback_items", lambda pantry: [])  # see test_par_staples.py
 
     lists = _plan_and_recipe(tmp_path, monkeypatch, [
         {"amount": "0.33", "unit": "cup", "item": "shelled pistachios"},
@@ -1045,6 +1046,7 @@ def test_preview_alias_decision_decrements_the_matched_inventory_row(
 def test_regeneration_does_not_resurrect_old_generated_credits_or_exclusions(
         client, tmp_vault, tmp_path, monkeypatch):
     """A legacy generated checkbox is not a manual item just because it vanishes."""
+    monkeypatch.setattr("lib.par_staples.fallback_items", lambda pantry: [])  # see test_par_staples.py
     from lib import pantry as pantry_module
 
     lists = _plan_and_recipe(tmp_path, monkeypatch, [

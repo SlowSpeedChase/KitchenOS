@@ -271,6 +271,16 @@ def preview_shopping_list(week: str) -> dict:
         return {"error": f"API request failed: {e}"}
 
 
+def add_shopping_item(week: str, text: str) -> dict:
+    """Append one one-off (manual) row to the week's saved shopping list."""
+    try:
+        r = requests.post(f"{API_BASE}/api/shopping-list/saved/{quote(week)}/items",
+                          json={"text": text}, timeout=15)
+        return r.json()
+    except (requests.exceptions.RequestException, ValueError) as e:
+        return {"error": f"API request failed: {e}"}
+
+
 def set_shopping_item_checked(week: str, item: str, checked: bool = True) -> dict:
     """Check (or uncheck) one row of the saved shopping list.
 
