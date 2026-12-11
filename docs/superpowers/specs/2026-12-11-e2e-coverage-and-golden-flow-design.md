@@ -19,6 +19,8 @@ cooked one, and stays true because tests are tied to its steps.
   and gets shallow coverage only.
 - **The full browser suite is forced before every ship**, not on every push.
 - **The native Mac and iPhone app is phase 2**, after the web foundation.
+- **The rolling window is the default** on the planner and the shopping list, with the
+  ISO-week picker kept as the option. The golden flow is worded from the window.
 
 ## Where things stand (measured at `de8f510`)
 
@@ -206,14 +208,32 @@ exist. It has no browser test of the window yet.
   the brief's real-data check found the interesting behaviour.
 - The print slice is retrofitted first: a browser test for `/print/week` in window mode
   is the first use of the helper, and is the condition for shipping that branch.
-- The golden flow gains window wording as slices land. Whether its steps say "the week"
-  or "the next 7 days" depends on whether the window becomes the default on the planner
-  and shopping list, which is the user's decision.
+- The window is the default on the planner and the shopping list (decided 2026-12-11).
+  The golden flow's steps are reworded from "the week" to "the next 7 days" as each
+  surface's slice lands, in the same change.
 
 **Known hazard carried from the brief.** `shopping_list_generator` binds its vault paths
 at import, and the existing markdown-week print tests were quietly receiving
 `success: False` shopping lists without failing. Golden and window tests must assert the
 list succeeded and is non-empty, never only that a page rendered.
+
+## Presentation consistency candidates (not yet in scope)
+
+The rolling window is one case of a wider pattern: a fact shown well on one surface and
+missing from others. A first pass over the templates, connector tools and native sources
+(text search, not a walk of the screens) found these. None is committed work until the
+user picks it.
+
+| Fact | Shown today | Missing from |
+|------|-------------|--------------|
+| Day totals against macro targets | Planner, print, cook-now, nutrition | Shopping list, plan-week, meal calendar; `get_meal_plan` appears to return the plan without them, so Claude must join two tools |
+| Cooking time available per day | Planner, connector `get_schedule` | Plan-week, prep, cooking packet, meal calendar |
+| What is in the kitchen and what expires soon | Planner, review, recipe page, shopping list | Plan-week, prep; cook-now's page shows no expiry |
+| How a cook went (verdict) | Planner, home, prep | Recipe page, cook-now, native screens |
+| Moving between date ranges | Planner, meal calendar | Every other weekly page is fixed to "this week" (track R fixes this) |
+
+Each one picked becomes a small track with the same rule as track R: one shared check
+that states the fact must agree everywhere it appears, used by every surface's test.
 
 ## Risks
 

@@ -52,8 +52,8 @@ The user talks to Claude; Claude uses the KitchenOS connector.
 "The week" in the steps above means an ISO week today. A "next 7 days" window (today plus
 six) is being added surface by surface. Where a step's surface shows the window, the test
 for that step also proves every part of the screen and the saved data covers the same
-seven dates. Whether the steps are reworded to start from the window depends on whether
-it becomes the default on the planner and the shopping list.
+seven dates. The window is the default on the planner and the shopping list (decided
+2026-12-11); each step is reworded from "the week" when its surface gains the window.
 
 ## Not on the golden flow
 
