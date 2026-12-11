@@ -132,6 +132,9 @@ def _no_background_precompute(monkeypatch):
     """
     import api_server
     monkeypatch.setattr(api_server, "_precompute_tasks_async", lambda week: None)
+    # Same reasoning for the shopping-list auto-sync thread. Its own tests bind
+    # the real function at import (tests/test_shopping_auto_sync.py).
+    monkeypatch.setattr(api_server, "_sync_shopping_list_async", lambda week: None)
 
 
 @pytest.fixture(autouse=True)

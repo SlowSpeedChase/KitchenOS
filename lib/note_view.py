@@ -61,10 +61,74 @@ def _inline(text: str) -> str:
     return _WIKILINK.sub(link, out)
 
 
+#: The shopping note's verify section (templates/shopping_list_template.py).
+_INV_HEADING = re.compile(r"^inventory matches\b", re.IGNORECASE)
+#: A whole-line HTML comment: an author's note to Obsidian readers, never page text.
+_COMMENT_LINE = re.compile(r"^\s*<!--.*-->\s*$")
+#: "Assumed on hand — small amounts from packages you have: salt, oil"
+_ON_HAND = re.compile(r"^assumed on hand\b[^:]*:\s*(.*)$", re.IGNORECASE)
+
+#: Match-kind suffix (shopping_list_generator._inventory_match_note) →
+#: (badge label, tone). Tone "ok" needs nothing from you; "check" wants a look
+#: in the cupboard before you shop; "buy" means some still goes in the cart.
+_INV_KINDS: list[tuple[str, str, str]] = [
+    ("exact match; enough", "Covered", "ok"),
+    ("assumed on hand", "On hand", "ok"),
+    ("same food, other name", "Other name", "check"),
+    ("related item", "Similar item", "check"),
+    ("package quantity unknown", "Check amount", "check"),
+    ("different units", "Different units", "check"),
+    ("quantity unknown", "Check amount", "check"),
+]
+_STILL_NEEDED = re.compile(r"^exact match;\s*(.+?)\s+still needed$", re.IGNORECASE)
+
+
+def _inventory_badge(kind: str) -> tuple[str, str]:
+    m = _STILL_NEEDED.match(kind)
+    if m:
+        return f"Buy {m.group(1)} more", "buy"
+    low = kind.lower()
+    for prefix, label, tone in _INV_KINDS:
+        if low.startswith(prefix):
+            return label, tone
+    return "Check it", "check"
+
+
+def _inventory_row(text: str) -> str:
+    """One inventory match as a two-line row with a status badge.
+
+    Parses ``"{needed} → {inventory row} ({qty}) — {kind}"``. Anything that does
+    not fit renders as plain text in the same row, so a new note format degrades
+    to readable rather than vanishing.
+    """
+    m = _ON_HAND.match(text)
+    if m:
+        chips = "".join(f'<span class="chip">{_inline(x.strip())}</span>'
+                        for x in m.group(1).split(", ") if x.strip())
+        return ('<li class="inv-onhand"><div class="inv-what">Pantry basics, assumed on hand'
+                f'</div><div class="chips">{chips}</div></li>')
+
+    need, sep, rest = text.partition(" → ")
+    have, dash, kind = rest.rpartition(" — ")
+    if not (sep and dash):
+        return f'<li><div class="inv-what">{_inline(text)}</div></li>'
+    qty = ""
+    if have.endswith(")") and " (" in have:
+        have, _, qty = have.rpartition(" (")
+        qty = qty[:-1]
+    label, tone = _inventory_badge(kind)
+    qty_html = f' <span class="inv-qty">· {_inline(qty)}</span>' if qty and qty != "1 ct" else ""
+    return (f'<li class="inv-{tone}">'
+            f'<div class="inv-main"><div class="inv-what">{_inline(need)}</div>'
+            f'<div class="inv-have">You have: {_inline(have)}{qty_html}</div></div>'
+            f'<span class="badge badge-{tone}">{escape(label)}</span></li>')
+
+
 def render(markdown: str, week: Optional[str] = None) -> str:
     """Render one generated note as an HTML fragment."""
     html: list[str] = []
     in_list = False
+    in_inventory = False
     fence: Optional[str] = None
     fenced: list[str] = []
 
@@ -106,8 +170,18 @@ def render(markdown: str, week: Optional[str] = None) -> str:
             # The note's own H1 is dropped: the page already has a title, and two
             # competing headings at the top just wastes the phone's first screen.
             level = len(m.group(1))
-            if level > 1:
+            if level == 2:
+                in_inventory = bool(_INV_HEADING.match(m.group(2)))
+            if in_inventory and level == 2:
+                html.append('<h2 class="inv-h">Already in your kitchen</h2>'
+                            '<p class="inv-hint">Matched your inventory, so it’s off the '
+                            'list. Anything not marked Covered is worth a quick look before you shop. '
+                            'Nothing was taken out of inventory.</p>')
+            elif level > 1:
                 html.append(f"<h{level}>{_inline(m.group(2))}</h{level}>")
+            continue
+
+        if _COMMENT_LINE.match(line):
             continue
 
         m = _TASK.match(line)
@@ -129,6 +203,12 @@ def render(markdown: str, week: Optional[str] = None) -> str:
             continue
 
         m = _BULLET.match(line)
+        if m and in_inventory:
+            if not in_list:
+                html.append('<ul class="inv">')
+                in_list = True
+            html.append(_inventory_row(m.group(1)))
+            continue
         if m:
             if not in_list:
                 html.append('<ul class="tasks">')
