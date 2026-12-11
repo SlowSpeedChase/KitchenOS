@@ -1,0 +1,58 @@
+# The golden flow
+
+**Status:** First draft, 2026-12-11. Screen details marked *(confirm)* have not yet been
+checked against the real pages; walking them is the first implementation task.
+
+The one journey KitchenOS must always get right: from an empty week and no idea what to
+eat, to a week that is planned, shopped and cooked.
+
+Every step has an ID. Tests name the step they prove, and a guard fails if a step has no
+test. IDs are never reused. See
+[the design spec](superpowers/specs/2026-12-11-e2e-coverage-and-golden-flow-design.md).
+
+## Starting state
+
+- The week has no meals planned.
+- Macro targets exist (`My Macros.md`).
+- The cooking schedule exists (time per day, gym and other commitments).
+- The recipe library and the kitchen inventory have contents.
+
+## Track A: plan with Claude chat
+
+The user talks to Claude; Claude uses the KitchenOS connector.
+
+| Step | The user does | Claude does (connector tool) | Saved |
+|------|---------------|------------------------------|-------|
+| GF-A1 | Asks for help planning the week | Reads targets and schedule (`get_nutrition_targets`, `get_schedule`) and the empty plan (`get_meal_plan`) | Nothing |
+| GF-A2 | Says what they feel like, or nothing | Finds candidates (`search_recipes`, `use_it_up`, `find_recipes_by_ingredients`) and proposes meals that fit the day's time and targets | Nothing |
+| GF-A3 | Agrees to meals | Adds each one (`add_meal_to_plan`) | A planned cook per meal; the week's plan file is rewritten |
+| GF-A4 | Opens the planner | — | Nothing. The screen shows every agreed meal in its day and slot, and the day totals against targets |
+
+## Track B: plan by hand
+
+| Step | The user does | The screen shows | Saved |
+|------|---------------|------------------|-------|
+| GF-B1 | Opens the planner on the empty week | Seven empty days; day totals at zero against targets *(confirm)* | Nothing |
+| GF-B2 | Searches or browses the recipe library | Matching recipes with their macros per serving *(confirm)* | Nothing |
+| GF-B3 | Places a recipe on a day and slot | The meal's card in that slot; that day's totals move | A planned cook; the week's plan file is rewritten |
+| GF-B4 | Repeats until the week is full, moving a meal if a day is over | Each move shows in both the old and new day totals | The cook's date and slot change |
+
+## Shared tail
+
+| Step | The user does | The screen shows | Saved |
+|------|---------------|------------------|-------|
+| GF-T1 | Opens the shopping list | Items for the planned meals, minus what the kitchen already has, which is listed apart | The week's shopping list |
+| GF-T2 | Ticks an item off | The item shown as bought | The item's checked state |
+| GF-T3 | Marks a planned meal cooked | The card shows as cooked *(confirm)* | A ledger row with the servings produced |
+| GF-T4 | Places the servings (eat now, fridge, freezer) | Servings appear where they were placed | Placements for each serving |
+| GF-T5 | Records how it went | The verdict on the card | The verdict on the cook and on the recipe note |
+
+## Not on the golden flow
+
+Covered by shallow tests, not here: adding recipes, receipts and inventory upkeep, the
+nutrition dashboard and review, the cooking packet, printing, system health, and the
+built-in command bar.
+
+## Changing this document
+
+A new step needs a new ID and a test in the same change. Removing a step retires its ID.
