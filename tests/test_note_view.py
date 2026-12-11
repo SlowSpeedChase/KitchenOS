@@ -85,3 +85,12 @@ def test_inventory_rows_cannot_inject_markup():
     html = note_view.render(
         "## Inventory matches — verify\n\n- <b>x</b> → <i>y</i> (1 cup) — exact match; enough recorded\n")
     assert "<b>" not in html and "<i>" not in html
+
+
+def test_shopping_rows_carry_their_item_id_for_the_checkboxes():
+    html = note_view.render(
+        "- [ ] 1 lime <!-- kitchenos-item:gen:abc123 -->\n"
+        "- [x] milk <!-- kitchenos-item:manual:m-1 -->\n")
+    assert '<li data-row-id="gen:abc123">' in html
+    assert 'class="done" data-row-id="manual:m-1"' in html
+    assert "kitchenos-item" not in html

@@ -150,6 +150,36 @@ def parse_document(content: str) -> ShoppingDocument:
     return ShoppingDocument(rows, content_hash(content), metadata, issues)
 
 
+def row_recipe_sources(content: str, sources: dict[str, list[str]]) -> dict[str, list[str]]:
+    """Row id → recipes that need it, for a saved note's purchase rows.
+
+    Generated rows match through their identity snapshot; manual and legacy
+    rows fall back to parsing their text, which also catches a hand-typed
+    ingredient a recipe happens to use. Rows with no match are left out.
+    A note that cannot be parsed yields nothing: the links are decoration.
+    """
+    from lib.shopping_list_generator import ingredient_key
+
+    try:
+        document = parse_document(content)
+    except Exception:
+        return {}
+    out: dict[str, list[str]] = {}
+    for row in document.rows:
+        key = None
+        if row.identity:
+            try:
+                key = json.loads(row.identity)[0]
+            except (ValueError, TypeError, IndexError, KeyError):
+                key = None
+        if not key:
+            parsed = parse_ingredient_best(row.text)
+            key = ingredient_key(parsed.get("item") or row.text)
+        if key and sources.get(key):
+            out[row.id] = sources[key]
+    return out
+
+
 def read_shopping_note(week: str) -> ShoppingDocument:
     path = shopping_list_path(paths.shopping_lists_dir(), week)
     return parse_document(path.read_bytes().decode("utf-8"))

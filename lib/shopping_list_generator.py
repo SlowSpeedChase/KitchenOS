@@ -469,6 +469,59 @@ def _build_from_recipe_multipliers(pairs: list[tuple[str, float]],
             "recipes": loaded_recipes, "warnings": warnings}
 
 
+def ingredient_key(item: str) -> str:
+    """The name half of a generated row's identity (shopping_note.generated_identity).
+
+    The aggregator renames every ingredient to `normalize_item_name`, and the
+    identity then applies `normalize_name`, so the same two steps here land a
+    raw recipe ingredient on the row it was merged into.
+    """
+    from lib.ingredient_aggregator import normalize_item_name
+    return normalize_name(normalize_item_name(item or ""))
+
+
+def week_recipe_names(week: str) -> list[str]:
+    """The recipes this week's list is built from, in plan order, deduplicated.
+
+    Mirrors `generate_shopping_list`: ledger cooks when the week has any, else
+    the meal plan's links. Never raises: an unknown week just has no recipes.
+    """
+    from lib import serving_ledger
+
+    try:
+        cooks = serving_ledger.cooks_for_week(week)
+        placements = serving_ledger.placements_for_week(week)
+    except (ValueError, IndexError):
+        cooks, placements = [], []
+    if cooks or placements:
+        names = [c["recipe"] for c in cooks]
+    else:
+        try:
+            names = [name for name, _ in extract_recipe_links(parse_week_string(week))]
+        except (ValueError, OSError):
+            names = []
+    return list(dict.fromkeys(n for n in names if n))
+
+
+def recipe_sources_for_week(week: str) -> dict[str, list[str]]:
+    """Map `ingredient_key` → the week's recipes that call for that ingredient.
+
+    Read-only and LLM-free; used to show "for which recipe" beside each row.
+    A recipe that can't be loaded simply contributes nothing.
+    """
+    sources: dict[str, list[str]] = {}
+    for name in week_recipe_names(week):
+        try:
+            ingredients, _ = load_recipe_ingredients(name)
+        except Exception:
+            continue
+        for ing in ingredients or []:
+            key = ingredient_key(ing.get("item", ""))
+            if key and name not in sources.setdefault(key, []):
+                sources[key].append(name)
+    return sources
+
+
 def generate_shopping_list(week: str, pantry: Optional[list[dict]] = None) -> dict:
     """Generate shopping list from a week — ledger cooks first, links fallback.
 

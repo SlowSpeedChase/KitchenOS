@@ -14,10 +14,12 @@ actually emit: ATX headings, task-list items, blockquotes, wikilinks, and the
 ```button fence. Anything else falls through as an escaped paragraph, which is the
 right failure: unknown syntax shows up as visible text rather than vanishing.
 
-Checkbox state is rendered **read-only, exactly as the note has it**. Making the
-boxes tickable in the browser would create a second source of truth for what's
-already in the cart, diverging from the note the moment either side is touched —
-and "the vault note is the truth" is a load-bearing invariant here.
+Checkbox state is rendered **exactly as the note has it**, and the fragment
+itself stays read-only. A shopping row keeps its item id as ``data-row-id``;
+``templates/note_view.html`` turns those rows into real checkboxes that write
+through ``/api/shopping-list/saved/<week>/completion`` — which edits the vault
+note (hash-guarded), so "the vault note is the truth" still holds: the browser
+never keeps state of its own, it re-reads the note's state after every tick.
 """
 
 from __future__ import annotations
@@ -28,6 +30,8 @@ from typing import Optional
 from urllib.parse import quote
 
 _H = re.compile(r"^(#{1,6})\s+(.*)$")
+_ITEM = re.compile(r"<!-- kitchenos-item:((?:gen|manual):[A-Za-z0-9_-]{1,64}) -->")
+_ANY_ITEM = re.compile(r"\s*<!-- kitchenos-item:[^>]* -->")
 _TASK = re.compile(r"^\s*-\s+\[( |x|X)\]\s+(.*)$")
 _BULLET = re.compile(r"^\s*[-*]\s+(.*)$")
 _QUOTE = re.compile(r"^>\s?(.*)$")
@@ -124,8 +128,21 @@ def _inventory_row(text: str) -> str:
             f'<span class="badge badge-{tone}">{escape(label)}</span></li>')
 
 
-def render(markdown: str, week: Optional[str] = None) -> str:
-    """Render one generated note as an HTML fragment."""
+def _recipe_links(names: list[str]) -> str:
+    """The right-hand "for which recipe" links on a shopping row."""
+    links = "".join(
+        f'<a class="src-link" href="/recipe/{quote(n)}">{escape(n)}</a>'
+        for n in names)
+    return f'<span class="src" aria-label="For">{links}</span>'
+
+
+def render(markdown: str, week: Optional[str] = None,
+           row_sources: Optional[dict[str, list[str]]] = None) -> str:
+    """Render one generated note as an HTML fragment.
+
+    ``row_sources`` maps a shopping row id to the recipes that need it; those
+    rows get the recipe names as links on the right.
+    """
     html: list[str] = []
     in_list = False
     in_inventory = False
@@ -138,11 +155,18 @@ def render(markdown: str, week: Optional[str] = None) -> str:
             html.append("</ul>")
             in_list = False
 
-    # These comments are storage metadata, never visible ingredient text.
+    # These comments are storage metadata, never visible ingredient text. The
+    # per-row item id is lifted off its line first: it becomes data-row-id, the
+    # handle the shopping page's checkboxes write back through.
     markdown = re.sub(
-        r"<!-- kitchenos-(?:item|shopping-v3|generated-items(?:-v2)?):[^>]* -->",
+        r"<!-- kitchenos-(?:shopping-v3|generated-items(?:-v2)?):[^>]* -->",
         "", markdown)
     for raw in markdown.splitlines():
+        row_id = None
+        m = _ITEM.search(raw)
+        if m:
+            row_id = m.group(1)
+        raw = _ANY_ITEM.sub("", raw)
         line = raw.rstrip()
 
         # --- fenced blocks ---
@@ -192,8 +216,11 @@ def render(markdown: str, week: Optional[str] = None) -> str:
             done = m.group(1).lower() == "x"
             cls = " class=\"done\"" if done else ""
             box = "☑" if done else "☐"
-            html.append(f'<li{cls}><span class="box">{box}</span>'
-                        f'<span>{_inline(m.group(2))}</span></li>')
+            rid = f' data-row-id="{escape(row_id)}"' if row_id else ""
+            names = (row_sources or {}).get(row_id or "")
+            src = _recipe_links(names) if names else ""
+            html.append(f'<li{cls}{rid}><span class="box">{box}</span>'
+                        f'<span class="what">{_inline(m.group(2))}</span>{src}</li>')
             continue
 
         m = _QUOTE.match(line)

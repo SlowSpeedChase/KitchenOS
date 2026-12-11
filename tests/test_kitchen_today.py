@@ -262,8 +262,8 @@ class TestNoteView:
 
     def test_task_state_is_rendered_faithfully(self):
         html = note_view.render("- [ ] milk\n- [x] eggs\n")
-        assert '<li><span class="box">☐</span><span>milk</span></li>' in html
-        assert '<li class="done"><span class="box">☑</span><span>eggs</span></li>' in html
+        assert '<li><span class="box">☐</span><span class="what">milk</span></li>' in html
+        assert '<li class="done"><span class="box">☑</span><span class="what">eggs</span></li>' in html
 
     def test_h1_is_dropped_but_deeper_headings_survive(self):
         # The page supplies its own title; two competing H1s waste the first screen.

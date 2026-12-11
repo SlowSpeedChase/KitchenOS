@@ -3278,8 +3278,20 @@ def _render_note_page(subdir: str, week: str, title: str, empty_html: str,
     from lib import note_view
 
     path = paths.vault_root() / subdir / f"{week}.md"
-    body = (note_view.render(path.read_text(encoding='utf-8'), week=week)
-            if path.exists() else empty_html)
+    body = empty_html
+    if path.exists():
+        content = path.read_text(encoding='utf-8')
+        row_sources = None
+        if screen == 'shopping':
+            # Which recipe each row is for. Decoration only: never let it
+            # cost the page.
+            try:
+                from lib.shopping_list_generator import recipe_sources_for_week
+                from lib.shopping_note import row_recipe_sources
+                row_sources = row_recipe_sources(content, recipe_sources_for_week(week))
+            except Exception:
+                app.logger.exception("recipe sources failed for %s", week)
+        body = note_view.render(content, week=week, row_sources=row_sources)
     encoded = quote(f"{subdir}/{week}", safe='')
     obsidian = (f'<a href="obsidian://open?vault={paths.vault_root().name}'
                 f'&file={encoded}">Open in Obsidian ›</a>')

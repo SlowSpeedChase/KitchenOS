@@ -90,6 +90,35 @@
         .note ul.tasks li:last-child { border-bottom: none; }
         .note ul.tasks li.done { color: var(--muted); text-decoration: line-through; }
         .note .box { flex: none; color: var(--muted); }
+        /* Which recipe a row is for: small links pinned to the right edge.
+           Outside the tick label, so tapping a link never ticks the row. */
+        .note ul.tasks li .what { flex: 1; min-width: 0; }
+        .note ul.tasks li .src {
+            flex: none;
+            max-width: 45%;
+            margin-left: auto;
+            display: flex; flex-wrap: wrap; justify-content: flex-end;
+            gap: 2px 10px;
+            text-align: right;
+            align-self: center;
+        }
+        .note .src-link {
+            font-size: 12px;
+            color: var(--app-kitchenos);
+            text-decoration: none;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            max-width: 100%;
+        }
+        .note .src-link:hover { text-decoration: underline; }
+        .note ul.tasks li.done .src-link { color: var(--muted); }
+        @media (max-width: 639.98px) {
+            /* Phone: the item keeps most of the row; a long recipe name wraps
+               onto a second line instead of being cut off. */
+            .note ul.tasks li .src { max-width: 36%; }
+            .note .src-link { white-space: normal; font-size: 11px; line-height: 1.25; }
+        }
         .note a.wl { color: var(--app-kitchenos); text-decoration: none; font-weight: 600; }
         .note pre {
             font-family: var(--font-mono);
@@ -171,6 +200,24 @@
         .footer a { color: var(--muted); }
         .msg { font-size: 14px; margin-top: 10px; color: var(--muted); }
         .msg.bad { color: var(--alert); }
+        /* Tickable shopping rows: the whole row is the label, so a tap
+           anywhere on the item toggles it. */
+        .note ul.tasks li label.tick {
+            display: flex; align-items: center; gap: 10px;
+            flex: 1; min-width: 0; cursor: pointer;
+        }
+        .note ul.tasks li.saving { opacity: .6; }
+        .tick-msg { font-size: 14px; color: var(--alert); margin-top: 8px; }
+        .tick-msg:empty { display: none; }
+        @media (max-width: 639.98px) {
+            body { padding-left: 12px; padding-right: 12px; }
+            .note { padding: 12px 14px 16px; }
+            .kicker a, .footer a { display: inline-flex; align-items: center; min-height: 44px; }
+            .note a.wl { display: inline-flex; align-items: center; min-height: 44px; }
+            .note ul.tasks li { padding: 2px 0; font-size: 17px; align-items: center; min-height: 52px; }
+            .note ul.tasks li label.tick { min-height: 52px; gap: 6px; }
+            .note .box { width: 44px; text-align: center; font-size: 26px; line-height: 1; }
+        }
     </style>
 </head>
 <body>
@@ -246,5 +293,101 @@
     });
     </script>
 <script>window.kitchenosContext = () => (/*KO_CONTEXT*/{"screen": "other"});</script>
+<script>
+// Shopping list: turn each row that carries an item id into a real checkbox.
+// Every tick is written to the vault note through the saved-list API, guarded
+// by the note's content hash, and the boxes are then redrawn from what the
+// note says — so the page never holds a checked state the note doesn't.
+// If the API is unreachable (no token from a remote browser, no saved list),
+// the rows simply stay the read-only glyphs they render as.
+(async function tickableShoppingList() {
+    const ctx = window.kitchenosContext();
+    if (ctx.screen !== 'shopping' || !ctx.week) return;
+    const rows = [...document.querySelectorAll('.note li[data-row-id]')];
+    if (!rows.length) return;
+    const api = `/api/shopping-list/saved/${encodeURIComponent(ctx.week)}`;
+    let hash = null;
+
+    const msg = document.createElement('div');
+    msg.className = 'tick-msg';
+    msg.setAttribute('role', 'status');
+    document.querySelector('.note').after(msg);
+
+    function opId() {
+        if (crypto.randomUUID) return crypto.randomUUID();
+        // randomUUID is secure-context only; the tailnet serves plain http.
+        const b = crypto.getRandomValues(new Uint8Array(16));
+        b[6] = (b[6] & 0x0f) | 0x40; b[8] = (b[8] & 0x3f) | 0x80;
+        const h = [...b].map(x => x.toString(16).padStart(2, '0')).join('');
+        return `${h.slice(0,8)}-${h.slice(8,12)}-${h.slice(12,16)}-${h.slice(16,20)}-${h.slice(20)}`;
+    }
+
+    function apply(payload) {
+        hash = payload.content_hash;
+        const state = new Map(payload.rows.filter(r => r.id && !r.issue)
+                                          .map(r => [r.id, r.completed]));
+        for (const li of rows) {
+            const box = li.querySelector('input.tick-box');
+            if (!box) continue;
+            const known = state.has(li.dataset.rowId);
+            box.disabled = !known;
+            if (known) box.checked = state.get(li.dataset.rowId);
+            li.classList.toggle('done', box.checked);
+        }
+    }
+
+    let payload;
+    try {
+        const r = await fetch(api);
+        if (!r.ok) return;
+        payload = await r.json();
+    } catch (e) { return; }
+
+    const tickable = new Set(payload.rows.filter(r => r.id && !r.issue).map(r => r.id));
+    for (const li of rows) {
+        if (!tickable.has(li.dataset.rowId)) continue;
+        const glyph = li.querySelector('.box');
+        const text = glyph && glyph.nextElementSibling;
+        if (!glyph || !text) continue;
+        const label = document.createElement('label');
+        label.className = 'tick';
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.className = 'tick-box';
+        label.append(box, text);
+        glyph.replaceWith(label);
+        box.addEventListener('change', async () => {
+            const want = box.checked;
+            li.classList.add('saving');
+            box.disabled = true;
+            msg.textContent = '';
+            try {
+                const r = await fetch(`${api}/completion`, {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({row_id: li.dataset.rowId, completed: want,
+                                          expected_hash: hash, operation_id: opId()}),
+                });
+                const d = await r.json().catch(() => ({}));
+                if (r.ok) { apply(d); return; }
+                // 409: the note moved under us (Obsidian, Reminders sync). Show
+                // the note's current truth rather than retrying a stale tick.
+                const fresh = await fetch(api);
+                if (fresh.ok) apply(await fresh.json());
+                else box.checked = !want;
+                msg.textContent = d.error ? `Couldn't save: ${d.error}` : "Couldn't save that tick.";
+            } catch (e) {
+                box.checked = !want;
+                msg.textContent = "Couldn't save that tick — check the connection.";
+            } finally {
+                li.classList.remove('saving');
+                box.disabled = false;
+                li.classList.toggle('done', box.checked);
+            }
+        });
+    }
+    apply(payload);
+})();
+</script>
 </body>
 </html>
