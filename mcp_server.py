@@ -45,6 +45,7 @@ from lib.mcp_tools import (
     get_saved_shopping_list as _get_saved_shopping_list,
     preview_shopping_list as _preview_shopping_list,
     set_shopping_item_checked as _set_shopping_item_checked,
+    add_shopping_item as _add_shopping_item,
 )
 
 API_DOWN_MSG = (
@@ -241,7 +242,9 @@ def generate_shopping_list(week: str = None) -> str:
     """Generate (and save) the week's shopping/grocery list from its meal plan.
 
     Compares the plan against inventory; items already on hand are listed for
-    review, not to buy. Regenerating keeps manual rows and checked state.
+    review, not to buy. Every staple (see list_staples) whose inventory is
+    below par is added as a manual row tagged "fallback". Regenerating keeps
+    manual rows and checked state.
 
     Args:
         week: ISO week, e.g. "2026-W49". Defaults to the current week.
@@ -251,7 +254,10 @@ def generate_shopping_list(week: str = None) -> str:
     week = _week(week)
     result = _generate_shopping_list(week)
     if result.get("success"):
-        return f"Shopping list generated: {result['item_count']} items from {len(result.get('recipes', []))} recipes"
+        msg = f"Shopping list generated: {result['item_count']} items from {len(result.get('recipes', []))} recipes"
+        if result.get("fallback_count"):
+            msg += f" (incl. {result['fallback_count']} below-par staples tagged fallback)"
+        return msg
     return f"Error: {result.get('error', 'Unknown error')}"
 
 
@@ -584,9 +590,13 @@ def get_shopping_list(week: str = None) -> str:
         return f"The {week} shopping list is empty."
     todo = [r for r in rows if not r.get("completed")]
     done = [r for r in rows if r.get("completed")]
+    def _line(r, box):
+        tag = f" ({r['tag']})" if r.get("tag") else ""
+        return f"- [{box}] {r['text']}{tag}"
+
     out = [f"Shopping list {week}: {len(todo)} to buy, {len(done)} checked off"]
-    out += [f"- [ ] {r['text']}" for r in todo]
-    out += [f"- [x] {r['text']}" for r in done]
+    out += [_line(r, " ") for r in todo]
+    out += [_line(r, "x") for r in done]
     return "\n".join(out)
 
 
@@ -617,6 +627,10 @@ def preview_shopping_list(week: str = None) -> str:
     if matches:
         out.append(f"\nAlready in inventory — verify ({len(matches)}):")
         out += [f"- {_txt(m)}" for m in matches]
+    fallbacks = result.get("fallback_items") or []
+    if fallbacks:
+        out.append(f"\nStaples below par — would be added, tagged fallback ({len(fallbacks)}):")
+        out += [f"- {f['text']}" for f in fallbacks]
     return "\n".join(out)
 
 
@@ -638,6 +652,97 @@ def check_off_shopping_item(item: str, checked: bool = True, week: str = None) -
                  if result.get("candidates") else "")
         return f"Error: {result['error']}{extra}"
     return f"{'Checked off' if checked else 'Un-checked'}: {result['item']} ({week})"
+
+
+def add_shopping_item(item: str, week: str = None) -> str:
+    """Add a one-off item to the saved shopping/grocery list (not from a recipe).
+
+    Use for things like "paper towels" or "birthday candles". It is added as an
+    unchecked manual row and survives regenerating the list. Creates the week's
+    list if none is saved yet.
+
+    Args:
+        item: The item as it should appear, e.g. "paper towels" or "2 lemons".
+        week: ISO week, e.g. "2026-W49". Defaults to the current week.
+    """
+    if err := _require_api():
+        return err
+    week = _week(week)
+    result = _add_shopping_item(week, item)
+    if "error" in result:
+        return f"Not added: {result['error']}"
+    return f"Added to the {week} shopping list: {result['added']['text']}"
+
+
+# ----- Par staples -----
+# Read/write the par_staples table directly (lib/par_staples.py), like the food
+# log below: the tools are its only writer, and it keeps an unauthenticated
+# write endpoint off the LAN.
+
+def _fmt_qty(q: float) -> str:
+    return f"{q:g}"
+
+
+def list_staples() -> str:
+    """List the staples kept always stocked, with par level and what's on hand.
+
+    A staple below par is added to the week's shopping list (tagged "fallback")
+    when the list is generated.
+    """
+    from lib import pantry, par_staples
+
+    staples = par_staples.list_staples()
+    if not staples:
+        return "No staples set. Add one with add_staple."
+    stock = pantry.load_pantry()
+    out = [f"{len(staples)} staples (par level · on hand):"]
+    for s in staples:
+        have = par_staples.on_hand(s, stock)
+        if have is None:
+            status = "on hand: can't compare units"
+        elif have < s["quantity"]:
+            status = f"on hand {_fmt_qty(have)} — BELOW PAR"
+        else:
+            status = f"on hand {_fmt_qty(have)}"
+        out.append(f"- {s['name']}: par {_fmt_qty(s['quantity'])} {s['unit']} [{s['category']}] · {status}")
+    return "\n".join(out)
+
+
+def add_staple(name: str, quantity: float = 1, unit: str = "ct", category: str = "other") -> str:
+    """Add a staple to keep always stocked, or change an existing staple's par.
+
+    Args:
+        name: e.g. "Greek yogurt cups". Matched to inventory by name.
+        quantity: Par level — keep at least this much on hand (default 1).
+        unit: ct (default), lb, oz, gal, etc. Use the unit inventory records.
+        category: produce, dairy, meat, seafood, pantry, frozen, bakery,
+            beverages, household, other (default other).
+    """
+    from lib import par_staples
+
+    try:
+        staple, created = par_staples.add_staple(name, quantity, unit, category)
+    except ValueError as exc:
+        return f"Not saved: {exc}"
+    verb = "Added staple" if created else "Updated staple"
+    return f"{verb}: {staple['name']} — par {_fmt_qty(staple['quantity'])} {staple['unit']} [{staple['category']}]"
+
+
+def remove_staple(name: str) -> str:
+    """Stop keeping a staple stocked. Does not touch inventory or the current list.
+
+    Args:
+        name: The staple's name (case-insensitive), as shown by list_staples.
+    """
+    from lib import par_staples
+
+    try:
+        removed = par_staples.remove_staple(name)
+    except ValueError as exc:
+        return f"Not removed: {exc}"
+    if removed is None:
+        return f"No staple named '{name}'. Use list_staples to see them."
+    return f"Removed staple: {removed['name']}"
 
 
 # ----- Nutrition targets, schedule, food log -----
@@ -1023,12 +1128,14 @@ TOOLS = [
     (get_nutrition_targets, _ro("Get nutrition targets"), True),
     (get_schedule, _ro("Get cooking schedule"), True),
     (get_food_log, _ro("Get food log"), True),
+    (list_staples, _ro("List staples (par levels)"), True),
     (get_default_reminders_list, _ro("Get default Reminders list"), True),
     # changes data
     (save_recipe, _rw("Save recipe"), True),
     (extract_recipe, _rw("Extract recipe from URL", open_world=True), True),
     (generate_shopping_list, _rw("Generate shopping list", idempotent=True), True),
     (check_off_shopping_item, _rw("Check off shopping item", idempotent=True), True),
+    (add_shopping_item, _rw("Add item to shopping list"), True),
     (set_default_reminders_list, _rw("Set default Reminders list", idempotent=True), True),
     (send_to_reminders, _rw("Send shopping list to Reminders", idempotent=True), True),
     (add_to_inventory, _rw("Add to inventory"), True),
@@ -1042,6 +1149,8 @@ TOOLS = [
     (delete_food_log_entry, _rw("Delete food log entry", destructive=True, idempotent=True), True),
     (log_water, _rw("Log water"), True),
     (add_food_log_note, _rw("Add food log note"), True),
+    (add_staple, _rw("Add or update staple", idempotent=True), True),
+    (remove_staple, _rw("Remove staple", destructive=True, idempotent=True), True),
     # local only — see REMOTE_EXCLUDED_REASONS
     (update_meal_plan, _rw("Update meal plan", destructive=True), False),
     (create_things_task, _rw("Create Things task", open_world=True), False),
@@ -1063,7 +1172,9 @@ INSTRUCTIONS = (
     "questions. Tools that change data say so in their annotations; confirm with the user "
     "before removing inventory or marking a recipe cooked. It also holds the user's daily "
     "nutrition targets, cooking schedule (time per day, gym and other commitments) and a food "
-    "log; use them to plan meals that fit the day, and confirm before deleting a log entry."
+    "log; use them to plan meals that fit the day, and confirm before deleting a log entry. "
+    "Staples are items kept always stocked at a par level; below-par staples are added to "
+    "the generated shopping list as rows tagged fallback."
 )
 
 

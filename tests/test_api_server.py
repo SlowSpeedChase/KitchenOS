@@ -124,6 +124,7 @@ class TestGenerateShoppingListMerge:
 
     def test_returns_manual_count_in_response(self, tmp_path, monkeypatch):
         """Response includes count of manual items preserved."""
+        monkeypatch.setattr("lib.par_staples.fallback_items", lambda pantry: [])  # see test_par_staples.py
         import api_server
         import lib.shopping_list_generator
 

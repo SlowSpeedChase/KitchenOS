@@ -163,3 +163,13 @@ def test_ledger_routes_trigger_sync(vault, monkeypatch):
         cook_id = resp.get_json()["id"]
         assert client.delete(f"/api/cooks/{cook_id}").status_code in (200, 204)
     assert seen == [WEEK, WEEK]
+
+
+def test_auto_sync_adds_below_par_staples(vault, monkeypatch):
+    monkeypatch.setattr("lib.par_staples.fallback_items",
+                        lambda pantry: [{"key": "milk", "text": "1 gal milk"}])
+    _cook("Chili")
+    _sync_now()
+    text = _list_text()
+    assert "dried beans" in text
+    assert "1 gal milk" in text

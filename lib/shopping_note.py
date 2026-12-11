@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import base64
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import hashlib
 import json
 import re
@@ -41,6 +41,11 @@ class ShoppingRow:
     text: str
     completed: bool
     identity: str | None
+    # Only manual rows carry a tag; "fallback" marks a below-par staple.
+    tag: str | None = None
+
+
+FALLBACK_TAG = "fallback"
 
 
 @dataclass
@@ -146,7 +151,10 @@ def parse_document(content: str) -> ShoppingDocument:
             ):
                 raise RevisionConflict("Invalid shopping conflict marker")
             issues.setdefault(ident, conflict)
-        rows.append(ShoppingRow(ident, kind, text, completed, identity))
+        tag = snapshot.get("tag") if kind == "manual" else None
+        if tag is not None and tag != FALLBACK_TAG:
+            raise RevisionConflict("Unknown shopping row tag")
+        rows.append(ShoppingRow(ident, kind, text, completed, identity, tag))
     return ShoppingDocument(rows, content_hash(content), metadata, issues)
 
 
@@ -203,11 +211,19 @@ def save_shopping_note(
     generated_lines: list[dict],
     inventory_matches: list[dict | str],
     selected_items: list[str] | None = None,
+    fallback_items: list[dict] | None = None,
 ) -> ShoppingDocument:
     """Save generated demand and preserve explicit manual and completed rows.
 
     Selection is a multiset: identical manual additions are never collapsed.
     A selected title without structured generation evidence is manual.
+
+    ``fallback_items`` (``[{"key", "text"}]`` from ``par_staples.fallback_items``)
+    reconciles the manual rows tagged ``fallback``: one row per below-par
+    staple. A checked fallback row is kept and never re-added (it was bought
+    this week); an unchecked one is refreshed to the current shortfall, or
+    dropped once the staple is back at par. ``None`` leaves fallback rows
+    exactly as they are, like any other manual row.
     """
     from lib.shopping_list_generator import (
         shopping_sections,
@@ -232,6 +248,15 @@ def save_shopping_note(
         inventory_matches += shopping_sections(dict_matches)["inventory_matches"]
     if any(not isinstance(x, str) or "\n" in x for x in inventory_matches):
         raise ValueError("Inventory matches must be single-line text")
+    if fallback_items is not None:
+        wanted = {}
+        for f in fallback_items:
+            key, text = (
+                (f.get("key"), f.get("text")) if isinstance(f, dict) else (None, None)
+            )
+            if not isinstance(key, str) or not key or not _single_line(text):
+                raise ValueError("Fallback items need a key and single-line text")
+            wanted.setdefault(key, text)
 
     def transform(content):
         old = parse_document(content)
@@ -367,6 +392,13 @@ def save_shopping_note(
                     "text_identity": _text_identity(row.text),
                     "retired": True,
                 }
+        staple_of = {
+            row.id: snapshots.get(row.id, {}).get("staple")
+            for row in manual
+            if row.tag == FALLBACK_TAG
+        }
+        if fallback_items is not None:
+            manual, staple_of = _reconcile_fallbacks(manual, staple_of, wanted)
         result.extend(manual)
         for row in manual:
             if selected is not None and selected[row.text] > 0:
@@ -383,11 +415,124 @@ def save_shopping_note(
         for row in result:
             if row.kind == "manual":
                 snapshots[row.id] = {"identity": None, "text": row.text}
+                if row.tag == FALLBACK_TAG:
+                    snapshots[row.id].update(tag=row.tag, staple=staple_of.get(row.id))
         snapshots = {r.id: snapshots[r.id] for r in result}
         return _render(week, result, snapshots, inventory_matches)
 
     mutate_note(path, content_hash(before), transform, str(uuid4()))
     return read_shopping_note(week)
+
+
+def _single_line(text) -> bool:
+    return (
+        isinstance(text, str)
+        and bool(text.strip())
+        and "\n" not in text
+        and "\r" not in text
+        and "<!--" not in text
+        and "-->" not in text
+    )
+
+
+def _reconcile_fallbacks(manual, staple_of, wanted):
+    """One fallback row per below-par staple; see save_shopping_note."""
+    kept, seen = [], set()
+    for row in manual:
+        if row.tag != FALLBACK_TAG:
+            kept.append(row)
+            continue
+        key = staple_of.get(row.id)
+        if row.completed:
+            kept.append(row)
+            seen.add(key)
+        elif key in wanted and key not in seen:
+            kept.append(replace(row, text=wanted[key]))
+            seen.add(key)
+        # else: back at par, removed as a staple, or a duplicate — drop it.
+    for key, text in wanted.items():
+        if key not in seen:
+            row = ShoppingRow(
+                "manual:" + uuid4().hex, "manual", text, False, None, FALLBACK_TAG
+            )
+            kept.append(row)
+            staple_of[row.id] = key
+    return kept, staple_of
+
+
+MAX_ITEM_TEXT = 200
+
+
+def add_manual_item(week: str, text: str) -> ShoppingRow:
+    """Append one manual (one-off) row to the week's saved list; return it.
+
+    Touches nothing else: generated rows, checked state and the
+    "Inventory matches — verify" bullets are left byte-for-byte as they are.
+    A week with no saved list gets a new note holding just this row.
+    Identical text may be added twice — manual rows are a multiset.
+    """
+    if not _single_line(text) or len(text.strip()) > MAX_ITEM_TEXT:
+        raise ValueError(
+            f"Item must be one line of 1–{MAX_ITEM_TEXT} characters with no markup"
+        )
+    text = text.strip()
+    if text.startswith(("- [", "#")):
+        raise ValueError("Item text may not start with list or heading markup")
+    path = shopping_list_path(paths.shopping_lists_dir(), week)
+    if not path.exists():
+        document = save_shopping_note(week, [], [], selected_items=[text])
+        return next(r for r in document.rows if r.kind == "manual" and r.text == text)
+
+    row_id = "manual:" + uuid4().hex
+
+    def transform(content):
+        doc = parse_document(content)
+        marked = bool(doc.metadata)
+        line = (
+            f"- [ ] {text} <!-- kitchenos-item:{row_id} -->"
+            if marked
+            else f"- [ ] {text}"
+        )
+        lines = content.split("\n")
+        try:
+            header = next(
+                i for i, l in enumerate(lines) if l.strip() == "## Need to purchase"
+            )
+        except StopIteration:
+            lines[len(lines) :] = ["", "## Need to purchase", "", line, ""]
+        else:
+            insert = header + 1
+            for i in range(header + 1, len(lines)):
+                stripped = lines[i].strip()
+                if stripped.startswith("#") or stripped == "---":
+                    break
+                if _CHECK.fullmatch(lines[i]):
+                    insert = i + 1
+            if insert == header + 1:
+                # Empty section: keep one blank line under the heading.
+                lines[insert:insert] = ["", line]
+            else:
+                lines.insert(insert, line)
+        out = "\n".join(lines)
+        if marked:
+            rows = dict(doc.metadata["rows"])
+            rows[row_id] = {"identity": None, "text": text}
+            metadata = {**doc.metadata, "rows": rows}
+            match = _METADATA.search(out)
+            out = (
+                out[: match.start()]
+                + f"<!-- kitchenos-shopping-v3:{_encode(metadata)} -->"
+                + out[match.end() :]
+            )
+        return out
+
+    before = path.read_bytes().decode("utf-8")
+    mutate_note(path, content_hash(before), transform, str(uuid4()))
+    document = read_shopping_note(week)
+    if any(r.id == row_id for r in document.rows):
+        return next(r for r in document.rows if r.id == row_id)
+    # Legacy (unmarked) note: the row has no id; return the last match.
+    return [r for r in document.rows if r.text == text][-1]
 
 
 def set_completed(content: str, row_id: str, completed: bool) -> str:

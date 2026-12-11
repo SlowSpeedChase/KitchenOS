@@ -19,9 +19,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import threading
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import date
 from pathlib import Path
 from typing import Callable, Optional, TypeVar
@@ -415,7 +416,100 @@ def _migrate(conn: sqlite3.Connection) -> None:
             " VALUES (?, ?, ?, ?, ?, ?)",
             missing,
         )
+    _ensure_par_staples(conn)
     conn.commit()
+
+
+# Par-level staples ("always kept stocked"). Distinct from
+# config/pantry_staples.json, which is the set of ingredients assumed on hand:
+# these carry a par quantity and are re-bought when inventory drops below it.
+PAR_STAPLE_SEEDS = (
+    # (display name, par quantity, unit, category)
+    ("rotisserie chicken", 1, "ct", "meat"),
+    ("pre-boiled eggs", 6, "ct", "dairy"),
+    ("Greek yogurt cups", 4, "ct", "dairy"),
+    ("cottage cheese", 1, "ct", "dairy"),
+    ("microwave rice cups", 4, "ct", "pantry"),
+    ("tuna packets", 4, "ct", "pantry"),
+    ("frozen potstickers", 1, "ct", "frozen"),
+    ("deli turkey", 1, "ct", "meat"),
+    ("flour tortillas", 1, "ct", "bakery"),
+    ("ready-to-drink protein shakes", 4, "ct", "beverages"),
+)
+
+
+def par_staple_key(name: str) -> str:
+    """Case- and whitespace-insensitive identity of a par staple."""
+    return re.sub(r"\s+", " ", (name or "").strip()).lower()
+
+
+def _ensure_par_staples(conn: sqlite3.Connection) -> None:
+    """Create the par_staples table and seed it exactly once.
+
+    Seeded only when the table is created, never re-probed: a staple the user
+    removes must stay removed, unlike retailer_preferences above, which re-adds
+    any missing seed. The existence probe is a read, so a plain connect()
+    takes no write lock once the table exists.
+    """
+    if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='par_staples'"
+    ).fetchone():
+        return
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS par_staples (
+            key      TEXT PRIMARY KEY,
+            name     TEXT NOT NULL,
+            quantity REAL NOT NULL CHECK (quantity > 0),
+            unit     TEXT NOT NULL,
+            category TEXT NOT NULL,
+            added    TEXT NOT NULL DEFAULT (date('now'))
+        )"""
+    )
+    conn.executemany(
+        "INSERT OR IGNORE INTO par_staples (key, name, quantity, unit, category)"
+        " VALUES (?, ?, ?, ?, ?)",
+        [(par_staple_key(n), n, q, u, c) for n, q, u, c in PAR_STAPLE_SEEDS],
+    )
+
+
+def fetch_par_staples() -> list[dict]:
+    with closing(connect()) as conn:
+        rows = conn.execute(
+            "SELECT key, name, quantity, unit, category FROM par_staples"
+            " ORDER BY category, name COLLATE NOCASE"
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def upsert_par_staple(name: str, quantity: float, unit: str, category: str) -> bool:
+    """Insert or update by key. Returns True when the staple is new."""
+    key = par_staple_key(name)
+    with write_transaction() as conn:
+        existed = conn.execute(
+            "SELECT 1 FROM par_staples WHERE key=?", (key,)
+        ).fetchone()
+        conn.execute(
+            "INSERT INTO par_staples (key, name, quantity, unit, category)"
+            " VALUES (?, ?, ?, ?, ?)"
+            " ON CONFLICT(key) DO UPDATE SET name=excluded.name,"
+            " quantity=excluded.quantity, unit=excluded.unit,"
+            " category=excluded.category",
+            (key, name.strip(), quantity, unit, category),
+        )
+    return existed is None
+
+
+def delete_par_staple(name: str) -> dict | None:
+    """Delete by key; returns the removed row, or None when absent."""
+    key = par_staple_key(name)
+    with write_transaction() as conn:
+        row = conn.execute(
+            "SELECT key, name, quantity, unit, category FROM par_staples WHERE key=?",
+            (key,),
+        ).fetchone()
+        if row:
+            conn.execute("DELETE FROM par_staples WHERE key=?", (key,))
+    return dict(row) if row else None
 
 
 def _backfill_location_source(conn: sqlite3.Connection) -> None:

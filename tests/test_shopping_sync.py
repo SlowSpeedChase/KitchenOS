@@ -220,6 +220,9 @@ def test_both_save_endpoints_preserve_checked_rows_and_manual_duplicates(
         },
     )
     monkeypatch.setattr(api_server.pantry_module, "load_pantry", lambda: [])
+    # An empty pantry puts every seeded par staple below par; that path is
+    # covered by tests/test_par_staples.py, so keep this test to its subject.
+    monkeypatch.setattr("lib.par_staples.fallback_items", lambda pantry: [])
     with api_server.app.test_client() as client:
         result = client.post(
             endpoint, json={"week": WEEK, "items_to_buy": ["1 cup flour"]}

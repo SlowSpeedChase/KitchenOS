@@ -141,6 +141,7 @@ def _record_conflict(item, field, source, snapshot):
 def prepare_activation(week: str) -> None:
     """Only an explicit activation may generate a missing note or assign IDs."""
     from lib import pantry
+    from lib.par_staples import fallback_items
     from lib.shopping_list_generator import generate_shopping_list
     from lib.shopping_note import save_shopping_note
 
@@ -155,7 +156,8 @@ def prepare_activation(week: str) -> None:
             and all(row.id for row in document.rows)
         ):
             return
-        result = generate_shopping_list(week, pantry=pantry.load_pantry())
+        stock = pantry.load_pantry()
+        result = generate_shopping_list(week, pantry=stock)
         if not result["success"]:
             raise SourceUnavailable(
                 result.get("error", "Shopping generation unavailable")
@@ -168,6 +170,7 @@ def prepare_activation(week: str) -> None:
             selected_items=None
             if lines
             else result.get("purchase_items", result["items"]),
+            fallback_items=fallback_items(stock),
         )
     except (OSError, UnicodeError, ValueError, RevisionConflict) as exc:
         raise SourceUnavailable("Shopping note could not be prepared safely") from exc

@@ -1444,7 +1444,10 @@ def generate_shopping_list_endpoint():
     filename = filepath.name
     all_items = document.rows
     generated_purchase_items = [row for row in document.rows if row.kind == 'gen']
-    manual_items = [row for row in document.rows if row.kind == 'manual']
+    # Fallback rows (below-par staples) are manual rows the generator wrote;
+    # manual_count stays "your own additions" and they are counted apart.
+    fallback_items = [row for row in document.rows if row.tag == 'fallback']
+    manual_items = [row for row in document.rows if row.kind == 'manual' and row.tag != 'fallback']
 
     return jsonify({
         'success': True,
@@ -1452,6 +1455,7 @@ def generate_shopping_list_endpoint():
         'item_count': len(all_items),
         'generated_count': len(generated_purchase_items),
         'manual_count': len(manual_items),
+        'fallback_count': len(fallback_items),
         'inventory_match_count': len(inventory_matches),
         'inventory_credited_count': sum(
             1 for line in lines if line.get('status') == 'credited'),
@@ -1910,15 +1914,20 @@ def _rebuild_shopping_list(week: str, use_pantry: bool = True):
     """
     from lib.shopping_note import save_shopping_note
 
+    from lib.par_staples import fallback_items as par_fallback_items
+
     pantry = pantry_module.load_pantry() if use_pantry else None
     result = generate_shopping_list(week, pantry=pantry)
     if not result['success']:
         return result, None
     lines = result.get('lines') or []
     inventory_matches = result.get('inventory_matches', []) if use_pantry else []
+    # Below-par staples become manual rows tagged "fallback". Without a pantry
+    # there is nothing to compare against, so existing fallback rows are kept.
     document = save_shopping_note(
         week, lines, inventory_matches,
-        selected_items=None if lines else result.get('purchase_items', result['items']))
+        selected_items=None if lines else result.get('purchase_items', result['items']),
+        fallback_items=par_fallback_items(pantry))
     return result, document
 
 
@@ -3548,6 +3557,7 @@ def _saved_shopping_payload(week):
     document = read_shopping_note(week)
     return {"week": week, "content_hash": document.content_hash,
             "rows": [{"id": row.id, "text": row.text, "completed": row.completed,
+                      "tag": row.tag,
                       "issue": document.issues.get(row.id) or ("identity_missing" if not row.id else None)}
                      for row in document.rows]}
 
@@ -3602,6 +3612,33 @@ def api_saved_shopping_completion(week):
         return jsonify(error="Saved shopping list is unavailable"), 503
 
 
+@app.route('/api/shopping-list/saved/<week>/items', methods=['POST'])
+@require_token
+def api_saved_shopping_add_item(week):
+    """Add one one-off (manual) item to the week's saved shopping list.
+
+    Body: ``{"text": "paper towels"}``. Creates the week's note when none is
+    saved yet. Never regenerates: generated rows, checked state and inventory
+    match bullets are untouched.
+    """
+    from lib.apple_integration.models import RevisionConflict
+    from lib.shopping_note import add_manual_item
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or set(data) != {'text'} or not isinstance(data['text'], str):
+        return jsonify(error="text required"), 400
+    try:
+        week = parse_iso_week(week)
+        row = add_manual_item(week, data['text'])
+        payload = _saved_shopping_payload(week)
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    except RevisionConflict as exc:
+        return jsonify(error=str(exc)), 409
+    except (OSError, UnicodeError):
+        return jsonify(error="Saved shopping list is unavailable"), 503
+    return jsonify({**payload, "added": {"id": row.id, "text": row.text}})
+
+
 @app.route('/api/tasks/<week>/saved', methods=['GET'])
 @require_token
 def api_saved_tasks_get(week):
@@ -3631,8 +3668,19 @@ def api_shopping_list_preview():
         week = parse_iso_week(week)
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
+    from lib.par_staples import below_par
     pantry = pantry_module.load_pantry()
-    result = generate_shopping_list(week, pantry=pantry if data.get("use_pantry", True) else None)
+    use_pantry = data.get("use_pantry", True)
+    result = generate_shopping_list(week, pantry=pantry if use_pantry else None)
+    if use_pantry and isinstance(result, dict):
+        # What a save would add as "fallback" rows; preview never writes.
+        try:
+            result["fallback_items"] = [
+                {"name": s["name"], "text": s["text"], "on_hand": s["on_hand"],
+                 "par": s["quantity"], "unit": s["unit"]}
+                for s in below_par(pantry)]
+        except Exception:
+            app.logger.exception("Par staples unavailable for preview")
     return jsonify(result)
 
 
