@@ -149,3 +149,6 @@ output/
 .agents/
 .build-device/
 .claude/worktrees/
+
+# Playwright screenshot output (tests/e2e/test_mobile_layout.py)
+test-results/
