@@ -1429,24 +1429,18 @@ def generate_shopping_list_endpoint():
         return jsonify({'success': False, 'error': str(exc)}), 400
 
     use_pantry = data.get('use_pantry', True)
-    pantry = pantry_module.load_pantry() if use_pantry else None
-    result = generate_shopping_list(week, pantry=pantry)
 
-    if not result['success']:
-        return jsonify(result), 400
-
-    from lib.shopping_note import save_shopping_note
     from lib.apple_integration.models import RevisionConflict
-    lines = result.get('lines') or []
-    inventory_matches = result.get('inventory_matches', []) if use_pantry else []
     try:
-        document = save_shopping_note(
-            week, lines, inventory_matches,
-            selected_items=None if lines else result.get('purchase_items', result['items']))
+        result, document = _rebuild_shopping_list(week, use_pantry=use_pantry)
     except RevisionConflict as exc:
         return jsonify({'success': False, 'error': str(exc)}), 409
     except ValueError as exc:
         return jsonify({'success': False, 'error': str(exc)}), 400
+    if document is None:
+        return jsonify(result), 400
+    lines = result.get('lines') or []
+    inventory_matches = result.get('inventory_matches', []) if use_pantry else []
     filename = filepath.name
     all_items = document.rows
     generated_purchase_items = [row for row in document.rows if row.kind == 'gen']
@@ -1906,6 +1900,87 @@ def _precompute_tasks_async(week: str):
     threading.Thread(target=run, name=f"precompute-tasks-{week}", daemon=True).start()
 
 
+def _rebuild_shopping_list(week: str, use_pantry: bool = True):
+    """Regenerate and save the week's shopping note from its current plan.
+
+    Returns ``(result, document)``. ``document`` is None when the plan yields no
+    list (``result['success']`` is False). Raises RevisionConflict / ValueError
+    from ``save_shopping_note`` unchanged so each caller decides what they mean.
+    Manual rows and checked state survive: ``save_shopping_note`` merges by row id.
+    """
+    from lib.shopping_note import save_shopping_note
+
+    pantry = pantry_module.load_pantry() if use_pantry else None
+    result = generate_shopping_list(week, pantry=pantry)
+    if not result['success']:
+        return result, None
+    lines = result.get('lines') or []
+    inventory_matches = result.get('inventory_matches', []) if use_pantry else []
+    document = save_shopping_note(
+        week, lines, inventory_matches,
+        selected_items=None if lines else result.get('purchase_items', result['items']))
+    return result, document
+
+
+#: Weeks with a shopping-list rebuild in flight, and weeks whose plan changed
+#: again while it ran. Both guarded by _SHOPPING_SYNC_LOCK.
+_SHOPPING_SYNCING: set = set()
+_SHOPPING_SYNC_DIRTY: set = set()
+_SHOPPING_SYNC_LOCK = threading.Lock()
+
+
+def _sync_shopping_list_once(week: str):
+    """Bring the week's shopping list in line with its plan. Never raises.
+
+    A plan emptied of every meal yields no generated list; if a list was already
+    saved, it is rewritten with no generated demand so stale rows drop off
+    (manual and checked rows are kept, exactly as on any regeneration).
+    """
+    from lib.apple_integration.models import RevisionConflict
+    from lib.shopping_note import save_shopping_note
+
+    try:
+        result, document = _rebuild_shopping_list(week)
+        if document is None:
+            path = shopping_list_path(paths.shopping_lists_dir(), week)
+            if path.exists():
+                save_shopping_note(week, [], [], selected_items=[])
+            else:
+                app.logger.info("shopping auto-sync skipped %s: %s", week, result.get('error'))
+    except RevisionConflict as exc:
+        # The note has a hand edit the merge can't place; leave it for the
+        # Regenerate button, which surfaces the conflict to a person.
+        app.logger.warning("shopping auto-sync held for %s: %s", week, exc)
+    except Exception:
+        app.logger.exception("shopping auto-sync failed for %s", week)
+
+
+def _sync_shopping_list_async(week: str):
+    """Rebuild the week's shopping list off the request thread after a plan change.
+
+    Coalesced per week: a burst of planner drags runs at most one rebuild at a
+    time, and a change that lands mid-rebuild queues exactly one more pass, so
+    the final list always reflects the final plan.
+    """
+    with _SHOPPING_SYNC_LOCK:
+        if week in _SHOPPING_SYNCING:
+            _SHOPPING_SYNC_DIRTY.add(week)
+            return
+        _SHOPPING_SYNCING.add(week)
+
+    def run():
+        while True:
+            _sync_shopping_list_once(week)
+            with _SHOPPING_SYNC_LOCK:
+                if week in _SHOPPING_SYNC_DIRTY:
+                    _SHOPPING_SYNC_DIRTY.discard(week)
+                    continue
+                _SHOPPING_SYNCING.discard(week)
+                return
+
+    threading.Thread(target=run, name=f"shopping-sync-{week}", daemon=True).start()
+
+
 def _regen_weeks(*weeks):
     from lib import week_view
     for wk in {w for w in weeks if w}:
@@ -1916,6 +1991,8 @@ def _regen_weeks(*weeks):
         # The plan just changed, so the prep tasks are stale. Rebuild them now,
         # off-request, rather than making the next visitor of /prep wait.
         _precompute_tasks_async(wk)
+        # Same for the shopping list: it follows the planner on its own.
+        _sync_shopping_list_async(wk)
 
 
 def _sync_cook_history(*recipes):

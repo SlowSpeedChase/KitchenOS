@@ -98,6 +98,51 @@
             white-space: pre-wrap;
         }
 
+        /* "Already in your kitchen": inventory matches as calm rows with a
+           status badge, so the eye lands on the few that need a look. */
+        .note h2.inv-h { color: var(--ink); }
+        .note .inv-hint { color: var(--muted); font-size: 14px; margin: 0 0 10px; }
+        .note ul.inv { list-style: none; margin: 6px 0; display: grid; gap: 8px; }
+        .note ul.inv li {
+            display: flex; align-items: center; gap: 12px;
+            padding: 10px 12px;
+            background: var(--raised);
+            border: 1px solid var(--line-soft);
+            border-left: 3px solid var(--line);
+            border-radius: var(--radius-box);
+        }
+        .note ul.inv li.inv-check { border-left-color: var(--warning); }
+        .note ul.inv li.inv-buy   { border-left-color: var(--info); }
+        .note ul.inv li.inv-ok    { border-left-color: var(--done); }
+        .note .inv-main { flex: 1; min-width: 0; }
+        .note .inv-what { font-size: 15px; font-weight: 600; }
+        .note .inv-have { font-size: 13px; color: var(--muted); margin-top: 2px; }
+        .note .inv-qty { font-family: var(--font-mono); font-size: 12px; }
+        .note .badge {
+            flex: none;
+            font-family: var(--font-mono);
+            font-size: 11px;
+            letter-spacing: .04em;
+            text-transform: uppercase;
+            padding: 3px 8px;
+            border-radius: 999px;
+            border: 1px solid currentColor;
+            white-space: nowrap;
+        }
+        .note .badge-check { color: var(--warning); }
+        .note .badge-buy   { color: var(--info); }
+        .note .badge-ok    { color: var(--done); }
+        .note ul.inv li.inv-onhand { display: block; border-left-color: var(--done); }
+        .note .inv-onhand .inv-what { font-size: 13px; font-weight: 500; color: var(--muted); }
+        .note .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+        .note .chip {
+            font-size: 13px;
+            padding: 2px 9px;
+            border-radius: 999px;
+            background: var(--surface);
+            border: 1px solid var(--line);
+        }
+
         button.gen, a.gen, button.remind {
             display: inline-block;
             font: inherit;
