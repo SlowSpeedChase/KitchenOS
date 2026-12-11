@@ -19,6 +19,8 @@ cooked one, and stays true because tests are tied to its steps.
   and gets shallow coverage only.
 - **The full browser suite is forced before every ship**, not on every push.
 - **The native Mac and iPhone app is phase 2**, after the web foundation.
+- **Targets are shown wherever a plan is shown** (track T). The other three consistency
+  candidates stay parked.
 - **The rolling window is the default** on the planner and the shopping list, with the
   ISO-week picker kept as the option. The golden flow is worded from the window.
 
@@ -44,9 +46,12 @@ cooked one, and stays true because tests are tied to its steps.
 | 2. Native app | UI test target, native golden flow track, native screen guard, native ship gate | Yes, written after phase 1 lands |
 | 3. Gap burn-down | The gap list emptied, one feature area per round | One short plan per round |
 | R. Rolling window | "Next 7 days" (today + 6) on every weekly surface, each slice landing with its interface test | Own spec, then one plan per slice |
+| T. Targets everywhere | Day totals against macro targets wherever a plan is shown, from one shared source | Own short spec, then one plan |
 
 Phase 3 rounds can start as soon as phase 1 lands and can interleave with phase 2.
 Track R starts after phase 1, so the guard and ship gate apply to every slice of it.
+Track T follows track R's first slices, because "a day's totals" must be computed over
+the same dates the window shows.
 
 ## Phase 1: web foundation
 
@@ -217,16 +222,45 @@ at import, and the existing markdown-week print tests were quietly receiving
 `success: False` shopping lists without failing. Golden and window tests must assert the
 list succeeded and is non-empty, never only that a page rendered.
 
+## Track T: targets wherever a plan is shown
+
+Added 2026-12-11. The golden flow begins "use the goals you have", so the goals must be
+visible on every surface that shows a plan.
+
+**Verified at `de8f510`.**
+
+- The planner fetches `GET /api/macro-targets` and adds up each day's totals in the
+  page's own JavaScript (`templates/meal_planner.html`). There is no server-side answer
+  to "what does this day total, against target".
+- The connector's `get_meal_plan` returns `GET /api/meal-plan/<week>` unchanged, and
+  `get_nutrition_targets` reads `My Macros.md` separately. Claude has to join them and do
+  the arithmetic itself.
+
+**Shape.**
+
+- One server-side source for "totals and targets for these dates", used by every
+  surface. The planner switches to it, so the page and every other surface cannot
+  disagree. It follows the planner's existing rule for recipes whose stored macros are
+  implausible (left out of the total, and named).
+- Surfaces that gain it: the shopping list, plan-week, the meal calendar, and
+  `get_meal_plan` (totals and targets per day in what Claude reads).
+- One shared check, `assert_same_totals(...)`: for a seeded plan, the totals on each
+  surface equal the totals from the source. Every surface's test uses it. The golden
+  flow's GF-A4 and GF-B3 use it too.
+- No LLM is involved, so the no-blocking-render rule is not at risk.
+
+**Open for its own spec:** how much room the totals take on the shopping list and the
+meal calendar, and whether per-slot shares are shown outside the planner.
+
 ## Presentation consistency candidates (not yet in scope)
 
 The rolling window is one case of a wider pattern: a fact shown well on one surface and
 missing from others. A first pass over the templates, connector tools and native sources
-(text search, not a walk of the screens) found these. None is committed work until the
-user picks it.
+(text search, not a walk of the screens) found these. Targets were picked and became track T; the rest are not committed work
+until the user picks them.
 
 | Fact | Shown today | Missing from |
 |------|-------------|--------------|
-| Day totals against macro targets | Planner, print, cook-now, nutrition | Shopping list, plan-week, meal calendar; `get_meal_plan` appears to return the plan without them, so Claude must join two tools |
 | Cooking time available per day | Planner, connector `get_schedule` | Plan-week, prep, cooking packet, meal calendar |
 | What is in the kitchen and what expires soon | Planner, review, recipe page, shopping list | Plan-week, prep; cook-now's page shows no expiry |
 | How a cook went (verdict) | Planner, home, prep | Recipe page, cook-now, native screens |
