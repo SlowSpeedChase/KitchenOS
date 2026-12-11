@@ -47,6 +47,14 @@ The user talks to Claude; Claude uses the KitchenOS connector.
 | GF-T4 | Places the servings (eat now, fridge, freezer) | Servings appear where they were placed | Placements for each serving |
 | GF-T5 | Records how it went | The verdict on the card | The verdict on the cook and on the recipe note |
 
+## The rolling window
+
+"The week" in the steps above means an ISO week today. A "next 7 days" window (today plus
+six) is being added surface by surface. Where a step's surface shows the window, the test
+for that step also proves every part of the screen and the saved data covers the same
+seven dates. Whether the steps are reworded to start from the window depends on whether
+it becomes the default on the planner and the shopping list.
+
 ## Not on the golden flow
 
 Covered by shallow tests, not here: adding recipes, receipts and inventory upkeep, the

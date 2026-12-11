@@ -41,8 +41,10 @@ cooked one, and stays true because tests are tied to its steps.
 | 1. Web foundation | Golden flow document, golden tests, coverage guard, ship gate | Yes (this spec) |
 | 2. Native app | UI test target, native golden flow track, native screen guard, native ship gate | Yes, written after phase 1 lands |
 | 3. Gap burn-down | The gap list emptied, one feature area per round | One short plan per round |
+| R. Rolling window | "Next 7 days" (today + 6) on every weekly surface, each slice landing with its interface test | Own spec, then one plan per slice |
 
 Phase 3 rounds can start as soon as phase 1 lands and can interleave with phase 2.
+Track R starts after phase 1, so the guard and ship gate apply to every slice of it.
 
 ## Phase 1: web foundation
 
@@ -168,6 +170,50 @@ One round per feature area, each a small plan: inventory and pantry, shopping, r
 and add-recipe, nutrition and review, cooking packet and print, receipts, system pages.
 A round is done when its routes leave `coverage_gaps.txt` and the guard still passes.
 Order follows use: the pages on the golden flow's edges first.
+
+## Track R: rolling window ("next 7 days")
+
+Added 2026-12-11 from the handoff brief for branch `feat/print-rolling-week`
+(`6c6693a`, 8 files, not pushed, not merged, not deployed).
+
+**What it is.** A window of today plus the next six days, offered wherever something is
+weekly: planner, shopping, Reminders send, prep, nutrition, cooking packet, native app,
+connector tools. On any surface showing the window, every part covers the same dates.
+The Reminders send for a window is one-time, with no ongoing sync.
+
+**Why it belongs in this program.** It is the first large feature built under the new
+rule, and it changes the golden flow itself: a user planning "from nothing" on a Friday
+is planning Friday to Thursday, across two ISO weeks.
+
+**Already built.** `/print/week` defaults to the window; `build_window_packet` and
+`generate_shopping_list_for_dates` are the shared building blocks; unit and API tests
+exist. It has no browser test of the window yet.
+
+**How track R runs under this program.**
+
+- It gets its own design spec. The brief leaves four decisions and the one-time
+  Reminders send design open; those are settled there, not here.
+- Slices follow the brief's suggested order unless that spec changes it: read-only views
+  (nutrition, prep list, plan-week status, meal calendar, `get_meal_plan`), then shopping
+  and the Reminders send, then the planner, then native screens (inside phase 2's test
+  target).
+- Every slice lands with an interface test that proves **the window rule**: the dates on
+  screen, the dates in the saved data, and the dates in anything derived (shopping list,
+  prep, packet) are the same seven. A shared helper, `assert_same_window(...)`, lives in
+  `tests/e2e/` so each slice states the rule the same way.
+- Window tests pin "today" through the harness clock, on a date whose window spans two
+  ISO weeks, with one week ledger-owned and one markdown-owned. That mixed case is where
+  the brief's real-data check found the interesting behaviour.
+- The print slice is retrofitted first: a browser test for `/print/week` in window mode
+  is the first use of the helper, and is the condition for shipping that branch.
+- The golden flow gains window wording as slices land. Whether its steps say "the week"
+  or "the next 7 days" depends on whether the window becomes the default on the planner
+  and shopping list, which is the user's decision.
+
+**Known hazard carried from the brief.** `shopping_list_generator` binds its vault paths
+at import, and the existing markdown-week print tests were quietly receiving
+`success: False` shopping lists without failing. Golden and window tests must assert the
+list succeeded and is non-empty, never only that a page rendered.
 
 ## Risks
 
