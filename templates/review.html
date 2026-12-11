@@ -79,6 +79,27 @@
   li.group { display: block; padding: 10px 12px 4px; font-weight: 600;
              opacity: .7; font-size: .85em; text-transform: capitalize;
              border-bottom: none; }
+  /* Phone (below 640px): one column per row. The name keeps the full width
+     and the actions drop to their own line, instead of four buttons squeezing
+     the name to one word per line. Above 640px nothing here applies. */
+  @media (max-width: 639.98px) {
+    header { padding: 6px 12px; gap: 8px; }
+    li:not(.group) { display: grid; grid-template-columns: 44px 32px minmax(0, 1fr);
+         column-gap: 8px; row-gap: 8px; align-items: center; padding: 10px 12px; }
+    li:not(.group) .meta { grid-column: 3; }
+    li:not(.group) .actions { grid-column: 1 / -1; }
+    .name { font-size: 17px; }
+    .sub { font-size: 14px; }
+    .actions { gap: 8px; }
+    .actions button { flex: 1 1 0; min-height: 44px; padding: 8px 6px; }
+    .actions .kebab { flex: 0 0 52px; }
+    #bulkbar { bottom: calc(var(--ko-tabbar-h, 0px) + env(safe-area-inset-bottom));
+               padding-bottom: 10px; flex-wrap: wrap; }
+    #bulkbar .actions { flex-basis: 100%; }
+    #toast { bottom: calc(var(--ko-tabbar-h, 0px) + env(safe-area-inset-bottom) + 16px); }
+    body.has-bulk #toast { bottom: calc(var(--ko-tabbar-h, 0px) + env(safe-area-inset-bottom) + 136px); }
+    #menu .mi { min-height: 44px; }
+  }
 </style>
 </head>
 <body>

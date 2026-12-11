@@ -2006,6 +2006,127 @@
                 display: none;
             }
         }
+
+        /* --- Phone: the week as a day-by-day list (below 640px) ---
+           buildGrid() emits the board row-major (7 headers, then each meal
+           across the week, then totals), which is what a 7-column grid wants.
+           A phone has room for one column, so instead of a second DOM the same
+           cells are re-ordered with `order`: Monday's header, its four meals,
+           its totals, then Tuesday, and so on — a list you scroll vertically.
+           Drag, tap-to-assign and the action sheet all address cells by
+           data-day/data-meal, so none of them notice. Desktop and iPad keep the
+           grid; nothing above 640px changes. */
+        @media (max-width: 639.98px) {
+            html body { padding-bottom: 0 !important; }
+            /* The tab bar is fixed under the page; the app stops above it. */
+            .app {
+                height: calc(100dvh - var(--chrome-h, 0px) - var(--ko-tabbar-h, 0px)
+                             - env(safe-area-inset-bottom));
+            }
+            /* Bottom room for the Use It Up bar that floats over the list. */
+            .grid-container { padding: 0 12px 88px; }
+            #grid {
+                grid-template-columns: minmax(0, 1fr);
+                min-width: 0;
+                gap: 6px;
+            }
+            #grid > .day-header {
+                position: sticky; top: 0; z-index: 3;
+                display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px;
+                text-align: left;
+                margin: 10px -12px 0;
+                padding: 10px 14px 8px;
+                font-size: 17px;
+                background: var(--bg);
+                border-bottom: 1px solid var(--border);
+            }
+            #grid > .day-header .day-date { font-size: 14px; margin: 0; }
+            #grid > .day-header .cooking-opportunity { flex-basis: 100%; margin: 0; font-size: 13px; }
+            #grid > .day-header.is-today-mobile { color: var(--accent); }
+            #grid > .grid-cell {
+                min-height: 56px;
+                display: flex; flex-direction: column; justify-content: center;
+            }
+            #grid > .grid-cell .meal-label { font-size: 12px; }
+            #grid > .grid-cell:not(.has-card) {
+                flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: flex-start;
+            }
+            #grid > .grid-cell:not(.has-card) .empty-label { margin-left: auto; }
+            #grid > .grid-cell .chip-tray:not(:empty) { flex-basis: 100%; }
+            #grid > .grid-cell:not(.has-card) .meal-label { margin: 0; }
+            #grid > .grid-cell .empty-label { font-size: 22px; min-width: 44px; justify-content: flex-end; }
+            html.touch #grid .grid-card { min-height: 56px; padding: 10px 12px; }
+            html.touch #grid .grid-card .grid-card-name { font-size: 16px; }
+            #grid > .totals-cell {
+                text-align: left; border-top: none;
+                padding: 2px 4px 6px;
+            }
+            #grid > .totals-cell .totals-kcal { font-size: 14px; }
+            #grid > .totals-cell .totals-macros { font-size: 13px; }
+            .search-input { font-size: 16px; }
+            /* One line instead of three; the action sheet on each card says
+               the same thing at the moment it matters. */
+            .pc-switch { padding: 6px 12px; gap: 8px; }
+            /* Fixed to the viewport, so it must also clear the tab bar. */
+            div.panel-dock {
+                bottom: calc(var(--shelf-h) + 12px + var(--ko-tabbar-h, 0px) + env(safe-area-inset-bottom));
+            }
+            /* body, not .app: the dock is a sibling of .app, so the
+               `.app.shelf-collapsed div.panel-dock` rule above never matches. */
+            body.shelf-collapsed div.panel-dock {
+                bottom: calc(var(--shelf-collapsed-h) + 12px + var(--ko-tabbar-h, 0px) + env(safe-area-inset-bottom));
+                max-height: calc(100dvh - var(--chrome-h, 0px) - var(--shelf-collapsed-h)
+                                 - var(--ko-tabbar-h, 0px) - 24px);
+            }
+            div.panel-dock { left: 12px; right: 12px; align-items: stretch; }
+            div.panel-dock .prep-panel { width: auto; }
+            .board-help {
+                white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+                font-size: 13px; padding-top: 6px; padding-bottom: 6px;
+            }
+            #grid > .day-header[data-day="Monday"] { order: 10; }
+            #grid > .grid-cell[data-day="Monday"][data-meal="breakfast"] { order: 11; }
+            #grid > .grid-cell[data-day="Monday"][data-meal="lunch"] { order: 12; }
+            #grid > .grid-cell[data-day="Monday"][data-meal="snack"] { order: 13; }
+            #grid > .grid-cell[data-day="Monday"][data-meal="dinner"] { order: 14; }
+            #grid > .totals-cell[data-day="Monday"] { order: 15; }
+            #grid > .day-header[data-day="Tuesday"] { order: 20; }
+            #grid > .grid-cell[data-day="Tuesday"][data-meal="breakfast"] { order: 21; }
+            #grid > .grid-cell[data-day="Tuesday"][data-meal="lunch"] { order: 22; }
+            #grid > .grid-cell[data-day="Tuesday"][data-meal="snack"] { order: 23; }
+            #grid > .grid-cell[data-day="Tuesday"][data-meal="dinner"] { order: 24; }
+            #grid > .totals-cell[data-day="Tuesday"] { order: 25; }
+            #grid > .day-header[data-day="Wednesday"] { order: 30; }
+            #grid > .grid-cell[data-day="Wednesday"][data-meal="breakfast"] { order: 31; }
+            #grid > .grid-cell[data-day="Wednesday"][data-meal="lunch"] { order: 32; }
+            #grid > .grid-cell[data-day="Wednesday"][data-meal="snack"] { order: 33; }
+            #grid > .grid-cell[data-day="Wednesday"][data-meal="dinner"] { order: 34; }
+            #grid > .totals-cell[data-day="Wednesday"] { order: 35; }
+            #grid > .day-header[data-day="Thursday"] { order: 40; }
+            #grid > .grid-cell[data-day="Thursday"][data-meal="breakfast"] { order: 41; }
+            #grid > .grid-cell[data-day="Thursday"][data-meal="lunch"] { order: 42; }
+            #grid > .grid-cell[data-day="Thursday"][data-meal="snack"] { order: 43; }
+            #grid > .grid-cell[data-day="Thursday"][data-meal="dinner"] { order: 44; }
+            #grid > .totals-cell[data-day="Thursday"] { order: 45; }
+            #grid > .day-header[data-day="Friday"] { order: 50; }
+            #grid > .grid-cell[data-day="Friday"][data-meal="breakfast"] { order: 51; }
+            #grid > .grid-cell[data-day="Friday"][data-meal="lunch"] { order: 52; }
+            #grid > .grid-cell[data-day="Friday"][data-meal="snack"] { order: 53; }
+            #grid > .grid-cell[data-day="Friday"][data-meal="dinner"] { order: 54; }
+            #grid > .totals-cell[data-day="Friday"] { order: 55; }
+            #grid > .day-header[data-day="Saturday"] { order: 60; }
+            #grid > .grid-cell[data-day="Saturday"][data-meal="breakfast"] { order: 61; }
+            #grid > .grid-cell[data-day="Saturday"][data-meal="lunch"] { order: 62; }
+            #grid > .grid-cell[data-day="Saturday"][data-meal="snack"] { order: 63; }
+            #grid > .grid-cell[data-day="Saturday"][data-meal="dinner"] { order: 64; }
+            #grid > .totals-cell[data-day="Saturday"] { order: 65; }
+            #grid > .day-header[data-day="Sunday"] { order: 70; }
+            #grid > .grid-cell[data-day="Sunday"][data-meal="breakfast"] { order: 71; }
+            #grid > .grid-cell[data-day="Sunday"][data-meal="lunch"] { order: 72; }
+            #grid > .grid-cell[data-day="Sunday"][data-meal="snack"] { order: 73; }
+            #grid > .grid-cell[data-day="Sunday"][data-meal="dinner"] { order: 74; }
+            #grid > .totals-cell[data-day="Sunday"] { order: 75; }
+        }
     </style>
 <link rel="stylesheet" href="/static/planning-calendar.css">
 <script src="/static/planning-calendar.js" defer></script>
@@ -2490,6 +2611,24 @@
                     header.dataset.date=dayDates[dayName];header.setAttribute('aria-label',`${dayName}, ${formatDateShort(d)} meals`);
                 }
             });
+            scrollPhoneListToToday();
+        }
+
+        // On a phone the week is a vertical day list (see the 640px block in the
+        // stylesheet), so opening the current week lands on today rather than on
+        // Monday. Once per week shown: re-renders must not yank the scroll.
+        let phoneScrolledWeek = null;
+        function scrollPhoneListToToday() {
+            const today = civilStamp(new Date());
+            document.querySelectorAll('.day-header').forEach(h =>
+                h.classList.toggle('is-today-mobile', h.dataset.date === today));
+            if (!window.matchMedia('(max-width: 639.98px)').matches) return;
+            if (phoneScrolledWeek === currentWeek) return;
+            phoneScrolledWeek = currentWeek;
+            const header = document.querySelector(`.day-header[data-date="${today}"]`);
+            const box = document.querySelector('.grid-container');
+            if (!header || !box) return;
+            box.scrollTop += header.getBoundingClientRect().top - box.getBoundingClientRect().top;
         }
 
         // --- Grid Build ---
@@ -5030,7 +5169,12 @@
             try {
                 const saved = parseInt(localStorage.getItem(SHELF_HEIGHT_KEY) || '', 10);
                 if (saved) applyShelfHeight(clampShelf(saved));
-                if (localStorage.getItem(SHELF_COLLAPSED_KEY) === '1') {
+                // On a phone the library starts folded away until it is opened:
+                // at 44dvh it left the day list about one meal tall. Only the
+                // default — an explicit open or close is remembered as before.
+                const savedCollapsed = localStorage.getItem(SHELF_COLLAPSED_KEY);
+                if (savedCollapsed === '1' || (savedCollapsed === null
+                        && window.matchMedia('(max-width: 639.98px)').matches)) {
                     document.querySelector('.app').classList.add('shelf-collapsed');
                 }
             } catch (e) { /* private mode — defaults are fine */ }

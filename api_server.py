@@ -445,6 +445,57 @@ def _command_bar_html() -> str:
             '<script src="/static/command-bar.js" defer></script>')
 
 
+#: The phone tab bar: (label, emoji, href, path prefixes that light the tab up).
+#: Shown only below 640px by static/mobile.css; desktop never sees it. No tab
+#: points at "/" — the Home link is the one route there (test_page_chrome).
+MOBILE_TABS = (
+    ("Plan", "🗓️", "/meal-planner",
+     ("/meal-planner", "/meal-calendar", "/plan-week", "/current/meal-plan", "/prep")),
+    ("List", "🛒", "/current/shopping-list", ("/current/shopping-list",)),
+    ("Inventory", "🧊", "/review", ("/review", "/receipt-paste")),
+    ("Recipes", "📖", "/cook-now", ("/cook-now", "/recent", "/recipe/", "/add-recipe")),
+)
+
+_VIEWPORT_META = re.compile(r'<meta\s+name="viewport"\s+content="([^"]*)"\s*/?>', re.I)
+
+
+def _ensure_viewport(html: str) -> str:
+    """Every page gets width=device-width, initial-scale=1, viewport-fit=cover.
+
+    Existing tokens (the planner's user-scalable=no) are kept; only what is
+    missing is added, so desktop rendering is untouched.
+    """
+    m = _VIEWPORT_META.search(html)
+    if not m:
+        meta = ('<meta name="viewport" content="width=device-width, '
+                'initial-scale=1, viewport-fit=cover">')
+        head = re.search(r'<head[^>]*>', html, re.I)
+        return (html[:head.end()] + meta + html[head.end():]) if head else meta + html
+    tokens = [t.strip() for t in m.group(1).split(',') if t.strip()]
+    keys = {t.split('=')[0].strip().lower() for t in tokens}
+    for key, value in (('width', 'device-width'), ('initial-scale', '1'),
+                       ('viewport-fit', 'cover')):
+        if key not in keys:
+            tokens.append(f'{key}={value}')
+    return (html[:m.start()] + f'<meta name="viewport" content="{", ".join(tokens)}">'
+            + html[m.end():])
+
+
+def _mobile_css_html() -> str:
+    return '<link rel="stylesheet" href="/static/mobile.css">'
+
+
+def _tabbar_html() -> str:
+    path = request.path if has_request_context() else ''
+    tabs = []
+    for label, icon, href, prefixes in MOBILE_TABS:
+        current = ' aria-current="page"' if any(path.startswith(p) for p in prefixes) else ''
+        tabs.append(f'<a class="ko-tab" href="{href}"{current}>'
+                    f'<span class="ko-tab-icon" aria-hidden="true">{icon}</span>'
+                    f'<span class="ko-tab-label">{label}</span></a>')
+    return '<nav class="ko-tabbar" aria-label="Sections">' + ''.join(tabs) + '</nav>'
+
+
 def _serve_page(
     template_filename: str,
     extra_replacements: list[tuple[str, str]] | None = None,
@@ -461,6 +512,17 @@ def _serve_page(
             return html
     html = _inject_after_body(html, _stale_banner_html())
     read_only = has_request_context() and _browser_view_config()['readOnly']
+    if template_filename not in COMMAND_BAR_SKIP:
+        # Phone layout: viewport, the mobile stylesheet (after the page's own
+        # <style> so it wins ties), and — for writable sessions — the tab bar.
+        html = _ensure_viewport(html)
+        head_end = html.lower().find('</head>')
+        if head_end >= 0:
+            html = html[:head_end] + _mobile_css_html() + html[head_end:]
+        if not read_only:
+            end = html.lower().rfind('</body>')
+            html = html[:end] + _tabbar_html() + html[end:] if end >= 0 \
+                else html + _tabbar_html()
     if template_filename not in COMMAND_BAR_SKIP and not read_only:
         # The LAST </body>: body text can contain the literal tag (a <pre> of HTML).
         end = html.lower().rfind('</body>')
