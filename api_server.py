@@ -1101,30 +1101,51 @@ def plan_week_page():
     return html, 200, {'Content-Type': 'text/html'}
 
 
+def _print_window_start():
+    """The rolling print window's first day: ?start=YYYY-MM-DD, else today.
+
+    Raises ValueError on a malformed start.
+    """
+    raw = request.args.get('start')
+    return date.fromisoformat(raw) if raw else date.today()
+
+
 @app.route('/print/week', methods=['GET'])
 def print_week_page():
     """Printable one-page 'week packet': plan grid + macros vs targets +
-    shopping list + do-ahead prep. Defaults to the current ISO week; ?week=
-    overrides, ?tasks=1 regenerates prep (an LLM call) instead of read-only cache,
-    every planned recipe prints in full (one page each) unless ?recipes=0.
+    shopping list + do-ahead prep.
+
+    By default it covers today and the six days after it (?start= moves the
+    first day), so a packet printed mid-week is all future. ?week=YYYY-WNN
+    prints that ISO week instead (the /plan-week print button). ?tasks=1
+    regenerates prep (an LLM call) instead of read-only cache; every planned
+    recipe prints in full (one page each) unless ?recipes=0.
     """
     from lib import print_week
 
     week = request.args.get('week')
-    if not week:
-        iso = date.today().isocalendar()
-        week = f"{iso[0]}-W{iso[1]:02d}"
-    if not re.match(r'^\d{4}-W\d{2}$', week):
-        return error_page(f"Invalid week format: {week} (expected YYYY-WNN)"), 400
-
     include_tasks = request.args.get('tasks') in ('1', 'true', 'yes')
     include_recipes = request.args.get('recipes') not in ('0', 'false', 'no')
-    try:
-        packet = print_week.build_week_packet(
-            week, paths.vault_root(), _resolve_recipes_dir(),
-            include_tasks=include_tasks, include_recipes=include_recipes)
-    except FileNotFoundError:
-        return error_page(f"No meal plan for {week} yet — plan a week first."), 404
+    if week:
+        if not re.match(r'^\d{4}-W\d{2}$', week):
+            return error_page(f"Invalid week format: {week} (expected YYYY-WNN)"), 400
+        try:
+            packet = print_week.build_week_packet(
+                week, paths.vault_root(), _resolve_recipes_dir(),
+                include_tasks=include_tasks, include_recipes=include_recipes)
+        except FileNotFoundError:
+            return error_page(f"No meal plan for {week} yet — plan a week first."), 404
+    else:
+        try:
+            start = _print_window_start()
+        except ValueError:
+            return error_page("Invalid start date (expected YYYY-MM-DD)"), 400
+        try:
+            packet = print_week.build_window_packet(
+                start, paths.vault_root(), _resolve_recipes_dir(),
+                include_tasks=include_tasks, include_recipes=include_recipes)
+        except FileNotFoundError as exc:
+            return error_page(f"{exc} — plan a week first."), 404
 
     base = web_origin()
     body = print_week.render_packet_html(packet, base_url=base)
@@ -1367,18 +1388,27 @@ def _truthy_arg(name):
 
 @app.route('/print/week.pdf', methods=['GET'])
 def print_week_pdf():
+    recipes = '0' if request.args.get('recipes') in ('0', 'false', 'no') else None
     week = request.args.get('week')
     if not week:
-        iso = date.today().isocalendar()
-        week = f"{iso[0]}-W{iso[1]:02d}"
+        # Pin the start so the second (render) request prints the same days
+        # even if it lands after midnight.
+        from lib.print_week import format_window_label, window_dates
+        try:
+            start = _print_window_start()
+        except ValueError:
+            return error_page("Invalid start date (expected YYYY-MM-DD)"), 400
+        return _print_pdf_response(
+            '/print/week',
+            {'start': start.isoformat(), 'recipes': recipes, 'tasks': _truthy_arg('tasks')},
+            f"KitchenOS {format_window_label(window_dates(start))}.pdf")
     if not re.match(r'^\d{4}-W\d{2}$', week):
         return error_page(f"Invalid week format: {week} (expected YYYY-WNN)"), 400
     if not (paths.vault_root() / "Meal Plans" / f"{week}.md").exists():
         return error_page("No meal plan for that week yet — plan a week first."), 404
     return _print_pdf_response(
         '/print/week',
-        {'week': week, 'recipes': '0' if request.args.get('recipes') in ('0', 'false', 'no') else None,
-         'tasks': _truthy_arg('tasks')},
+        {'week': week, 'recipes': recipes, 'tasks': _truthy_arg('tasks')},
         f"KitchenOS week {format_week_range(week)}.pdf")
 
 

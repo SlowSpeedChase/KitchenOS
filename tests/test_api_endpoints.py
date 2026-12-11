@@ -1415,3 +1415,44 @@ def test_save_shopping_note_summarises_on_hand_dicts_once(tmp_path, monkeypatch)
     save_shopping_note("2026-W31", [], [oh("pepper"), oh("salt")])
     written = (paths.shopping_lists_dir() / "2026-W31.md").read_text()
     assert written.count("Assumed on hand — ") == 1
+
+
+# ---- Print this week: rolling today + 6 ----
+
+def _rolling_plan(tmp_vault):
+    recipes = tmp_vault / "Recipes"; recipes.mkdir(parents=True, exist_ok=True)
+    (recipes / "Beef Bowl.md").write_text('---\ntitle: "Beef Bowl"\nservings: 2\n---\n# Beef Bowl\n')
+    plans = tmp_vault / "Meal Plans"; plans.mkdir(parents=True, exist_ok=True)
+    (plans / "2026-W31.md").write_text("## Friday (Jul 31)\n\n### dinner\n[[Beef Bowl]]\n\n")
+
+
+def test_print_week_start_param_prints_seven_days_forward(client, tmp_vault):
+    _rolling_plan(tmp_vault)
+    response = client.get('/print/week?start=2026-07-31')
+    assert response.status_code == 200
+    body = response.get_data(as_text=True)
+    assert "Jul 31 - Aug 6, 2026" in body
+    assert "Beef%20Bowl" in body
+
+
+def test_print_week_defaults_to_today_forward(client, tmp_vault, monkeypatch):
+    import api_server as srv
+    _rolling_plan(tmp_vault)
+
+    class FakeDate(srv.date):
+        @classmethod
+        def today(cls):
+            return cls(2026, 7, 31)
+
+    monkeypatch.setattr(srv, "date", FakeDate)
+    body = client.get('/print/week').get_data(as_text=True)
+    assert "Jul 31 - Aug 6, 2026" in body
+
+
+def test_print_week_bad_start_400(client):
+    assert client.get('/print/week?start=nope').status_code == 400
+
+
+def test_print_week_no_plan_in_window_404(client, tmp_vault):
+    (tmp_vault / "Recipes").mkdir(parents=True, exist_ok=True)
+    assert client.get('/print/week?start=2099-01-05').status_code == 404

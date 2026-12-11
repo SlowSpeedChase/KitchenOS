@@ -353,3 +353,130 @@ def test_same_food_review_match_is_ticked():
     lines = [_line("blueberries", "review", matched={"item": "frozen blueberries", "amount": "1", "unit": "ct"})]
     [g] = print_week.shopping_by_location(lines, {}, [InventoryItem("frozen blueberries", 1, location="freezer")])
     assert g["items"][0]["have"] is True and g["location"] == "freezer"
+
+
+class TestRollingWindowPacket:
+    """"Print this week" covers today + 6, so it always looks forward.
+
+    A Mon–Sun ISO week printed on a Friday is mostly the past. The window
+    usually spans two planned weeks, and every part of the packet — grid,
+    shopping, prep, recipe pages — must cover the same seven days, or the
+    shopping list buys for days the grid doesn't show.
+    """
+
+    START = __import__("datetime").date(2026, 7, 31)  # Friday of W31
+
+    @pytest.fixture(autouse=True)
+    def _recipes_path(self, tmp_vault, monkeypatch):
+        # The generator binds RECIPES_PATH at import; point it at this vault.
+        monkeypatch.setattr("lib.shopping_list_generator.RECIPES_PATH",
+                            tmp_vault / "Recipes")
+
+    def _full(self, recipes_dir, name, item):
+        (recipes_dir / f"{name}.md").write_text(
+            f'---\ntitle: "{name}"\nservings: 2\n---\n\n# {name}\n\n## Ingredients\n\n'
+            f"| Amount | Unit | Ingredient |\n|---|---|---|\n| 1 | lb | {item} |\n\n"
+            "## Instructions\n\n1. Cook it.\n")
+
+    def _setup(self, vault):
+        recipes = vault / "Recipes"
+        recipes.mkdir(parents=True, exist_ok=True)
+        self._full(recipes, "Beef Bowl", "ground beef")
+        self._full(recipes, "Oatmeal", "rolled oats")
+        self._full(recipes, "Chicken Rice", "chicken thighs")
+        plans = vault / "Meal Plans"
+        plans.mkdir(parents=True, exist_ok=True)
+        # W31: Monday is before the window, Friday is its first day.
+        (plans / "2026-W31.md").write_text(
+            "## Monday (Jul 27)\n\n### breakfast\n[[Oatmeal]]\n\n"
+            "## Friday (Jul 31)\n\n### dinner\n[[Beef Bowl]]\n\n")
+        # W32: Monday is inside the window, Friday is the day after it ends.
+        (plans / "2026-W32.md").write_text(
+            "## Monday (Aug 3)\n\n### dinner\n[[Chicken Rice]] x2\n\n"
+            "## Friday (Aug 7)\n\n### breakfast\n[[Oatmeal]]\n\n")
+        return recipes
+
+    def test_grid_is_seven_days_from_start_across_two_weeks(self, tmp_vault):
+        recipes = self._setup(tmp_vault)
+        packet = print_week.build_window_packet(self.START, tmp_vault, recipes, pantry=[])
+        assert [d["date"] for d in packet["days"]] == [
+            "2026-07-31", "2026-08-01", "2026-08-02", "2026-08-03",
+            "2026-08-04", "2026-08-05", "2026-08-06"]
+        assert packet["days"][0]["day"] == "Friday"
+        assert packet["days"][0]["slots"]["dinner"][0]["name"] == "Beef Bowl"
+        monday = packet["days"][3]
+        assert monday["slots"]["dinner"][0]["servings"] == 2.0
+
+    def test_shopping_and_recipes_cover_only_the_window(self, tmp_vault):
+        recipes = self._setup(tmp_vault)
+        packet = print_week.build_window_packet(self.START, tmp_vault, recipes, pantry=[])
+        items = " ".join(packet["shopping"]["items"]).lower()
+        assert "ground beef" in items and "chicken thighs" in items
+        # Oatmeal is planned only outside the window, on both sides of it.
+        assert "oats" not in items
+        assert [r["name"] for r in packet["recipes"]] == ["Beef Bowl", "Chicken Rice"]
+
+    def test_label_names_the_window_not_a_week(self, tmp_vault):
+        recipes = self._setup(tmp_vault)
+        packet = print_week.build_window_packet(self.START, tmp_vault, recipes, pantry=[])
+        assert "Jul 31 - Aug 6, 2026" in packet["week_label"]
+        assert "W3" not in packet["week_label"]
+
+    def test_prep_tasks_filtered_to_window_days(self, tmp_vault):
+        recipes = self._setup(tmp_vault)
+        task = {"slot": "dinner", "step": 1, "type": "prep", "time_minutes": 5,
+                "can_do_ahead": True, "depends_on": [], "done": False}
+        (tmp_vault / "Meal Plans" / "2026-W31.tasks.json").write_text(json.dumps(
+            {"week": "2026-W31", "tasks": [
+                {**task, "id": "a", "recipe": "Oatmeal", "day": "Monday", "text": "Past"},
+                {**task, "id": "b", "recipe": "Beef Bowl", "day": "Friday", "text": "Marinate"},
+            ]}))
+        (tmp_vault / "Meal Plans" / "2026-W32.tasks.json").write_text(json.dumps(
+            {"week": "2026-W32", "tasks": [
+                {**task, "id": "c", "recipe": "Chicken Rice", "day": "Monday", "text": "Brine"},
+                {**task, "id": "d", "recipe": "Oatmeal", "day": "Friday", "text": "Too late"},
+            ]}))
+        packet = print_week.build_window_packet(self.START, tmp_vault, recipes, pantry=[])
+        assert packet["tasks_available"] is True
+        assert [t["text"] for t in packet["do_ahead"]] == ["Marinate", "Brine"]
+
+    def test_one_week_without_tasks_shows_the_hint(self, tmp_vault):
+        recipes = self._setup(tmp_vault)
+        (tmp_vault / "Meal Plans" / "2026-W31.tasks.json").write_text(
+            json.dumps({"week": "2026-W31", "tasks": []}))
+        packet = print_week.build_window_packet(self.START, tmp_vault, recipes, pantry=[])
+        assert packet["tasks_available"] is False
+
+    def test_a_missing_second_week_is_just_empty_days(self, tmp_vault):
+        recipes = self._setup(tmp_vault)
+        (tmp_vault / "Meal Plans" / "2026-W32.md").unlink()
+        packet = print_week.build_window_packet(self.START, tmp_vault, recipes, pantry=[])
+        assert len(packet["days"]) == 7
+        assert packet["days"][3]["slots"]["dinner"] == []
+
+    def test_no_plan_in_window_raises(self, tmp_vault):
+        (tmp_vault / "Recipes").mkdir(parents=True, exist_ok=True)
+        with pytest.raises(FileNotFoundError):
+            print_week.build_window_packet(self.START, tmp_vault, tmp_vault / "Recipes", pantry=[])
+
+    def test_ledger_shopping_uses_only_cooks_dated_in_window(self, tmp_db, tmp_vault):
+        from lib import serving_ledger as sl
+        recipes = tmp_vault / "Recipes"
+        recipes.mkdir(parents=True, exist_ok=True)
+        self._full(recipes, "Beef Bowl", "ground beef")
+        self._full(recipes, "Oatmeal", "rolled oats")
+        self._full(recipes, "Chicken Rice", "chicken thighs")
+        sl.create_cook(recipe="Oatmeal", week="2026-W31", servings_produced=2.0,
+                       date="2026-07-28", meal="breakfast")     # before
+        sl.create_cook(recipe="Beef Bowl", week="2026-W31", servings_produced=2.0,
+                       date="2026-08-01", meal="dinner")        # inside
+        sl.create_cook(recipe="Chicken Rice", week="2026-W32", servings_produced=2.0,
+                       date="2026-08-07", meal="dinner")        # after
+
+        packet = print_week.build_window_packet(self.START, tmp_vault, recipes, pantry=[])
+        assert packet["source"] == "ledger"
+        items = " ".join(packet["shopping"]["items"]).lower()
+        assert "ground beef" in items
+        assert "oats" not in items and "chicken" not in items
+        saturday = next(d for d in packet["days"] if d["date"] == "2026-08-01")
+        assert saturday["slots"]["dinner"][0]["name"] == "Beef Bowl"
