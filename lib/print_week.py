@@ -586,7 +586,7 @@ def render_packet_html(packet: dict, base_url: str = "") -> str:
             for t in packet["do_ahead"]) + "</ul>"
     elif not packet["tasks_available"]:
         prep = ("<p class='empty'>Prep tasks aren't generated for this week yet — "
-                "open the planner's Today's Prep panel, or reload with "
+                "open <code>/prep</code>, or reload with "
                 "<code>?tasks=1</code>.</p>")
     else:
         prep = "<p class='empty'>Nothing to get ahead on this week.</p>"

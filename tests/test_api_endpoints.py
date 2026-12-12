@@ -1645,3 +1645,27 @@ def test_current_week_follows_the_pinned_clock(monkeypatch):
     import api_server
     monkeypatch.setenv("KITCHENOS_TODAY", "2026-12-11")
     assert api_server._current_week() == "2026-W50"
+
+
+def test_prep_start_renders_the_window(client, monkeypatch):
+    monkeypatch.setenv("KITCHENOS_TODAY", "2026-07-31")
+    from lib import kitchen_today
+    monkeypatch.setattr(kitchen_today, "prep_tasks_for_window", lambda start: {
+        "start": start.isoformat(), "label": "Jul 31 - Aug 6, 2026",
+        "dates": [f"2026-08-0{d}" for d in range(1, 7)] + ["2026-07-31"],
+        "today": [], "ahead": [], "missing_weeks": []})
+    response = client.get('/prep?start=today')
+    body = response.get_data(as_text=True)
+    assert response.status_code == 200
+    assert "Jul 31 - Aug 6, 2026" in body
+    assert "prep?start=2026-08-07" in body and "prep?start=today" in body
+
+
+def test_prep_bad_start_and_start_with_week_are_400(client):
+    assert client.get('/prep?start=bogus').status_code == 400
+    assert client.get('/prep?start=today&week=2026-W31').status_code == 400
+
+
+def test_prep_week_view_links_to_the_window(client):
+    body = client.get('/prep').get_data(as_text=True)
+    assert 'href="/prep?start=today"' in body and "Next 7 days" in body

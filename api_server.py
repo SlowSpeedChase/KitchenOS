@@ -4926,6 +4926,10 @@ def prep_page():
     """
     from lib import kitchen_today
 
+    raw_start = request.args.get('start')
+    if raw_start is not None:
+        return _prep_window_page(raw_start)
+
     prep = kitchen_today.prep_tasks()
     todays, ahead = prep["today"], prep["ahead"]
     undone = [t for t in todays if not t.get("done")]
@@ -4946,7 +4950,37 @@ def prep_page():
         # out of it, which is why 14 of 16 cooks carry no verdict.
         ('<!--VERDICT-->',
          kitchen_today.render_verdict_html(kitchen_today.verdict_prompt())),
-        ('<!--PREP-->', kitchen_today.render_prep_html(prep)),
+        ('<!--PREP-->',
+         '<div class="weeknav"><span></span>'
+         '<a href="/prep?start=today">Next 7 days →</a></div>'
+         + kitchen_today.render_prep_html(prep)),
+    ])
+    return html, 200, {'Content-Type': 'text/html'}
+
+
+def _prep_window_page(raw_start: str):
+    """``/prep?start=``: prep for the seven days from ``raw_start``.
+
+    Read-only apart from the ticks the page itself POSTs, each to the week that
+    owns the task. No LLM runs while rendering (see prep_tasks_for_window).
+    """
+    from lib import kitchen_today, plan_week, window_view
+    from lib.today import today
+
+    if request.args.get('week'):
+        return error_page("Use either ?week= or ?start=, not both."), 400
+    try:
+        start = window_view.parse_start(raw_start)
+    except ValueError:
+        return error_page("Invalid start (expected YYYY-MM-DD or 'today')"), 400
+    prep = kitchen_today.prep_tasks_for_window(start)
+    nav = plan_week.window_nav_html(start, '', prep["label"], path='/prep')
+    html = _serve_page('prep.html', [
+        ('<!--SUB-->', str(escape(prep["label"]))),
+        ('<!--WEEK-->', ''),
+        ('<!--VERDICT-->',
+         kitchen_today.render_verdict_html(kitchen_today.verdict_prompt(today()))),
+        ('<!--PREP-->', nav + kitchen_today.render_prep_html(prep)),
     ])
     return html, 200, {'Content-Type': 'text/html'}
 

@@ -143,3 +143,80 @@ def test_current_meal_plan_start_shows_the_window(window_server, page, page_erro
     # No button posts to the shopping-list generator from the window page.
     assert page.locator("button.gen, [data-week], a[href*='generate-shopping-list']").count() == 0
     assert page_errors == [], f"meal plan raised: {page_errors}"
+
+
+def _prep_rows(page):
+    rows = page.locator(".task[data-date]")
+    return [(rows.nth(i).get_attribute("data-task-id"),
+             rows.nth(i).get_attribute("data-week"),
+             rows.nth(i).get_attribute("data-date"),
+             rows.nth(i).locator(".meta").inner_text()) for i in range(rows.count())]
+
+
+@covers("/prep")
+def test_prep_start_shows_the_window(window_server, page, page_errors):
+    page.goto(window_server.url("/prep?start=today"), wait_until="networkidle")
+    page.locator(".task").first.wait_for(timeout=10_000)
+
+    on_screen = page.locator("#window").get_attribute("data-dates").split(",")
+    rows = _prep_rows(page)
+    window = set(window_dates(WINDOW_TODAY))
+    in_data = saved_dates_in_window(window_server, window)
+    assert in_data, "the fixture saved nothing inside the window"
+    derived = sorted({date for _, _, date, _ in rows})
+    assert_same_window(WINDOW_TODAY, on_screen=on_screen, in_data=in_data, derived=derived)
+    assert set(derived) == in_data
+
+    by_recipe = {meta.split(" · ")[0]: (week, date) for _, week, date, meta in rows}
+    assert by_recipe.get("Window Chili") == ("2026-W50", "2026-12-12")
+    assert by_recipe.get("Window Tacos") == ("2026-W51", "2026-12-15")
+    assert "Past Stew" not in by_recipe and "Later Curry" not in by_recipe
+
+    assert page.locator(".sub").inner_text().strip() == "Dec 11 - Dec 17, 2026"
+    assert page.locator("#send-reminders").count() == 0
+    assert not re.search(r"\d{4}-W\d{2}", page.locator("body").inner_text())
+    assert page.get_by_text("Next 7 days →").get_attribute("href") == \
+        "/prep?start=2026-12-18"
+    assert page.get_by_text("Today", exact=True).get_attribute("href") == \
+        "/prep?start=today"
+    assert page_errors == []
+
+
+@covers("/prep")
+def test_prep_week_view_links_to_the_window(window_server, page, page_errors):
+    page.goto(window_server.url("/prep"), wait_until="networkidle")
+    assert page.get_by_text("Next 7 days").get_attribute("href") == "/prep?start=today"
+    assert page_errors == []
+
+
+@covers("/prep", "/api/tasks/<week>/<task_id>/done")
+def test_prep_tick_goes_to_the_week_that_owns_the_task(window_server, page, page_errors):
+    w50 = window_server.vault / "Meal Plans" / "2026-W50.tasks.json"
+    w51 = window_server.vault / "Meal Plans" / "2026-W51.tasks.json"
+    w50_before = w50.read_bytes()
+    assert not w51.exists(), "the markdown-owned week starts with no sidecar"
+
+    page.goto(window_server.url("/prep?start=today"), wait_until="networkidle")
+    # W51 has meals but no saved tasks: the page says its steps are a draft.
+    assert "built yet" in page.locator("#window").inner_text()
+    row = page.locator(".task[data-week='2026-W51']", has_text="Window Tacos")
+    task_id = row.get_attribute("data-task-id")
+    assert "done" not in (row.get_attribute("class") or "")
+
+    with page.expect_request(
+            lambda r: r.method == "POST" and "/done" in r.url) as sent:
+        row.click()
+    assert sent.value.url.endswith(f"/api/tasks/2026-W51/{task_id}/done")
+    sent.value.response()  # the write has been answered before we reload
+    page.wait_for_timeout(300)
+
+    page.reload(wait_until="networkidle")
+    after = page.locator(f".task[data-week='2026-W51'][data-task-id='{task_id}']")
+    assert "done" in (after.get_attribute("class") or ""), "the tick did not persist"
+    assert after.locator("input").is_checked()
+    assert w51.exists() and w50.read_bytes() == w50_before, "only the owning week changed"
+    assert "built yet" not in page.locator("#window").inner_text()
+    # The other week's row is untouched.
+    chili = page.locator(".task[data-week='2026-W50']", has_text="Window Chili")
+    assert "done" not in (chili.get_attribute("class") or "")
+    assert page_errors == []
