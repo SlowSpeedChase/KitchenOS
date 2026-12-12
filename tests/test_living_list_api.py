@@ -649,10 +649,10 @@ def test_day_roll_dropped_need_failure_forgets_the_purchase(client, monkeypatch,
     cook("Rice Bowl", W29, "2026-07-13")
     real = slg.generate_shopping_list_for_dates
 
-    def failing_for_the_past(dates, pantry=None):
+    def failing_for_the_past(dates, pantry=None, **kw):
         if min(dates).isoformat() < "2026-07-08":
             raise RuntimeError("boom")
-        return real(dates, pantry)
+        return real(dates, pantry, **kw)
 
     monkeypatch.setattr(slg, "generate_shopping_list_for_dates", failing_for_the_past)
     monkeypatch.setenv("KITCHENOS_TODAY", "2026-07-08")
@@ -731,7 +731,7 @@ def test_dropped_needs_failure_with_a_plan_is_all_used(client, monkeypatch):
     from datetime import date
     from lib.living_list import ALL_USED
     _note_built_on_jul_7(client)
-    monkeypatch.setattr(slg, "generate_shopping_list_for_dates", lambda dates, pantry=None: {
+    monkeypatch.setattr(slg, "generate_shopping_list_for_dates", lambda dates, pantry=None, **kw: {
         "success": False, "error": "Recipe unreadable", "week_sources": {W28: "ledger"}})
     assert api_server._living_dropped_needs(date(2026, 7, 8)) == (ALL_USED, TODAY)
 
@@ -739,7 +739,7 @@ def test_dropped_needs_failure_with_a_plan_is_all_used(client, monkeypatch):
 def test_dropped_dates_with_no_plan_at_all_used_nothing(client, monkeypatch):
     from datetime import date
     _note_built_on_jul_7(client)
-    monkeypatch.setattr(slg, "generate_shopping_list_for_dates", lambda dates, pantry=None: {
+    monkeypatch.setattr(slg, "generate_shopping_list_for_dates", lambda dates, pantry=None, **kw: {
         "success": False, "error": "No meal plan covers these dates", "week_sources": {}})
     assert api_server._living_dropped_needs(date(2026, 7, 8)) == ({}, TODAY)
 
@@ -787,3 +787,59 @@ def test_same_day_and_missing_note_pass_no_adjustment(client):
     assert api_server._living_dropped_needs(date(2026, 7, 7)) == (None, None)
     _note_built_on_jul_7(client)
     assert api_server._living_dropped_needs(date(2026, 7, 7)) == (None, TODAY)
+
+
+# ---- an unscheduled cook is still to be cooked: a roll never uses it up --------
+
+def _generate_on(client, monkeypatch, day):
+    monkeypatch.setenv("KITCHENOS_TODAY", day)
+    body = generate(client).get_json()
+    assert body["success"] is True and body["window_start"] == day, body
+
+
+def test_an_unscheduled_cook_ticked_on_day_one_stays_ticked_on_days_two_and_three(
+        client, monkeypatch):
+    sl.create_cook(recipe="Chili", week=W28, scale=1.0, servings_produced=4.0)
+    _generate_on(client, monkeypatch, TODAY)
+    assert _row(client, "dried beans") == ("2 cups dried beans", False)
+    _tick(client, "dried beans")
+    for day in ("2026-07-08", "2026-07-09"):
+        _generate_on(client, monkeypatch, day)
+        assert _row(client, "dried beans") == ("2 cups dried beans", True), day
+
+
+def test_a_dated_cook_on_day_one_still_reduces_at_the_roll(client, monkeypatch):
+    cook("Chili", W28, "2026-07-07")
+    cook("Chili", W28, "2026-07-09")
+    _generate_on(client, monkeypatch, TODAY)
+    _tick(client, "dried beans")
+    cook("Chili", W29, "2026-07-13")
+    _generate_on(client, monkeypatch, "2026-07-08")
+    assert _row(client, "dried beans") == (
+        "2 cups dried beans (extra; 2 cups dried beans already bought)", False)
+
+
+def test_an_unscheduled_cook_placed_on_both_sides_of_the_roll_is_not_used_up(
+        client, monkeypatch):
+    made = sl.create_cook(recipe="Chili", week=W28, scale=1.0, servings_produced=4.0)
+    sl.add_placement(made["id"], "slot", 1.0, date="2026-07-07", meal="dinner")
+    sl.add_placement(made["id"], "slot", 1.0, date="2026-07-09", meal="dinner")
+    _generate_on(client, monkeypatch, TODAY)
+    _tick(client, "dried beans")
+    _generate_on(client, monkeypatch, "2026-07-08")
+    assert _row(client, "dried beans") == ("2 cups dried beans", True)
+
+
+# ---- a living note that is not UTF-8 still opens, flagged for its repair -------
+
+def test_an_undecodable_note_opens_stale_and_writes_nothing(client):
+    plan_window()
+    generate(client)
+    raw = living_path().read_bytes().replace(b"dried beans", b"dried b\xe9ans", 1)
+    living_path().write_bytes(raw)
+    response = client.get(PAGE)
+    html = response.get_data(as_text=True)
+    assert response.status_code == 200
+    assert 'data-stale="true"' in html
+    assert "dried b" in html
+    assert living_path().read_bytes() == raw

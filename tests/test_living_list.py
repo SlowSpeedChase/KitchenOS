@@ -232,7 +232,7 @@ def test_rule5_ticked_fallback_row_survives_a_day_roll(note):
     wanted = [{"key": "milk", "text": "0.5 gal milk"}]
     row = save([], fallback=wanted).rows[0]
     tick(note, row.id)
-    rolled = save([], fallback=wanted, today=TOMORROW)
+    rolled = save([], fallback=wanted, today=TOMORROW, dropped={})
     assert texts(rolled) == [("0.5 gal milk", True)]
     assert rolled.rows[0].tag == "fallback"
 
@@ -411,13 +411,16 @@ def test_concurrent_tick_between_read_and_write_is_not_lost(note, monkeypatch):
         return real(path, expected_hash, transform, operation_id)
 
     monkeypatch.setattr(living_list, "mutate_note", racing)
-    after = gen(save([flour("2")]))
+    # A real change (an identical rebuild writes nothing, so nothing could race).
+    after = gen(save([flour("3")]))
     assert len(calls) == 2
-    assert (after.text, after.completed) == ("2 cups flour", True)
+    # The tick that landed mid-rebuild was seen: 2 cups count as bought.
+    assert (after.text, after.completed) == (
+        "1 cup flour (extra; 2 cups flour already bought)", False)
     snap = snapshots(note)[row.id]
-    assert snap["amount"]["value"] == pytest.approx(96.0, rel=1e-4)
+    assert snap["amount"]["value"] == pytest.approx(144.0, rel=1e-4)
     assert snap["bought"]["value"] == pytest.approx(96.0, rel=1e-4)
-    assert not snap.get("reopened")
+    assert snap["reopened"] is True
 
 
 def test_a_second_conflict_is_raised_not_swallowed(note, monkeypatch):
@@ -605,9 +608,10 @@ def test_rule5_ticked_fallback_stays_while_below_par_then_goes_at_par_then_retur
     low = [{"key": "milk", "text": "0.5 gal milk"}]
     row = save([], fallback=low).rows[0]
     tick(note, row.id)
-    day2 = save([], fallback=low, today=TOMORROW)
+    day2 = save([], fallback=low, today=TOMORROW, dropped={})
     assert texts(day2) == [("0.5 gal milk", True)]
-    day3 = save([], fallback=low, today=TOMORROW + timedelta(days=1))
+    day3 = save([], fallback=low, today=TOMORROW + timedelta(days=1), dropped={},
+                dropped_for=TOMORROW.isoformat())
     assert texts(day3) == [("0.5 gal milk", True)]
     assert day3.rows[0].id == row.id
     at_par = save([], fallback=[], today=TOMORROW + timedelta(days=1))
@@ -1146,7 +1150,7 @@ def test_all_used_makes_a_reopened_row_lose_its_bought(note):
     assert "bought" not in snap and not snap.get("reopened")
 
 
-def test_all_used_leaves_manual_and_staple_rows_to_their_own_rules(note):
+def test_all_used_forgets_a_ticked_staple_and_leaves_manual_rows_to_rule_4(note):
     from lib.shopping_note import add_manual_item
 
     wanted = [{"key": "milk", "text": "1 gal milk"}]
@@ -1156,7 +1160,8 @@ def test_all_used_leaves_manual_and_staple_rows_to_their_own_rules(note):
     tape = add_manual_item("rolling", "tape")
     tick(note, tape.id)
     doc = save([], fallback=wanted, today=TOMORROW, dropped=all_used())
-    assert texts(doc) == [("1 gal milk", True), ("foil", False)]
+    # A list not rebuilt for 31+ days must not keep a staple ticked.
+    assert texts(doc) == [("1 gal milk", False), ("foil", False)]
     assert foil.id in {r.id for r in doc.rows}
 
 
@@ -1205,3 +1210,97 @@ def test_pantry_split_row_reopens_for_its_full_to_buy_never_negative(note):
         assert "bought" not in snapshots(note)[row.id]
         tick(note, row.id)
         set_window_start(note, TODAY.isoformat())
+
+
+# --- Final batch ---------------------------------------------------------------------
+# X1: a ticked staple lives at most 7 days.
+
+MILK = [{"key": "milk", "text": "1 gal milk"}]
+
+
+def roll_to(day, fallback=MILK):
+    """A day-roll rebuild where the dates that left used nothing."""
+    return save([], fallback=fallback, today=day, dropped={},
+                dropped_for=(day - timedelta(days=1)).isoformat())
+
+
+def test_ticked_staple_stays_ticked_six_days_and_is_fresh_on_day_seven(note):
+    row = save([], fallback=MILK).rows[0]
+    tick(note, row.id)
+    save([], fallback=MILK)  # the rebuild that first sees the tick: day 0
+    assert snapshots(note)[row.id]["ticked_on"] == TODAY.isoformat()
+    for n in range(1, 7):
+        assert texts(roll_to(TODAY + timedelta(days=n))) == [("1 gal milk", True)], n
+    fresh = roll_to(TODAY + timedelta(days=7))
+    assert texts(fresh) == [("1 gal milk", False)]
+    assert "ticked_on" not in snapshots(note)[fresh.rows[0].id]
+    stable = note.read_bytes()
+    save([], fallback=MILK, today=TODAY + timedelta(days=7))
+    assert note.read_bytes() == stable
+
+
+def test_a_tick_after_a_reopen_restarts_the_staple_clock(note):
+    row = save([], fallback=MILK).rows[0]
+    tick(note, row.id)
+    save([], fallback=MILK)
+    day3 = TODAY + timedelta(days=3)
+    for n in (1, 2):
+        roll_to(TODAY + timedelta(days=n))
+    grown = [{"key": "milk", "text": "2 gal milk"}]
+    assert texts(roll_to(day3, grown)) == [("2 gal milk (ticked earlier for 1 gal milk)", False)]
+    assert "ticked_on" not in snapshots(note)[row.id]
+    tick(note, row.id)
+    save([], fallback=grown, today=day3)
+    assert snapshots(note)[row.id]["ticked_on"] == day3.isoformat()
+    for n in range(4, 10):
+        assert texts(roll_to(TODAY + timedelta(days=n), grown)) == [("2 gal milk", True)], n
+    assert texts(roll_to(TODAY + timedelta(days=10), grown)) == [("2 gal milk", False)]
+
+
+def test_a_31_day_gap_forgets_a_ticked_staple(note):
+    row = save([], fallback=MILK).rows[0]
+    tick(note, row.id)
+    save([], fallback=MILK)
+    later = save([], fallback=MILK, today=TODAY + timedelta(days=31), dropped=all_used())
+    assert texts(later) == [("1 gal milk", False)]
+
+
+def test_an_unticked_staple_clears_its_tick_date(note):
+    row = save([], fallback=MILK).rows[0]
+    tick(note, row.id)
+    save([], fallback=MILK)
+    tick(note, row.id, False)
+    save([], fallback=MILK)
+    assert "ticked_on" not in snapshots(note)[row.id]
+
+
+# X6: a rebuild that changes nothing writes nothing and journals nothing.
+
+
+def journal_rows():
+    import os
+    import sqlite3
+
+    with sqlite3.connect(os.environ["KITCHENOS_DB"]) as conn:
+        return conn.execute("SELECT COUNT(*) FROM apple_file_edits").fetchone()[0]
+
+
+def test_an_unchanged_rebuild_skips_the_write_and_the_journal(note):
+    save([flour("2")])
+    first = journal_rows()
+    mtime = note.stat().st_mtime_ns
+    save([flour("2")])
+    save([flour("2")])
+    assert journal_rows() == first
+    assert note.stat().st_mtime_ns == mtime
+    save([flour("3")])
+    assert journal_rows() == first + 1
+
+
+def test_weekly_save_still_journals_an_unchanged_save(tmp_vault, tmp_db):
+    from lib.shopping_note import save_shopping_note
+
+    save_shopping_note("2026-W50", [flour("2")], [])
+    first = journal_rows()
+    save_shopping_note("2026-W50", [flour("2")], [])
+    assert journal_rows() == first + 1

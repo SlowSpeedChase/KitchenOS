@@ -1,6 +1,7 @@
 """MCP tool implementations — wraps KitchenOS Flask API and Things 3."""
 
 import os
+import re
 import subprocess
 import uuid
 from urllib.parse import quote
@@ -273,6 +274,36 @@ def get_saved_shopping_list(week: str) -> dict:
         return {"error": f"API request failed: {e}"}
 
 
+def refresh_stale_living_list(week: str) -> str | None:
+    """Rebuild the next-7-days list first when the saved one is for an earlier day.
+
+    Only for ``week == "rolling"``: the same explicit rebuild request the page
+    makes (``POST /generate-shopping-list``); the API alone knows what today
+    is. A missing note is left missing. Returns None when the list is current
+    or was rebuilt, else a note for the reply: "built for <label>; could not
+    update: <reason>" (the caller goes on with the stale list).
+    """
+    if week != "rolling":
+        return None
+    doc = get_saved_shopping_list(week)
+    if "error" in doc or not doc.get("stale"):
+        return None
+    result = generate_shopping_list(week)
+    if result.get("success"):
+        return None
+    reason = result.get("error") or result.get("message") or "unknown error"
+    return f"built for {doc.get('label') or 'an earlier day'}; could not update: {reason}"
+
+
+# The note a living-list row may carry after its amount: "(extra; …)" or
+# "(ticked earlier for …)". A needle is matched against the text without it.
+_ROW_NOTE = re.compile(r"\s\((?:extra; |ticked earlier for ).*\)$")
+
+
+def _row_match_text(text: str) -> str:
+    return _ROW_NOTE.sub("", text or "").strip().lower()
+
+
 def preview_shopping_list(week: str) -> dict:
     """What the week's plan would need to buy, compared to inventory. Writes nothing."""
     try:
@@ -297,7 +328,9 @@ def set_shopping_item_checked(week: str, item: str, checked: bool = True) -> dic
     """Check (or uncheck) one row of the saved shopping list.
 
     ``item`` is a row id (``gen:…``/``manual:…``) or text that identifies exactly
-    one row (case-insensitive; an exact text match wins over a substring match).
+    one row (case-insensitive; an exact text match wins over a substring match;
+    a living-list row's trailing "(extra; …)" / "(ticked earlier for …)" note is
+    not searched).
     The write is optimistic: it carries the list's current content hash, so an
     edit made elsewhere in between is refused (409) rather than overwritten.
     """
@@ -310,7 +343,11 @@ def set_shopping_item_checked(week: str, item: str, checked: bool = True) -> dic
     if not matches:
         matches = [r for r in rows if (r.get("text") or "").strip().lower() == needle]
     if not matches:
-        matches = [r for r in rows if needle and needle in (r.get("text") or "").lower()]
+        matches = [r for r in rows if _row_match_text(r.get("text")) == needle]
+    if not matches:
+        # Never inside an "(extra; …)" note: "4 cups flour" must not match
+        # "2 cups flour (extra; 4 cups flour already bought)".
+        matches = [r for r in rows if needle and needle in _row_match_text(r.get("text"))]
     if not matches:
         return {"error": f"No shopping list row matches '{item}'"}
     if len(matches) > 1:

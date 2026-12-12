@@ -2166,7 +2166,11 @@ def _living_dropped_needs(day):
             return dates, old_start
         if not dates:
             return {}, old_start
-        result = generator.generate_shopping_list_for_dates(dates, None)
+        # A cook that still counts for today's window (unscheduled, or placed
+        # on both sides of the roll) is still to be cooked: not used up.
+        from lib.print_week import window_dates
+        result = generator.generate_shopping_list_for_dates(
+            dates, None, exclude_dates=window_dates(day))
         if not result.get('success'):
             if result.get('week_sources'):
                 app.logger.warning("living-list day-roll use unknown: %s", result.get('error'))
@@ -3723,8 +3727,15 @@ def _current_living_shopping_list(raw_start):
     obsidian = ''
     try:
         if path.is_file():
-            text = path.read_bytes().decode('utf-8')
-            damaged = False
+            raw = path.read_bytes()
+            try:
+                text = raw.decode('utf-8')
+                damaged = False
+            except UnicodeDecodeError:
+                # Not UTF-8: show what decodes and let the one rebuild repair
+                # it (the rebuild sets the raw bytes aside first).
+                text = raw.decode('utf-8', 'replace')
+                damaged = True
             try:
                 window_start = living_meta(parse_document(text))["window_start"]
             except RuntimeError:

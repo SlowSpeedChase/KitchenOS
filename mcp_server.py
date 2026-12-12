@@ -47,6 +47,7 @@ from lib.mcp_tools import (
     preview_shopping_list as _preview_shopping_list,
     set_shopping_item_checked as _set_shopping_item_checked,
     add_shopping_item as _add_shopping_item,
+    refresh_stale_living_list as _refresh_stale_living_list,
 )
 
 API_DOWN_MSG = (
@@ -71,6 +72,11 @@ def _week(week: str | None) -> str:
 def _label(week: str) -> str:
     """How a list key reads in a reply: the ISO week, or "next 7 days"."""
     return "next 7 days" if week == "rolling" else week
+
+
+def _stale_note(note: str | None) -> str:
+    """The reply's last line when a stale next-7-days list could not be rebuilt."""
+    return f"\nNote: this next-7-days list was {note}." if note else ""
 
 
 def _require_api() -> str | None:
@@ -604,7 +610,8 @@ def cook_now(limit: int = 10) -> str:
 def get_shopping_list(week: str = None) -> str:
     """Show the saved shopping/grocery list for a week, with what's checked off.
 
-    week="rolling" shows the next-7-days list.
+    week="rolling" shows the next-7-days list, rebuilt first if it was built
+    for an earlier day.
 
     Args:
         week: ISO week, e.g. "2026-W49", or "rolling" for the next-7-days list
@@ -613,12 +620,13 @@ def get_shopping_list(week: str = None) -> str:
     if err := _require_api():
         return err
     week = _week(week)
+    note = _refresh_stale_living_list(week)
     result = _get_saved_shopping_list(week)
     if "error" in result:
         return f"{_label(week)}: {result['error']}"
     rows = result.get("rows", [])
     if not rows:
-        return f"The {_label(week)} shopping list is empty."
+        return f"The {_label(week)} shopping list is empty." + _stale_note(note)
     todo = [r for r in rows if not r.get("completed")]
     done = [r for r in rows if r.get("completed")]
     def _line(r, box):
@@ -628,7 +636,7 @@ def get_shopping_list(week: str = None) -> str:
     out = [f"Shopping list {_label(week)}: {len(todo)} to buy, {len(done)} checked off"]
     out += [_line(r, " ") for r in todo]
     out += [_line(r, "x") for r in done]
-    return "\n".join(out)
+    return "\n".join(out) + _stale_note(note)
 
 
 def preview_shopping_list(week: str = None) -> str:
@@ -671,7 +679,8 @@ def preview_shopping_list(week: str = None) -> str:
 def check_off_shopping_item(item: str, checked: bool = True, week: str = None) -> str:
     """Check off (or un-check) an item on the saved shopping list.
 
-    week="rolling" targets the next-7-days list.
+    week="rolling" targets the next-7-days list, rebuilt first if it was built
+    for an earlier day.
 
     Args:
         item: The item's text as shown on the list (e.g., "4 garlic cloves"),
@@ -683,12 +692,14 @@ def check_off_shopping_item(item: str, checked: bool = True, week: str = None) -
     if err := _require_api():
         return err
     week = _week(week)
+    note = _refresh_stale_living_list(week)
     result = _set_shopping_item_checked(week, item, checked=checked)
     if "error" in result:
         extra = ("\nCandidates:\n" + "\n".join(f"- {c}" for c in result["candidates"])
                  if result.get("candidates") else "")
-        return f"Error: {result['error']}{extra}"
-    return f"{'Checked off' if checked else 'Un-checked'}: {result['item']} ({_label(week)})"
+        return f"Error: {result['error']}{extra}" + _stale_note(note)
+    return (f"{'Checked off' if checked else 'Un-checked'}: {result['item']} ({_label(week)})"
+            + _stale_note(note))
 
 
 def add_shopping_item(item: str, week: str = None) -> str:
@@ -696,7 +707,8 @@ def add_shopping_item(item: str, week: str = None) -> str:
 
     Use for things like "paper towels" or "birthday candles". It is added as an
     unchecked manual row and survives regenerating the list. Creates the week's
-    list if none is saved yet. week="rolling" adds to the next-7-days list.
+    list if none is saved yet. week="rolling" adds to the next-7-days list
+    (rebuilt first if it was built for an earlier day).
 
     Args:
         item: The item as it should appear, e.g. "paper towels" or "2 lemons".
@@ -706,10 +718,12 @@ def add_shopping_item(item: str, week: str = None) -> str:
     if err := _require_api():
         return err
     week = _week(week)
+    note = _refresh_stale_living_list(week)
     result = _add_shopping_item(week, item)
     if "error" in result:
-        return f"Not added: {result['error']}"
-    return f"Added to the {_label(week)} shopping list: {result['added']['text']}"
+        return f"Not added: {result['error']}" + _stale_note(note)
+    return (f"Added to the {_label(week)} shopping list: {result['added']['text']}"
+            + _stale_note(note))
 
 
 # ----- Par staples -----

@@ -447,13 +447,32 @@ def _set_aside_undecodable(path) -> None:
                 os.unlink(temporary)
 
 
-def _living_fallbacks(manual, staple_of, rows_meta, wanted):
+#: A ticked staple row is trusted this many days, then asked for again.
+STAPLE_TICK_DAYS = 7
+
+
+def _staple_tick_expired(ticked_on, today: date | None) -> bool:
+    if today is None or not ticked_on:
+        return False
+    try:
+        return (today - date.fromisoformat(ticked_on)).days >= STAPLE_TICK_DAYS
+    except (TypeError, ValueError):
+        return True  # an unreadable date cannot vouch for the tick
+
+
+def _living_fallbacks(manual, staple_of, rows_meta, wanted, today=None, rolled=False,
+                      forget=False):
     """``_reconcile_fallbacks`` for a list that never ends.
 
     Differences from the weekly rule, each so an old tick cannot hide a need:
     a ticked row goes once its staple is back at par (the next shortfall gets
-    a fresh row), and a ticked row whose shortfall text changed, larger or
-    smaller, comes back unticked with "(ticked earlier for X)". Returns
+    a fresh row); a ticked row whose shortfall text changed, larger or
+    smaller, comes back unticked with "(ticked earlier for X)"; and a ticked
+    row lives at most STAPLE_TICK_DAYS, counted from ``ticked_on`` (the day a
+    rebuild first saw it ticked), because without a logged receipt the
+    shortfall text never changes. At a day roll an expired tick, or any tick
+    when the roll's use is unknown (``forget``), becomes a fresh unticked row
+    for the current shortfall. Returns
     ``(rows, staple_of, extra snapshot keys by row id)``.
     """
     kept, seen, extra = [], set(), {}
@@ -473,7 +492,14 @@ def _living_fallbacks(manual, staple_of, rows_meta, wanted):
         seen.add(key)
         now = wanted[key]
         if row.completed and now == shortfall:
-            kept.append(replace(row, text=now))
+            ticked_on = snap.get("ticked_on")
+            if rolled and (forget or _staple_tick_expired(ticked_on, today)):
+                kept.append(replace(row, text=now, completed=False))
+            else:
+                kept.append(replace(row, text=now))
+                stamp = ticked_on or (today.isoformat() if today else None)
+                if stamp:
+                    extra[row.id] = {"ticked_on": stamp}
         elif row.completed:
             text = _ticked_earlier_text(now, shortfall)
             kept.append(replace(row, text=text, completed=False))
@@ -571,13 +597,14 @@ def _merge(
     }
     if wanted is not None:
         manual, staple_of, fallback_extra = _living_fallbacks(
-            manual, staple_of, rows_meta, wanted
+            manual, staple_of, rows_meta, wanted, today=today, rolled=rolled,
+            forget=rolled and dropped_needs is ALL_USED,
         )
     else:  # pantry unavailable: fallback rows stay exactly as they are
         fallback_extra = {
             r.id: {
                 k: rows_meta[r.id][k]
-                for k in ("shortfall", "ticked_earlier")
+                for k in ("shortfall", "ticked_earlier", "ticked_on")
                 if k in rows_meta.get(r.id, {})
             }
             for r in manual
@@ -633,8 +660,11 @@ def _write(
 ) -> ShoppingDocument:
     """One mutate_note per attempt; a tick that lands mid-rebuild gets one retry.
 
-    ``only_if_missing`` leaves a note that already has content exactly as it
-    is (a first manual add racing a first rebuild must not wipe the rebuild).
+    The merge runs under the note lock first: a result byte-identical to the
+    note writes nothing and adds no journal row (the plan-change trigger
+    rebuilds often). ``only_if_missing`` leaves a note that already has
+    content exactly as it is (a first manual add racing a first rebuild must
+    not wipe the rebuild).
     """
     path = shopping_list_path(paths.shopping_lists_dir(), ROLLING)
     _set_aside_undecodable(path)
@@ -649,11 +679,20 @@ def _write(
 
     for attempt in range(2):
         try:
-            before = path.read_bytes().decode("utf-8")
-        except FileNotFoundError:
-            before = ""
-        try:
-            mutate_note(path, content_hash(before), transform, str(uuid4()))
+            with mutation_lock(path):
+                try:
+                    before = path.read_bytes().decode("utf-8")
+                except FileNotFoundError:
+                    before = ""
+                after = transform(before)
+                if after == before:
+                    break  # nothing changed: no write, no journal row
+                mutate_note(
+                    path,
+                    content_hash(before),
+                    lambda content: after if content == before else transform(content),
+                    str(uuid4()),
+                )
             break
         except RevisionConflict:
             if attempt:

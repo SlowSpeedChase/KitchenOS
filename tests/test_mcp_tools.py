@@ -190,7 +190,7 @@ class TestCreateThingsTask:
 
 
 class TestNextSevenDaysList:
-    """week="rolling" is the next-7-days list; the MCP process computes no dates."""
+    """week="rolling" is the next-7-days list; for it the MCP process computes no dates."""
 
     def _call(self, name, *args, **kwargs):
         import mcp_server
@@ -267,18 +267,125 @@ class TestNextSevenDaysList:
             "content_hash": "h", "rows": [{"id": "gen:k", "text": text},
                                           {"id": "gen:c", "text": "8 corn tortillas"}]})
         mock_post.return_value = MagicMock(status_code=200, json=lambda: {"ok": True})
-        for needle in ("kidney beans", "Kidney Beans", text, "extra"):
+        for needle in ("kidney beans", "Kidney Beans", text):
             out = self._call("check_off_shopping_item", needle, week="rolling")
             assert out.startswith("Checked off: 1 cup kidney beans (extra;"), (needle, out)
             assert mock_post.call_args.kwargs["json"]["row_id"] == "gen:k"
 
+    @patch('lib.mcp_tools.requests.get')
     @patch('lib.mcp_tools.requests.post')
-    def test_add_item_targets_the_rolling_list(self, mock_post):
+    def test_add_item_targets_the_rolling_list(self, mock_post, mock_get):
+        mock_get.return_value = MagicMock(status_code=200, json=lambda: {
+            "rows": [], "stale": False, "label": "Dec 11 - Dec 17, 2026"})
         mock_post.return_value = MagicMock(status_code=200, json=lambda: {
             "added": {"text": "paper towels"}})
         out = self._call("add_shopping_item", "paper towels", week="rolling")
         assert mock_post.call_args.args[0].endswith("/api/shopping-list/saved/rolling/items")
         assert "next 7 days" in out and "paper towels" in out and "rolling" not in out
+
+    # X4: the bracketed note is not part of what a needle matches.
+
+    @patch('lib.mcp_tools.requests.post')
+    @patch('lib.mcp_tools.requests.get')
+    def test_check_off_does_not_match_inside_the_already_bought_note(self, mock_get, mock_post):
+        text = "2 cups flour (extra; 4 cups flour already bought)"
+        mock_get.return_value = MagicMock(status_code=200, json=lambda: {
+            "content_hash": "h", "rows": [{"id": "gen:f", "text": text},
+                                          {"id": "gen:s", "text": "1 head garlic (ticked earlier for 4 cups flour)"}]})
+        mock_post.return_value = MagicMock(status_code=200, json=lambda: {"ok": True})
+        out = self._call("check_off_shopping_item", "4 cups flour", week="rolling")
+        assert out.startswith("Error: No shopping list row matches"), out
+        assert not mock_post.called
+        for needle in ("2 cups flour", text):
+            out = self._call("check_off_shopping_item", needle, week="rolling")
+            assert out.startswith("Checked off: 2 cups flour (extra;"), (needle, out)
+            assert mock_post.call_args.kwargs["json"]["row_id"] == "gen:f"
+
+    # X2: a stale next-7-days list is rebuilt before the connector reads or changes it.
+
+    STALE = {"content_hash": "old", "stale": True, "window_start": "2026-12-10",
+             "label": "Dec 10 - Dec 16, 2026",
+             "rows": [{"id": "gen:b", "text": "2 cups dried beans", "completed": True}]}
+    FRESH = {"content_hash": "new", "stale": False, "window_start": "2026-12-11",
+             "label": "Dec 11 - Dec 17, 2026",
+             "rows": [{"id": "gen:b", "text": "2 cups dried beans", "completed": False}]}
+
+    def _gets(self, *payloads):
+        queue = list(payloads)
+
+        def get(url, *a, **kw):
+            body = queue.pop(0) if len(queue) > 1 else queue[0]
+            return MagicMock(status_code=200, json=lambda b=body: b)
+        return get
+
+    def _posts(self, generate):
+        calls = []
+
+        def post(url, *a, **kw):
+            calls.append((url, kw.get("json")))
+            if url.endswith("/generate-shopping-list"):
+                return MagicMock(status_code=200, json=lambda: generate)
+            return MagicMock(status_code=200, json=lambda: {"added": {"text": "foil"}})
+        return post, calls
+
+    def test_a_stale_list_is_rebuilt_then_read(self):
+        post, calls = self._posts({"success": True, "item_count": 1, "window_start": "2026-12-11"})
+        with patch('lib.mcp_tools.requests.get', side_effect=self._gets(self.STALE, self.FRESH)), \
+                patch('lib.mcp_tools.requests.post', side_effect=post):
+            out = self._call("get_shopping_list", week="rolling")
+        assert calls[0] == (calls[0][0], {"week": "rolling"})
+        assert calls[0][0].endswith("/generate-shopping-list")
+        assert "- [ ] 2 cups dried beans" in out and "could not update" not in out
+
+    def test_a_failed_rebuild_reads_the_stale_list_and_says_so(self):
+        post, calls = self._posts({"success": False, "error": "No meal plan covers these dates"})
+        with patch('lib.mcp_tools.requests.get', side_effect=self._gets(self.STALE)), \
+                patch('lib.mcp_tools.requests.post', side_effect=post):
+            out = self._call("get_shopping_list", week="rolling")
+        assert len(calls) == 1
+        assert "built for Dec 10 - Dec 16, 2026; could not update: No meal plan covers these dates" in out
+        assert "- [x] 2 cups dried beans" in out
+
+    def test_a_fresh_list_is_read_without_a_rebuild(self):
+        post, calls = self._posts({})
+        with patch('lib.mcp_tools.requests.get', side_effect=self._gets(self.FRESH)), \
+                patch('lib.mcp_tools.requests.post', side_effect=post):
+            out = self._call("get_shopping_list", week="rolling")
+        assert calls == []
+        assert "- [ ] 2 cups dried beans" in out
+
+    def test_check_off_rebuilds_a_stale_list_first(self):
+        post, calls = self._posts({"success": True, "item_count": 1})
+        with patch('lib.mcp_tools.requests.get', side_effect=self._gets(self.STALE, self.FRESH)), \
+                patch('lib.mcp_tools.requests.post', side_effect=post):
+            out = self._call("check_off_shopping_item", "dried beans", week="rolling")
+        assert [u.rsplit("/", 1)[-1] for u, _ in calls] == ["generate-shopping-list", "completion"]
+        assert calls[1][1]["expected_hash"] == "new"
+        assert out.startswith("Checked off: 2 cups dried beans")
+
+    def test_add_item_to_a_stale_list_rebuilds_first_and_a_failure_is_named(self):
+        post, calls = self._posts({"success": False, "error": "boom"})
+        with patch('lib.mcp_tools.requests.get', side_effect=self._gets(self.STALE)), \
+                patch('lib.mcp_tools.requests.post', side_effect=post):
+            out = self._call("add_shopping_item", "foil", week="rolling")
+        assert [u.rsplit("/", 1)[-1] for u, _ in calls] == ["generate-shopping-list", "items"]
+        assert "foil" in out and "built for Dec 10 - Dec 16, 2026; could not update: boom" in out
+
+    def test_a_missing_note_is_not_built_by_a_read(self):
+        post, calls = self._posts({})
+        missing = MagicMock(status_code=404, json=lambda: {
+            "error": "the next-7-days list has not been built yet"})
+        with patch('lib.mcp_tools.requests.get', return_value=missing), \
+                patch('lib.mcp_tools.requests.post', side_effect=post):
+            out = self._call("get_shopping_list", week="rolling")
+        assert calls == [] and "has not been built yet" in out
+
+    def test_a_weekly_list_is_never_rebuilt_by_a_read(self):
+        post, calls = self._posts({})
+        with patch('lib.mcp_tools.requests.get', side_effect=self._gets({**self.STALE})), \
+                patch('lib.mcp_tools.requests.post', side_effect=post):
+            self._call("get_shopping_list", week="2026-W50")
+        assert calls == []
 
     @patch('lib.mcp_tools.requests.post')
     def test_send_to_reminders_surfaces_the_400_as_a_plain_error(self, mock_post):

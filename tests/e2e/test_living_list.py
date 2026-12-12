@@ -154,26 +154,31 @@ def test_a_bigger_need_after_a_tick_comes_back_unticked(window_server, page, pag
         "recipe": "Window Chili", "week": "2026-W50", "scale": 1.0, "servings_produced": 2,
         "date": "2026-12-13", "meal": "dinner", "initial_placement_count": 1})
     assert made.status_code == 201, made.text
+    try:
+        # Deterministic wait: poll the saved list until the row's state changes.
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            row = _kidney(window_server)
+            if row["completed"] is False:
+                break
+            time.sleep(0.2)
+        else:
+            pytest.fail("the rolling rebuild never reopened the kidney beans row")
 
-    # Deterministic wait: poll the saved list until the row's state changes.
-    deadline = time.monotonic() + 30
-    while time.monotonic() < deadline:
-        row = _kidney(window_server)
-        if row["completed"] is False:
-            break
-        time.sleep(0.2)
-    else:
-        pytest.fail("the rolling rebuild never reopened the kidney beans row")
-
-    page.reload(wait_until="networkidle")
-    row = _row(page, "kidney beans")
-    assert not row.locator("input.tick-box").is_checked()
-    text = row.inner_text().lower()
-    # Window Chili needs 1 cup; the second cook makes it 2, so 1 cup is extra and
-    # the 1 cup already ticked is named as bought.
-    assert "extra" in text, text
-    assert re.search(r"1 cup kidney beans already bought", text), text
-    assert page_errors == [], f"living page raised: {page_errors}"
+        page.reload(wait_until="networkidle")
+        row = _row(page, "kidney beans")
+        assert not row.locator("input.tick-box").is_checked()
+        text = row.inner_text().lower()
+        # Window Chili needs 1 cup; the second cook makes it 2, so 1 cup is extra
+        # and the 1 cup already ticked is named as bought.
+        assert "extra" in text, text
+        assert re.search(r"1 cup kidney beans already bought", text), text
+        assert page_errors == [], f"living page raised: {page_errors}"
+    finally:
+        # The server is module-scoped: later tests must not see this cook.
+        cook_id = made.json()["id"]
+        gone = requests.delete(window_server.url(f"/api/cooks/{cook_id}"), timeout=30)
+        assert gone.status_code in (200, 204), gone.text
 
 
 @covers("/current/shopping-list", "/generate-shopping-list")
@@ -339,3 +344,20 @@ def test_the_connector_builds_reads_and_ticks_the_next_7_days_list(window_server
     assert re.search(r"\[x\] .*kidney beans", again.lower()), again
     assert re.search(r"\[ \] .*corn tortillas", again.lower()), again
     assert _kidney(window_server)["completed"] is True
+
+
+@covers("/generate-shopping-list", "/api/shopping-list/saved/<week>")
+def test_the_connector_rebuilds_a_stale_list_before_reading_it(window_server):
+    from tests.e2e._connector import run_tools
+
+    _reset(window_server)
+    (built,) = run_tools(window_server, [["generate_shopping_list", {"week": "rolling"}]])
+    assert built.startswith("Shopping list generated:"), built
+    _set_window_start(window_server, "2026-12-10")
+    assert _saved(window_server)["stale"] is True
+
+    (read,) = run_tools(window_server, [["get_shopping_list", {"week": "rolling"}]])
+    assert "could not update" not in read, read
+    assert "kidney beans" in read.lower(), read
+    saved = _saved(window_server)
+    assert saved["window_start"] == WINDOW_TODAY and saved["stale"] is False
