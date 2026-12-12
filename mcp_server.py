@@ -56,11 +56,21 @@ API_DOWN_MSG = (
 
 
 def _week(week: str | None) -> str:
-    """The given ISO week, or the current one ("2026-W49")."""
+    """The given list key, or the current ISO week ("2026-W49").
+
+    "rolling" is the next-7-days list; it passes through unchanged because the
+    API alone knows what today is.
+    """
     if week:
-        return week.strip()
+        week = week.strip()
+        return "rolling" if week.lower() == "rolling" else week
     iso = date.today().isocalendar()
     return f"{iso[0]}-W{iso[1]:02d}"
+
+
+def _label(week: str) -> str:
+    """How a list key reads in a reply: the ISO week, or "next 7 days"."""
+    return "next 7 days" if week == "rolling" else week
 
 
 def _require_api() -> str | None:
@@ -253,13 +263,16 @@ def update_meal_plan(week: str, days: list[dict]) -> str:
 def generate_shopping_list(week: str = None) -> str:
     """Generate (and save) the week's shopping/grocery list from its meal plan.
 
+    week="rolling" builds the next-7-days list (today plus six days) instead.
+
     Compares the plan against inventory; items already on hand are listed for
     review, not to buy. Every staple (see list_staples) whose inventory is
     below par is added as a manual row tagged "fallback". Regenerating keeps
     manual rows and checked state.
 
     Args:
-        week: ISO week, e.g. "2026-W49". Defaults to the current week.
+        week: ISO week, e.g. "2026-W49", or "rolling" for the next-7-days list
+            (today plus six days). Defaults to the current week.
     """
     if err := _require_api():
         return err
@@ -267,6 +280,8 @@ def generate_shopping_list(week: str = None) -> str:
     result = _generate_shopping_list(week)
     if result.get("success"):
         msg = f"Shopping list generated: {result['item_count']} items from {len(result.get('recipes', []))} recipes"
+        if week == "rolling" and result.get("label"):
+            msg += f" for {result['label']}"
         if result.get("fallback_count"):
             msg += f" (incl. {result['fallback_count']} below-par staples tagged fallback)"
         return msg
@@ -278,7 +293,8 @@ def send_to_reminders(week: str = None) -> str:
 
     Uses the list picked for that week, otherwise the saved default. With neither,
     returns the user's list names and sends nothing: ask which one to use, then
-    call set_default_reminders_list.
+    call set_default_reminders_list. The next-7-days list (week="rolling") cannot
+    be sent to Reminders yet; that is reported as an error.
 
     Args:
         week: ISO week, e.g. "2026-W49". Defaults to the current week.
@@ -588,25 +604,28 @@ def cook_now(limit: int = 10) -> str:
 def get_shopping_list(week: str = None) -> str:
     """Show the saved shopping/grocery list for a week, with what's checked off.
 
+    week="rolling" shows the next-7-days list.
+
     Args:
-        week: ISO week, e.g. "2026-W49". Defaults to the current week.
+        week: ISO week, e.g. "2026-W49", or "rolling" for the next-7-days list
+            (today plus six days). Defaults to the current week.
     """
     if err := _require_api():
         return err
     week = _week(week)
     result = _get_saved_shopping_list(week)
     if "error" in result:
-        return f"{week}: {result['error']}"
+        return f"{_label(week)}: {result['error']}"
     rows = result.get("rows", [])
     if not rows:
-        return f"The {week} shopping list is empty."
+        return f"The {_label(week)} shopping list is empty."
     todo = [r for r in rows if not r.get("completed")]
     done = [r for r in rows if r.get("completed")]
     def _line(r, box):
         tag = f" ({r['tag']})" if r.get("tag") else ""
         return f"- [{box}] {r['text']}{tag}"
 
-    out = [f"Shopping list {week}: {len(todo)} to buy, {len(done)} checked off"]
+    out = [f"Shopping list {_label(week)}: {len(todo)} to buy, {len(done)} checked off"]
     out += [_line(r, " ") for r in todo]
     out += [_line(r, "x") for r in done]
     return "\n".join(out)
@@ -615,17 +634,20 @@ def get_shopping_list(week: str = None) -> str:
 def preview_shopping_list(week: str = None) -> str:
     """Preview what a week's meal plan needs you to buy — without saving anything.
 
+    week="rolling" previews the next-7-days list.
+
     Items already in inventory are listed separately so you can verify them.
 
     Args:
-        week: ISO week, e.g. "2026-W49". Defaults to the current week.
+        week: ISO week, e.g. "2026-W49", or "rolling" for the next-7-days list
+            (today plus six days). Defaults to the current week.
     """
     if err := _require_api():
         return err
     week = _week(week)
     result = _preview_shopping_list(week)
     if result.get("error") or result.get("success") is False:
-        return f"{week}: {result.get('error', 'Unknown error')}"
+        return f"{_label(week)}: {result.get('error', 'Unknown error')}"
 
     def _txt(item):
         if isinstance(item, str):
@@ -634,7 +656,7 @@ def preview_shopping_list(week: str = None) -> str:
 
     buy = result.get("purchase_items") or result.get("items") or []
     matches = result.get("inventory_matches") or []
-    out = [f"Preview for {week} (not saved): {len(buy)} to buy"]
+    out = [f"Preview for {_label(week)} (not saved): {len(buy)} to buy"]
     out += [f"- {_txt(i)}" for i in buy]
     if matches:
         out.append(f"\nAlready in inventory — verify ({len(matches)}):")
@@ -649,11 +671,14 @@ def preview_shopping_list(week: str = None) -> str:
 def check_off_shopping_item(item: str, checked: bool = True, week: str = None) -> str:
     """Check off (or un-check) an item on the saved shopping list.
 
+    week="rolling" targets the next-7-days list.
+
     Args:
         item: The item's text as shown on the list (e.g., "4 garlic cloves"),
             or a unique part of it ("garlic").
         checked: True to check it off, False to un-check it (default True)
-        week: ISO week, e.g. "2026-W49". Defaults to the current week.
+        week: ISO week, e.g. "2026-W49", or "rolling" for the next-7-days list
+            (today plus six days). Defaults to the current week.
     """
     if err := _require_api():
         return err
@@ -663,7 +688,7 @@ def check_off_shopping_item(item: str, checked: bool = True, week: str = None) -
         extra = ("\nCandidates:\n" + "\n".join(f"- {c}" for c in result["candidates"])
                  if result.get("candidates") else "")
         return f"Error: {result['error']}{extra}"
-    return f"{'Checked off' if checked else 'Un-checked'}: {result['item']} ({week})"
+    return f"{'Checked off' if checked else 'Un-checked'}: {result['item']} ({_label(week)})"
 
 
 def add_shopping_item(item: str, week: str = None) -> str:
@@ -671,11 +696,12 @@ def add_shopping_item(item: str, week: str = None) -> str:
 
     Use for things like "paper towels" or "birthday candles". It is added as an
     unchecked manual row and survives regenerating the list. Creates the week's
-    list if none is saved yet.
+    list if none is saved yet. week="rolling" adds to the next-7-days list.
 
     Args:
         item: The item as it should appear, e.g. "paper towels" or "2 lemons".
-        week: ISO week, e.g. "2026-W49". Defaults to the current week.
+        week: ISO week, e.g. "2026-W49", or "rolling" for the next-7-days list
+            (today plus six days). Defaults to the current week.
     """
     if err := _require_api():
         return err
@@ -683,7 +709,7 @@ def add_shopping_item(item: str, week: str = None) -> str:
     result = _add_shopping_item(week, item)
     if "error" in result:
         return f"Not added: {result['error']}"
-    return f"Added to the {week} shopping list: {result['added']['text']}"
+    return f"Added to the {_label(week)} shopping list: {result['added']['text']}"
 
 
 # ----- Par staples -----
@@ -1186,6 +1212,8 @@ INSTRUCTIONS = (
     "nutrition targets, cooking schedule (time per day, gym and other commitments) and a food "
     "log; use them to plan meals that fit the day, and confirm before deleting a log entry. "
     "get_meal_plan takes start=\"today\" for today plus the next six days instead of a whole week. "
+    "The shopping-list tools also take week=\"rolling\" for the next-7-days list (today plus six "
+    "days, kept current by KitchenOS); pass it through as is and do not work out dates. "
     "Staples are items kept always stocked at a par level; below-par staples are added to "
     "the generated shopping list as rows tagged fallback."
 )

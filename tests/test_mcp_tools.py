@@ -187,3 +187,112 @@ class TestCreateThingsTask:
         call_args = mock_run.call_args[0][0]
         assert call_args[0] == "open"
         assert "things:///add" in call_args[1]
+
+
+class TestNextSevenDaysList:
+    """week="rolling" is the next-7-days list; the MCP process computes no dates."""
+
+    def _call(self, name, *args, **kwargs):
+        import mcp_server
+        with patch.object(mcp_server, "_require_api", return_value=None):
+            return getattr(mcp_server, name)(*args, **kwargs)
+
+    def test_week_passes_rolling_through_and_defaults_to_the_iso_week(self):
+        import mcp_server
+        assert mcp_server._week("rolling") == "rolling"
+        assert mcp_server._week(" Rolling ") == "rolling"
+        assert mcp_server._week("2026-W49") == "2026-W49"
+        assert mcp_server._week(None).startswith("20") and "-W" in mcp_server._week(None)
+
+    @patch('lib.mcp_tools.requests.post')
+    def test_generate_posts_rolling_and_names_the_window(self, mock_post):
+        mock_post.return_value = MagicMock(status_code=200, json=lambda: {
+            "success": True, "item_count": 4, "recipes": ["Chili"],
+            "label": "Dec 11 - Dec 17, 2026", "window_start": "2026-12-11"})
+        out = self._call("generate_shopping_list", week="rolling")
+        assert mock_post.call_args.kwargs["json"] == {"week": "rolling"}
+        assert "4 items" in out and "Dec 11 - Dec 17, 2026" in out
+        assert "rolling" not in out
+
+    @patch('lib.mcp_tools.requests.post')
+    def test_generate_without_a_week_still_posts_the_iso_week(self, mock_post):
+        mock_post.return_value = MagicMock(status_code=200, json=lambda: {
+            "success": True, "item_count": 1, "recipes": []})
+        self._call("generate_shopping_list")
+        sent = mock_post.call_args.kwargs["json"]["week"]
+        assert sent != "rolling" and "-W" in sent
+
+    @patch('lib.mcp_tools.requests.get')
+    def test_get_reads_the_rolling_list(self, mock_get):
+        mock_get.return_value = MagicMock(status_code=200, json=lambda: {"rows": [
+            {"id": "a", "text": "2 cups dried beans", "completed": False},
+            {"id": "b", "text": "1 lb ground beef", "completed": True}]})
+        out = self._call("get_shopping_list", week="rolling")
+        assert mock_get.call_args.args[0].endswith("/api/shopping-list/saved/rolling")
+        assert "1 to buy, 1 checked off" in out and "- [x] 1 lb ground beef" in out
+        assert "rolling" not in out
+
+    @patch('lib.mcp_tools.requests.get')
+    def test_get_empty_and_error_read_as_the_next_7_days_list(self, mock_get):
+        mock_get.return_value = MagicMock(status_code=200, json=lambda: {"rows": []})
+        assert "next 7 days" in self._call("get_shopping_list", week="rolling")
+        mock_get.return_value = MagicMock(status_code=404, json=lambda: {"error": "No saved list"})
+        out = self._call("get_shopping_list", week="rolling")
+        assert "No saved list" in out and "rolling" not in out
+
+    @patch('lib.mcp_tools.requests.post')
+    def test_preview_posts_rolling_and_shows_the_window(self, mock_post):
+        mock_post.return_value = MagicMock(status_code=200, json=lambda: {
+            "success": True, "items": ["2 cups dried beans"], "label": "Dec 11 - Dec 17, 2026"})
+        out = self._call("preview_shopping_list", week="rolling")
+        assert mock_post.call_args.kwargs["json"]["week"] == "rolling"
+        assert "next 7 days" in out and "2 cups dried beans" in out and "rolling" not in out
+
+    @patch('lib.mcp_tools.requests.post')
+    @patch('lib.mcp_tools.requests.get')
+    def test_check_off_targets_the_rolling_list(self, mock_get, mock_post):
+        mock_get.return_value = MagicMock(status_code=200, json=lambda: {
+            "content_hash": "h", "rows": [{"id": "gen:beans", "text": "2 cups dried beans"}]})
+        mock_post.return_value = MagicMock(status_code=200, json=lambda: {"ok": True})
+        out = self._call("check_off_shopping_item", "beans", week="rolling")
+        assert mock_get.call_args.args[0].endswith("/api/shopping-list/saved/rolling")
+        assert mock_post.call_args.args[0].endswith("/api/shopping-list/saved/rolling/completion")
+        assert out.startswith("Checked off: 2 cups dried beans") and "rolling" not in out
+
+    @patch('lib.mcp_tools.requests.post')
+    @patch('lib.mcp_tools.requests.get')
+    def test_check_off_matches_a_row_that_carries_the_extra_note(self, mock_get, mock_post):
+        text = "1 cup kidney beans (extra; 1 cup kidney beans already bought)"
+        mock_get.return_value = MagicMock(status_code=200, json=lambda: {
+            "content_hash": "h", "rows": [{"id": "gen:k", "text": text},
+                                          {"id": "gen:c", "text": "8 corn tortillas"}]})
+        mock_post.return_value = MagicMock(status_code=200, json=lambda: {"ok": True})
+        for needle in ("kidney beans", "Kidney Beans", text, "extra"):
+            out = self._call("check_off_shopping_item", needle, week="rolling")
+            assert out.startswith("Checked off: 1 cup kidney beans (extra;"), (needle, out)
+            assert mock_post.call_args.kwargs["json"]["row_id"] == "gen:k"
+
+    @patch('lib.mcp_tools.requests.post')
+    def test_add_item_targets_the_rolling_list(self, mock_post):
+        mock_post.return_value = MagicMock(status_code=200, json=lambda: {
+            "added": {"text": "paper towels"}})
+        out = self._call("add_shopping_item", "paper towels", week="rolling")
+        assert mock_post.call_args.args[0].endswith("/api/shopping-list/saved/rolling/items")
+        assert "next 7 days" in out and "paper towels" in out and "rolling" not in out
+
+    @patch('lib.mcp_tools.requests.post')
+    def test_send_to_reminders_surfaces_the_400_as_a_plain_error(self, mock_post):
+        mock_post.return_value = MagicMock(status_code=400, json=lambda: {
+            "success": False, "error": "The next-7-days list can't go to Reminders yet."})
+        out = self._call("send_to_reminders", week="rolling")
+        assert mock_post.call_args.kwargs["json"] == {"week": "rolling"}
+        assert out == "Error: The next-7-days list can't go to Reminders yet."
+
+    def test_descriptions_and_instructions_name_the_next_7_days_list(self):
+        import mcp_server
+        for name in ("generate_shopping_list", "get_shopping_list", "preview_shopping_list",
+                     "check_off_shopping_item", "add_shopping_item"):
+            doc = getattr(mcp_server, name).__doc__
+            assert 'week="rolling"' in doc and "next-7-days" in doc, name
+        assert "Reminders" in mcp_server.send_to_reminders.__doc__
+        assert "next-7-days" in mcp_server.INSTRUCTIONS

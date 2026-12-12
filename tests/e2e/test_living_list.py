@@ -313,3 +313,29 @@ def test_a_failed_rebuild_reloads_when_another_tab_already_rebuilt_it(
     assert _row(page, "kidney beans").count() == 1
     # The stubbed 500 is the only console noise expected.
     assert all("500" in e for e in page_errors), page_errors
+
+
+@covers("/generate-shopping-list", "/api/shopping-list/saved/<week>",
+        "/api/shopping-list/saved/<week>/completion")
+def test_the_connector_builds_reads_and_ticks_the_next_7_days_list(window_server):
+    from tests.e2e._connector import run_tools
+
+    _reset(window_server)
+    (built, first) = run_tools(window_server, [
+        ["generate_shopping_list", {"week": "rolling"}],
+        ["get_shopping_list", {"week": "rolling"}],
+    ])
+    assert built.startswith("Shopping list generated:") and "Dec 11 - Dec 17, 2026" in built, built
+    low = first.lower()
+    assert "kidney beans" in low and "corn tortillas" in low, first
+    assert "parsnips" not in low and "coconut milk" not in low, first
+    assert re.search(r"\[ \] .*kidney beans", low)
+
+    (ticked, again) = run_tools(window_server, [
+        ["check_off_shopping_item", {"item": "kidney beans", "week": "rolling"}],
+        ["get_shopping_list", {"week": "rolling"}],
+    ])
+    assert ticked.startswith("Checked off:") and "kidney beans" in ticked.lower(), ticked
+    assert re.search(r"\[x\] .*kidney beans", again.lower()), again
+    assert re.search(r"\[ \] .*corn tortillas", again.lower()), again
+    assert _kidney(window_server)["completed"] is True
