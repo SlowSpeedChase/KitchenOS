@@ -250,6 +250,7 @@ def test_the_kill_switch_skips_the_ollama_tier(monkeypatch):
 
 def test_a_script_keeps_the_long_ollama_timeout(monkeypatch):
     """Nobody is waiting on a nightly job; it may take its two minutes."""
+    monkeypatch.delenv(llm_gate.DISABLE_ENV, raising=False)  # the shell may set it; these test the open gate
     seen = {}
     monkeypatch.setattr(task_extractor.requests, "post", _capture(seen))
 
@@ -262,6 +263,7 @@ def test_a_page_render_bounds_the_ollama_timeout(monkeypatch):
     """/prep was a 120 s blocking call behind a 30 s browser timeout."""
     from flask import Flask
 
+    monkeypatch.delenv(llm_gate.DISABLE_ENV, raising=False)  # the shell may set it; these test the open gate
     seen = {}
     monkeypatch.setattr(task_extractor.requests, "post", _capture(seen))
 
