@@ -15,6 +15,7 @@ from urllib.parse import quote
 import pytest
 import requests
 from playwright.sync_api import expect
+from tests.e2e.coverage import covers
 
 pytestmark = pytest.mark.e2e
 
@@ -80,6 +81,7 @@ def _delete_new_cooks(live_server, day: date, before: set[int]) -> None:
         requests.delete(live_server.url(f"/api/cooks/{cook_id}"), timeout=30)
 
 
+@covers("/api/command", "/api/command/<int:command_id>/undo")
 def test_plan_from_recipe_page_then_undo(live_server, page, page_errors):
     name = _a_recipe(live_server)
     wednesday = _next(2)
@@ -103,6 +105,7 @@ def test_plan_from_recipe_page_then_undo(live_server, page, page_errors):
     assert page_errors == []
 
 
+@covers("/api/command", "/api/command/<int:command_id>/undo")
 def test_undo_on_the_planner_reverses_without_reload(live_server, page, page_errors):
     name = _a_recipe(live_server)
     friday = _next(4)
@@ -163,6 +166,7 @@ def test_ambiguous_recipe_asks_with_buttons(live_server, page, page_errors):
     assert page_errors == []
 
 
+@covers("/api/command")
 def test_remove_asks_first_and_cancel_keeps_the_cook(live_server, page, page_errors):
     name = _a_recipe(live_server)
     sunday = _next(6)
@@ -183,6 +187,7 @@ def test_remove_asks_first_and_cancel_keeps_the_cook(live_server, page, page_err
     assert page_errors == []
 
 
+@covers("/api/command")
 def test_escape_closes_the_sheet_and_returns_focus(live_server, page, page_errors):
     page.goto(live_server.url("/"), wait_until="networkidle")
     _tell(page, "zzzz qqqq")
@@ -198,6 +203,7 @@ def test_escape_closes_the_sheet_and_returns_focus(live_server, page, page_error
     assert page_errors == []
 
 
+@covers("/api/command")
 def test_open_the_planner_navigates(live_server, page, page_errors):
     page.goto(live_server.url("/"), wait_until="networkidle")
     _tell(page, "open the planner")
@@ -205,12 +211,14 @@ def test_open_the_planner_navigates(live_server, page, page_errors):
     assert page_errors == []
 
 
+@covers("/print/week")
 def test_print_page_has_no_button(live_server, page):
     resp = page.goto(live_server.url("/print/week"), wait_until="networkidle")
     assert resp is not None and resp.status == 200, "print page did not load"
     assert page.locator("#ko-tell-button").count() == 0
 
 
+@covers("/review")
 def test_button_stays_clear_of_the_inventory_bulk_bar(live_server, page, page_errors):
     """The floating button once sat on /review's bulk ⋮ and swallowed its taps."""
     page.goto(live_server.url("/review"), wait_until="domcontentloaded")
@@ -232,6 +240,7 @@ def test_button_stays_clear_of_the_inventory_bulk_bar(live_server, page, page_er
     assert page_errors == []
 
 
+@covers("/api/command")
 def test_a_change_that_also_opens_a_page_keeps_undo_until_close(live_server, page, page_errors):
     """A done with Undo and an href waits for the sheet to close before it goes."""
     name = _a_recipe(live_server)

@@ -7,10 +7,12 @@ from __future__ import annotations
 
 import pytest
 from playwright.sync_api import expect
+from tests.e2e.coverage import covers
 
 pytestmark = pytest.mark.e2e
 
 
+@covers("/cook-now", "/api/cook-now")
 def test_desserts_hidden_on_first_load(live_server, page, page_errors):
     page.goto(live_server.url("/cook-now"), wait_until="domcontentloaded")
     page.wait_for_selector(".chip")
@@ -21,6 +23,7 @@ def test_desserts_hidden_on_first_load(live_server, page, page_errors):
     assert page_errors == []
 
 
+@covers("/cook-now", "/api/cook-now")
 def test_toggling_desserts_reveals_them_without_refetching(live_server, page, page_errors):
     """Filtering is client-side: a chip toggle must not hit the API again.
 
@@ -59,6 +62,7 @@ def test_toggling_desserts_reveals_them_without_refetching(live_server, page, pa
     assert page_errors == []
 
 
+@covers("/cook-now", "/api/cook-now")
 def test_every_row_links_to_its_recipe(live_server, page, page_errors):
     """A coverage percentage tells you nothing about whether you want to eat it.
 
@@ -80,6 +84,7 @@ def test_every_row_links_to_its_recipe(live_server, page, page_errors):
     assert page_errors == []
 
 
+@covers("/cook-now", "/api/cook-now")
 def test_recipe_link_survives_awkward_names(live_server, page, page_errors):
     """Real recipe names carry '+', '(', '!' — encodeURIComponent, not raw text.
 
@@ -107,6 +112,7 @@ def test_recipe_link_survives_awkward_names(live_server, page, page_errors):
     assert page_errors == []
 
 
+@covers("/cook-now", "/api/cook-now", "/recipe/<name>", "/api/recipes/<name>")
 def test_clicking_a_row_opens_that_recipe(live_server, page, page_errors):
     page.goto(live_server.url("/cook-now"), wait_until="domcontentloaded")
     page.wait_for_selector(".recipe")
@@ -124,6 +130,7 @@ def test_clicking_a_row_opens_that_recipe(live_server, page, page_errors):
     assert page_errors == []
 
 
+@covers("/cook-now", "/api/cook-now")
 def test_selection_survives_reload(live_server, page, page_errors):
     page.goto(live_server.url("/cook-now"), wait_until="domcontentloaded")
     page.wait_for_selector(".chip")

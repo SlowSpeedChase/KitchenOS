@@ -48,6 +48,7 @@ def _log_cook(server, *, week, recipe, produced, meal="dinner", when=None, initi
 # Do the screens actually work?
 # --------------------------------------------------------------------------
 
+@covers("/", "/meal-planner", "/nutrition-review", "/system-health", "/review")
 @pytest.mark.parametrize("route", SURFACES)
 def test_surface_renders_without_js_errors(live_server, page, page_errors, route):
     """Each screen loads and its JS runs clean.
@@ -60,6 +61,7 @@ def test_surface_renders_without_js_errors(live_server, page, page_errors, route
     assert page_errors == [], f"{route} raised: {page_errors}"
 
 
+@covers("/meal-planner", "/api/recipes")
 def test_meal_planner_lists_recipes(live_server, page, page_errors):
     """The planner is useless if the recipe rail is empty — assert it populated."""
     page.goto(live_server.url("/meal-planner"), wait_until="domcontentloaded")
@@ -77,6 +79,7 @@ def test_meal_planner_lists_recipes(live_server, page, page_errors):
 # The loop itself
 # --------------------------------------------------------------------------
 
+@covers("/api/cooks", "/api/placements")
 def test_logging_a_cook_records_yield_and_placements(live_server):
     """A cook yielding 4 servings — eaten once, frozen 3x — is recorded.
 
@@ -112,6 +115,7 @@ def test_logging_a_cook_records_yield_and_placements(live_server):
     )
 
 
+@covers("/meal-planner", "/api/week-board/<week>")
 def test_logged_cook_appears_on_the_week_board(live_server, page, page_errors):
     """The ledger row must surface in the UI, not just the DB."""
     week, when = unique_week(2)
@@ -169,6 +173,7 @@ def _mark_cooked(server, cook_id):
     return resp.json()
 
 
+@covers("/api/cooks/<int:cook_id>")
 def test_cook_verdict_reaches_the_recipe_note(live_server):
     """Cooking must backfill the recipe's yield without anyone being asked.
 
@@ -196,6 +201,7 @@ def test_cook_verdict_reaches_the_recipe_note(live_server):
     assert "cook_count: 1" in body
 
 
+@covers("/generate-shopping-list")
 def test_shopping_list_generation_writes_a_vault_file(live_server):
     """Generating a shopping list must leave a real note behind.
 
@@ -247,6 +253,7 @@ def test_cold_planner_load_is_quick_enough_to_keep_a_habit(live_server, page):
     assert elapsed < 4.0, f"planner took {elapsed:.1f}s to become usable"
 
 
+@covers("/meal-planner", "/api/week-board/<week>/import-legacy")
 def test_marking_a_plan_card_cooked_creates_a_ledger_row(live_server, page, page_errors):
     """The workflow actually in use: meals typed into the plan markdown.
 
@@ -352,6 +359,7 @@ def test_a_cook_can_be_moved_to_another_slot_by_tapping(live_server, page, page_
     assert page_errors == [], f"planner raised: {page_errors}"
 
 
+@covers("/meal-planner", "/api/cooks/<int:cook_id>/move")
 def test_a_cook_can_be_dragged_to_another_slot(live_server, page, page_errors):
     """The drag itself. SortableJS runs with forceFallback, so it listens to raw
     pointer events and Playwright's drag_to() is a no-op here — the gesture has
@@ -425,6 +433,7 @@ def _plate_kcal(server, meal_name) -> int:
 PLATE = "Osso Buco Plate"
 
 
+@covers("/meal-planner")
 def test_a_plate_lands_in_the_day_totals_row(live_server, page, page_errors):
     """A composite plate contributes its macros to the day-totals row.
 
@@ -455,6 +464,7 @@ def test_a_plate_lands_in_the_day_totals_row(live_server, page, page_errors):
     assert page_errors == [], f"planner raised: {page_errors}"
 
 
+@covers("/meal-planner")
 def test_a_plate_draws_as_one_card_naming_its_members(live_server, page, page_errors):
     week, when = unique_week(10)
     bundle = _place_plate(live_server, meal_name=PLATE, week=week, when=when)
@@ -471,6 +481,7 @@ def test_a_plate_draws_as_one_card_naming_its_members(live_server, page, page_er
     assert page_errors == [], f"planner raised: {page_errors}"
 
 
+@covers("/meal-planner", "/api/bundles/<bundle_id>/move")
 def test_dragging_a_plate_moves_every_member(live_server, page, page_errors):
     """A silent no-op here is what a missing bundle branch in moveCookCard looks
     like — the card snaps back and nothing happens."""

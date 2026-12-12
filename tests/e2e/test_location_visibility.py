@@ -16,6 +16,7 @@ from datetime import date, datetime, timedelta
 
 import pytest
 import requests
+from tests.e2e.coverage import covers
 
 pytestmark = pytest.mark.e2e
 
@@ -56,6 +57,7 @@ def _row(page, name: str):
     ).first
 
 
+@covers("/review", "/api/inventory")
 def test_an_explicit_location_is_not_marked_unsure(live_server, page, page_errors):
     """A location supplied in the request is the caller's choice, so `manual` —
     it must render bare, with no "?"."""
@@ -68,6 +70,7 @@ def test_an_explicit_location_is_not_marked_unsure(live_server, page, page_error
     assert page_errors == []
 
 
+@covers("/review", "/api/inventory")
 def test_an_unresolvable_item_is_marked_unsure(live_server, page, page_errors):
     """Nothing in by_item or a real by_category matches, so the location is a
     shrug and says so."""
@@ -81,6 +84,7 @@ def test_an_unresolvable_item_is_marked_unsure(live_server, page, page_errors):
     assert page_errors == []
 
 
+@covers("/review", "/api/inventory")
 def test_location_sort_blocks_rows_under_headers_that_count_them(
     live_server, page, page_errors
 ):
@@ -112,6 +116,7 @@ def test_location_sort_blocks_rows_under_headers_that_count_them(
     assert page_errors == []
 
 
+@covers("/review", "/api/inventory/move")
 def test_a_moved_row_lands_in_its_new_block(live_server, page, page_errors):
     """Location is part of the row key, so a move changes the row's identity.
     Patching in place left the rows Map under the stale key and the row pinned
@@ -155,6 +160,7 @@ def test_a_moved_row_lands_in_its_new_block(live_server, page, page_errors):
     assert page_errors == []
 
 
+@covers("/review")
 def test_a_used_row_shows_when_it_was_last_used(live_server, page, page_errors):
     """consume-on-cook writes last_used; this is the only view that reads it."""
     name = "E2E Used Stamp Ddd"
@@ -187,6 +193,7 @@ def test_a_used_row_shows_when_it_was_last_used(live_server, page, page_errors):
     assert page_errors == []
 
 
+@covers("/review")
 def test_a_never_used_row_shows_no_stamp(live_server, page, page_errors):
     page.goto(live_server.url("/review"), wait_until="domcontentloaded")
     page.wait_for_selector("#list li", timeout=15_000)
@@ -195,6 +202,7 @@ def test_a_never_used_row_shows_no_stamp(live_server, page, page_errors):
     assert page_errors == []
 
 
+@covers("/review", "/api/inventory/move")
 def test_an_unsure_row_can_confirm_its_current_shelf(live_server, page, page_errors):
     """Without this there is no way to clear the "?" on a row that is already in
     the right place: the menu skips the row's own location, so the only escape is
@@ -222,6 +230,7 @@ def test_an_unsure_row_can_confirm_its_current_shelf(live_server, page, page_err
     assert page_errors == []
 
 
+@covers("/review")
 def test_a_confirmed_row_offers_no_confirm_chip(live_server, page, page_errors):
     """Only an unsure row needs the affordance; a settled row's own location
     stays skipped so the menu doesn't fill with no-ops."""

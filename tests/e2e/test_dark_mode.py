@@ -9,6 +9,7 @@ from __future__ import annotations
 import pytest
 
 from tests.theme_allowlist import TEMPLATE_ROUTES
+from tests.e2e.coverage import covers
 
 pytestmark = pytest.mark.e2e
 
@@ -36,6 +37,7 @@ def _body_background(page) -> str:
     )
 
 
+@covers("/", "/prep", "/recent", "/current/meal-plan", "/cook-now", "/plan-week", "/print/week", "/recipe-card/<name>", "/receipt-paste", "/system-health", "/nutrition-review", "/review", "/recipe/<name>", "/meal-planner", "/meal-calendar")
 @pytest.mark.parametrize("name,route", ROUTABLE, ids=[n for n, _ in ROUTABLE])
 def test_page_follows_the_os_theme(name, route, live_server, page, page_errors):
     url = live_server.url(_resolve(route, live_server))
@@ -51,6 +53,7 @@ def test_page_follows_the_os_theme(name, route, live_server, page, page_errors):
     assert page_errors == [], f"{name} raised: {page_errors}"
 
 
+@covers("/print/week", "/recipe-card/<name>")
 @pytest.mark.parametrize(
     "name,route",
     [("print_week.html", "/print/week"),

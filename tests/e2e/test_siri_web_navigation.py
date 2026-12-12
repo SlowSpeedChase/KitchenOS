@@ -2,6 +2,7 @@
 
 import pytest
 from playwright.sync_api import expect
+from tests.e2e.coverage import covers
 
 pytestmark = pytest.mark.e2e
 TOKEN = {"Authorization": "Bearer siri-fixture-token"}
@@ -35,6 +36,7 @@ def visible_in_viewport(locator):
     expect(locator).to_be_in_viewport(ratio=1)
 
 
+@covers("/api/browser-handoffs", "/api/browser-handoffs/exchange", "/browser/open", "/recipe/<name>", "/api/recipes/<name>")
 @pytest.mark.parametrize(
     "size", [{"width": 390, "height": 844}, {"width": 1440, "height": 1000}]
 )
@@ -65,6 +67,7 @@ def test_exact_recipe_read_only_and_local_scaling(page, siri_server, size):
     assert writes == []
 
 
+@covers("/meal-planner", "/api/planning-calendar/<week>")
 @pytest.mark.parametrize(
     "size", [{"width": 390, "height": 844}, {"width": 1440, "height": 1000}]
 )
@@ -132,6 +135,7 @@ def test_exact_day_content_survives_reload_refresh_and_view_switch(
     assert writes == []
 
 
+@covers("/meal-planner")
 def test_date_overrides_week_and_invalid_date_explained(page, siri_server):
     open_destination(page, siri_server, {"kind": "meal_plan", "date": "2026-10-16"})
     page.goto(
@@ -145,6 +149,7 @@ def test_date_overrides_week_and_invalid_date_explained(page, siri_server):
     expect(page.get_by_role("alert")).to_contain_text("Choose a valid date")
 
 
+@covers("/browser/open")
 def test_bootstrap_missing_code_is_clear_and_does_not_fetch(page, siri_server):
     posts = []
     page.on(
@@ -156,6 +161,7 @@ def test_bootstrap_missing_code_is_clear_and_does_not_fetch(page, siri_server):
     assert posts == []
 
 
+@covers("/api/recipes/<name>", "/refresh")
 @pytest.mark.parametrize(
     "destination",
     [
@@ -202,6 +208,7 @@ def test_expiry_stops_refresh_and_reload_stays_restricted(
     clock.write_text(str(time.time()))
 
 
+@covers("/meal-planner", "/api/planning-calendar/<week>")
 def test_late_old_calendar_response_cannot_restore_previous_week(page, siri_server):
     from datetime import date, timedelta
 
@@ -245,6 +252,7 @@ def test_late_old_calendar_response_cannot_restore_previous_week(page, siri_serv
     assert "date=2026-10-23" in page.url
 
 
+@covers("/meal-planner")
 @pytest.mark.parametrize(
     "zone,day,week",
     [
@@ -279,6 +287,7 @@ def test_civil_date_keeps_requested_day_across_timezone_and_iso_year(
         context.close()
 
 
+@covers("/meal-planner")
 def test_legacy_markdown_meal_is_visible_without_import_or_write(page, siri_server):
     import sqlite3
 
@@ -361,6 +370,7 @@ def projected_meals(siri_server):
         conn.execute("DELETE FROM cooks WHERE id=?", (identity,))
 
 
+@covers("/meal-planner")
 def test_anchor_and_leftover_placements_show_once_in_each_requested_day(
     page, siri_server, projected_meals
 ):
@@ -382,6 +392,7 @@ def test_anchor_and_leftover_placements_show_once_in_each_requested_day(
         ).to_have_count(0)
 
 
+@covers("/meal-planner", "/recipe/<name>", "/api/recipes/<name>")
 def test_read_only_touch_card_opens_web_recipe_without_mutations(browser, siri_server):
     context = browser.new_context(
         viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True
@@ -413,6 +424,7 @@ def test_read_only_touch_card_opens_web_recipe_without_mutations(browser, siri_s
         context.close()
 
 
+@covers("/meal-planner", "/recipe/<name>")
 @pytest.mark.parametrize("ledger", [False, True])
 def test_plate_keeps_its_name_and_canonical_members_in_calendar_and_touch_sheet(
     browser, siri_server, ledger

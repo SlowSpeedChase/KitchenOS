@@ -8,6 +8,7 @@ you'd act on it.
 from __future__ import annotations
 
 import pytest
+from tests.e2e.coverage import covers
 
 pytestmark = pytest.mark.e2e
 
@@ -20,12 +21,14 @@ def _open(page, live_server, path="/prep"):
 
 
 class TestPage:
+    @covers("/prep")
     def test_it_renders(self, live_server, page, page_errors):
         _open(page, live_server)
         assert page.locator("h1").inner_text().strip() == "Today's prep"
         assert page.locator(".sub").inner_text().strip(), "the subtitle states the state"
         assert page_errors == []
 
+    @covers("/prep")
     def test_every_row_is_a_real_tap_target(self, live_server, page):
         """Prep gets ticked mid-cook, often one-handed."""
         _open(page, live_server)
@@ -36,12 +39,14 @@ class TestPage:
             box = rows.nth(i).bounding_box()
             assert box["height"] >= 44, f"row {i} is {box['height']}px"
 
+    @covers("/prep")
     def test_it_links_back_to_the_home_page(self, live_server, page):
         _open(page, live_server)
         assert page.locator('.kicker a[href="/"]').count() == 1
 
 
 class TestTicking:
+    @covers("/prep", "/api/tasks/<week>/<task_id>/done")
     def test_a_tick_persists_across_a_reload(self, live_server, page, page_errors):
         """`done` is written through /api/tasks/<week>/<id>/done, whose IDs are
         sha1(recipe|day|slot|step) — so it survives plan regeneration too."""
@@ -71,6 +76,7 @@ class TestTicking:
 
 
 class TestHomePage:
+    @covers("/")
     def test_the_home_page_stays_fast(self, live_server, page):
         """The card reads the task sidecar only when fresh. Calling
         `extract_tasks` here instead would regenerate it with an LLM pass —
@@ -82,6 +88,7 @@ class TestHomePage:
 
 
 class TestPlannerNoLongerCarriesIt:
+    @covers("/meal-planner")
     def test_the_prep_panel_is_gone_from_the_planner(self, live_server, page, page_errors):
         page.set_viewport_size({"width": 820, "height": 1180})
         page.goto(live_server.url("/meal-planner?touch=1"), wait_until="domcontentloaded")
@@ -90,6 +97,7 @@ class TestPlannerNoLongerCarriesIt:
         assert page.locator("#prep-body").count() == 0
         assert page_errors == [], "removing it must not leave a dangling reference"
 
+    @covers("/meal-planner")
     def test_use_it_up_still_works_on_the_planner(self, live_server, page):
         """The two panels shared their CSS classes — deleting one must not take
         the other's styling with it."""
