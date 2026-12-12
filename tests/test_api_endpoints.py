@@ -1462,7 +1462,7 @@ def test_health_reports_a_pinned_clock(client, monkeypatch):
 
 
 def test_print_pdf_default_start_follows_the_clock(client, monkeypatch):
-    monkeypatch.setenv("KITCHENOS_TODAY", "2026-12-11")
+    monkeypatch.setenv("KITCHENOS_TODAY", "2026-07-31")
     seen = {}
 
     def fake(path, params, filename):
@@ -1471,5 +1471,5 @@ def test_print_pdf_default_start_follows_the_clock(client, monkeypatch):
 
     monkeypatch.setattr("api_server._print_pdf_response", fake)
     client.get("/print/week.pdf")
-    assert seen["params"]["start"] == "2026-12-11"
-    assert seen["filename"] == "KitchenOS Dec 11 - Dec 17, 2026.pdf"
+    assert seen["params"]["start"] == "2026-07-31"
+    assert seen["filename"] == "KitchenOS Jul 31 - Aug 6, 2026.pdf"
