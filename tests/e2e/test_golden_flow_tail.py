@@ -51,43 +51,57 @@ def _make_again_count(note) -> int:
 def test_the_shopping_list_is_ready_and_ticked_from_its_page(live_server, page, page_errors):
     week, when = unique_week(43)
     recipe = "Creamy Garlic Tofu"
-    _plan(live_server, week=week, when=when, recipe=recipe, produced=2)
+    stocked = "onion"  # "1 onion" is a real recipe line and not a pantry basic (dijon, salt are)
+    added = requests.post(
+        live_server.url("/api/inventory/add"),
+        json={"items": [{"name": stocked, "quantity": 3, "unit": "ct",
+                         "category": "produce", "location": "pantry"}], "match_plan": False},
+        timeout=30)
+    assert added.ok, added.text
+    try:
+        _plan(live_server, week=week, when=when, recipe=recipe, produced=2)
 
-    note = live_server.vault / "Shopping Lists" / f"{week}.md"
-    _wait_until(lambda: note.exists() and "- [ ]" in note.read_text(encoding="utf-8"),
-                what=f"the list for {week} to build itself after planning")
+        note = live_server.vault / "Shopping Lists" / f"{week}.md"
+        _wait_until(lambda: note.exists() and "- [ ]" in note.read_text(encoding="utf-8"),
+                    what=f"the list for {week} to build itself after planning")
 
-    page.goto(live_server.url(f"{ui.SHOPPING}?week={week}"), wait_until="domcontentloaded")
-    assert page.locator(ui.SHOPPING_GENERATE).count() == 0, "a planned week still offers to generate"
+        page.goto(live_server.url(f"{ui.SHOPPING}?week={week}"), wait_until="domcontentloaded")
+        assert page.locator(ui.SHOPPING_GENERATE).count() == 0, \
+            "a planned week still offers to generate"
 
-    rows = page.locator(ui.SHOPPING_ROW)
-    expect(rows.first).to_be_visible()
-    # GF-T1: the list says which recipe each item is for.
-    mine = rows.filter(has=page.locator(".src-link", has_text=recipe))
-    assert mine.count() > 0, f"no shopping row is attributed to {recipe!r}"
+        rows = page.locator(ui.SHOPPING_ROW)
+        expect(rows.first).to_be_visible()
+        # GF-T1: the list says which recipe each item is for.
+        mine = rows.filter(has=page.locator(".src-link", has_text=recipe))
+        assert mine.count() > 0, f"no shopping row is attributed to {recipe!r}"
 
-    # What is already in the kitchen is not also asked for.
-    if page.locator(".inv-h").count():
-        have = [t.strip().lower() for t in page.locator(".inv .inv-what").all_inner_texts()]
-        need = [t.strip().lower() for t in rows.locator(".what").all_inner_texts()]
-        both = [h for h in have if h and h in need]
-        assert both == [], f"on the list although already in stock: {both}"
+        # GF-T1: what the kitchen already has is listed as such and not asked for.
+        expect(page.locator(".inv-h")).to_have_text("Already in your kitchen")
+        in_stock = [t.lower() for t in page.locator(".inv .inv-what").all_inner_texts()]
+        assert any(stocked in t for t in in_stock), \
+            f"{stocked!r} is in inventory but not under 'Already in your kitchen': {in_stock}"
+        to_buy = [t.lower() for t in rows.locator(".what").all_inner_texts()]
+        assert not any(stocked in t for t in to_buy), \
+            f"{stocked!r} is in stock yet still on the purchase list: {to_buy}"
 
-    # GF-T2: tick one row; the screen and the saved note both change.
-    row = mine.first
-    row_id = row.get_attribute("data-row-id")
-    assert row_id
-    with page.expect_response(lambda r: r.url.endswith("/completion")) as ticked:
-        row.locator(ui.SHOPPING_TICK).check()
-    assert ticked.value.ok, ticked.value.status
-    expect(row).to_have_class(re.compile(r"\bdone\b"))
+        # GF-T2: tick one row; the screen and the saved note both change.
+        row = mine.first
+        row_id = row.get_attribute("data-row-id")
+        assert row_id
+        with page.expect_response(lambda r: r.url.endswith("/completion")) as ticked:
+            row.locator(ui.SHOPPING_TICK).check()
+        assert ticked.value.ok, ticked.value.status
+        expect(row).to_have_class(re.compile(r"\bdone\b"))
 
-    def ticked_line():
-        lines = [ln for ln in note.read_text(encoding="utf-8").splitlines() if row_id in ln]
-        return lines and lines[0].lstrip().startswith("- [x]")
-    assert _wait_until(ticked_line, timeout=10, what="the tick to reach the note"), \
-        "the tick showed on screen but never reached the note"
-    assert page_errors == [], f"shopping list raised: {page_errors}"
+        def ticked_line():
+            lines = [ln for ln in note.read_text(encoding="utf-8").splitlines() if row_id in ln]
+            return lines and lines[0].lstrip().startswith("- [x]")
+        assert _wait_until(ticked_line, timeout=10, what="the tick to reach the note"), \
+            "the tick showed on screen but never reached the note"
+        assert page_errors == [], f"shopping list raised: {page_errors}"
+    finally:
+        requests.post(live_server.url("/api/inventory/remove"),
+                      json={"name": stocked, "location": "pantry"}, timeout=30)
 
 
 @golden_step("GF-T3", "GF-T4", "GF-T5")
@@ -118,12 +132,15 @@ def test_a_meal_is_cooked_put_away_and_judged(live_server, page, page_errors):
     conn = sqlite3.connect(live_server.db)
     try:
         cooked_at = conn.execute(
-            "SELECT cooked_at FROM cooks WHERE id = ?", (cook["id"],)).fetchone()[0]
+            "SELECT cooked_at, servings_produced FROM cooks WHERE id = ?",
+            (cook["id"],)).fetchone()
         placed = dict(conn.execute(
             "SELECT destination, SUM(count) FROM placements WHERE cook_id = ?"
             " GROUP BY destination", (cook["id"],)).fetchall())
     finally:
         conn.close()
+    cooked_at, produced = cooked_at
+    assert produced == 4, produced
     assert cooked_at, "Mark cooked did not reach the ledger"
     assert placed == {"slot": 1.0, "freezer": 3.0}, placed
 
@@ -131,8 +148,7 @@ def test_a_meal_is_cooked_put_away_and_judged(live_server, page, page_errors):
     # visible is that nothing is left unplaced, so the sheet drops the freeze action.
     # The board reloads after the freeze response; wait for it before the sheet
     # is built from it (the "+3 unplaced" chip is what goes away).
-    page.wait_for_function(
-        "() => weekBoard && weekBoard.cooks.length && weekBoard.cooks.every(c => c.unassigned === 0)")
+    expect(page.locator(".unassigned-chip")).to_have_count(0)
     page.locator(f"{ui.COOK_CARD} {ui.CARD_MENU}").first.click()
     expect(page.get_by_role("button", name=ui.SHEET_MAKE_AGAIN)).to_be_visible()
     expect(page.get_by_role("button", name=ui.SHEET_FREEZE_REST)).to_have_count(0)
