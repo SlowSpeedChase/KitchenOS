@@ -4983,7 +4983,7 @@ def _prep_window_page(raw_start: str):
         ('<!--WEEK-->', ''),
         ('<!--VERDICT-->',
          kitchen_today.render_verdict_html(kitchen_today.verdict_prompt(today()))),
-        ('<!--PREP-->', nav + kitchen_today.render_prep_html(prep)),
+        ('<!--PREP-->', nav + kitchen_today.render_prep_html(prep, window=True)),
     ])
     return html, 200, {'Content-Type': 'text/html'}
 

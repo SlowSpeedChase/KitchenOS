@@ -348,12 +348,17 @@ def _is_cache_fresh(week: str, cached: dict) -> bool:
     return True
 
 
-def extract_tasks(week: str, force: bool = False) -> dict:
+def extract_tasks(week: str, force: bool = False, *, cached_only: bool = False) -> dict:
     """Return the tasks payload for `week`, regenerating when stale.
 
     When the meal plan markdown has been touched since the sidecar was
     written (or when `force=True`), this re-classifies and persists. Done
     flags from the prior run are preserved by stable task ID.
+
+    ``cached_only`` asks for the read-only answer whoever the caller is: the
+    cached sidecar (stale or not), else the unpersisted heuristic. It never
+    reaches a model and never writes, so a caller that promises not to wait
+    does not have to rely on being inside a Flask request. ``force`` wins.
     """
     cached = load_cached_tasks(week)
     if cached is not None and not force and _is_cache_fresh(week, cached):
@@ -375,7 +380,7 @@ def extract_tasks(week: str, force: bool = False) -> dict:
     # take the heuristic immediately rather than spending the budget to arrive
     # at the same place. `force` (i.e. ?force=1) is an explicit ask and still
     # overrides this.
-    if not force and llm_gate.on_page_render():
+    if not force and (cached_only or llm_gate.on_page_render()):
         if cached is not None:
             return cached
         plan = _meal_plan_path(week)

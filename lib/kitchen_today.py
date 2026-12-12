@@ -232,6 +232,32 @@ def prep_tasks(today: Optional[date] = None, force: bool = False) -> dict:
     }
 
 
+def _week_has_meals_on(week: str, wanted: set) -> bool:
+    """Does ISO ``week`` have a planned meal on any of the ``wanted`` ISO dates?
+
+    Same ownership rule as ``generate_shopping_list_for_dates``: a week with
+    ledger cooks or slot placements is ledger-owned and its meals are its slot
+    placements; any other week is read from its meal-plan markdown. Two cheap
+    reads, instead of building the whole print packet.
+    """
+    from lib import paths, serving_ledger
+    from lib.meal_plan_parser import parse_meal_plan
+
+    placements = serving_ledger.placements_for_week(week)
+    if placements or serving_ledger.cooks_for_week(week):
+        return any(p.get("date") in wanted and p.get("meal") for p in placements)
+    path = paths.meal_plans_dir() / f"{week}.md"
+    if not path.exists():
+        return False
+    year, num = int(week[:4]), int(week.split("-W")[1])
+    for day in parse_meal_plan(path.read_text(encoding="utf-8"), year, num,
+                               all_entries=True):
+        if day["date"].isoformat() in wanted and any(
+                day.get(slot) for slot in ("breakfast", "lunch", "snack", "dinner")):
+            return True
+    return False
+
+
 def prep_tasks_for_window(start: date) -> dict:
     """Prep for ``start`` and the six days after it, merged across ISO weeks.
 
@@ -240,20 +266,31 @@ def prep_tasks_for_window(start: date) -> dict:
     is stamped with the week that owns it and its calendar date, and a row is
     identified by (week, id) — the tick must be written back to that week.
 
-    Never forces: ``extract_tasks(week)`` returns the cached sidecar, or an
-    unpersisted heuristic on a page render, but never waits on an LLM.
-    ``missing_weeks`` names weeks that have meals in the window but no sidecar.
+    Never waits on a model and never writes, whoever calls it:
+    ``extract_tasks(week, cached_only=True)`` returns the cached sidecar or an
+    unpersisted heuristic. ``missing_weeks`` names weeks that have meals in the
+    window but no sidecar; ``unreadable`` labels the days of a week whose plan
+    could not be read (the other week still renders).
     """
-    from lib import paths, print_week, task_extractor, window_view
+    from lib import print_week, task_extractor
 
     dates = print_week.window_dates(start)
     window = {d.isoformat() for d in dates}
     weeks = list(dict.fromkeys(d.strftime("%G-W%V") for d in dates))
 
     tasks: list[dict] = []
+    unreadable: list[str] = []
+    broken_weeks: set[str] = set()
     for week in weeks:
         year, num = int(week[:4]), int(week.split("-W")[1])
-        for t in (task_extractor.extract_tasks(week) or {}).get("tasks", []) or []:
+        try:
+            payload = task_extractor.extract_tasks(week, cached_only=True) or {}
+        except Exception:
+            broken_weeks.add(week)
+            unreadable.append(print_week.format_window_label(
+                [d for d in dates if d.strftime("%G-W%V") == week]).rsplit(",", 1)[0])
+            continue
+        for t in payload.get("tasks", []) or []:
             if t.get("day") not in print_week._DAY_NAMES:
                 continue
             on = date.fromisocalendar(year, num, print_week._DAY_NAMES.index(t["day"]) + 1)
@@ -261,10 +298,9 @@ def prep_tasks_for_window(start: date) -> dict:
                 tasks.append({**t, "week": week, "date": on.isoformat()})
     tasks.sort(key=lambda t: t["date"])  # stable: keeps each week's own order
 
-    payload = window_view.window_payload(start, paths.vault_root(), paths.recipes_dir())
-    planned_weeks = {d["week"] for d in payload["days"] if d["meals"]}
-    missing = [w for w in weeks if w in planned_weeks
-               and task_extractor.load_cached_tasks(w) is None]
+    missing = [w for w in weeks
+               if w not in broken_weeks and task_extractor.load_cached_tasks(w) is None
+               and _week_has_meals_on(w, window)]
 
     first = start.isoformat()
     return {
@@ -274,6 +310,7 @@ def prep_tasks_for_window(start: date) -> dict:
         "today": [t for t in tasks if t["date"] == first],
         "ahead": [t for t in tasks if t["date"] != first and t.get("can_do_ahead")],
         "missing_weeks": missing,
+        "unreadable": unreadable,
     }
 
 
@@ -290,7 +327,7 @@ def _task_row_html(task: dict) -> str:
     if task.get("date"):
         owner += f' data-date="{escape(str(task["date"]))}"'
         try:
-            day = date.fromisoformat(task["date"]).strftime("%a %b %-d")
+            day = _short_date(date.fromisoformat(task["date"]))
         except ValueError:
             pass
     meta = " · ".join(p for p in (recipe, day) if p)
@@ -304,9 +341,15 @@ def _task_row_html(task: dict) -> str:
     )
 
 
+def _short_date(d: date) -> str:
+    """"Fri Dec 18" — no day-of-month padding, and no platform-only strftime flag."""
+    return f"{d.strftime('%a %b')} {d.day}"
+
+
 _WINDOW_HINT = (
     '<div class="note">Prep steps aren&rsquo;t built yet for part of this window, '
-    "so these are a quick draft. They are saved after the next plan change. "
+    "so these are a quick draft that is not saved. They are saved once you tick "
+    "a step or change that week&rsquo;s plan here. "
     '<a href="/prep">Today&rsquo;s prep</a> shows the current week.</div>'
 )
 
@@ -317,17 +360,24 @@ def _render_prep_window_html(prep: dict) -> str:
     dates = ",".join(escape(str(d)) for d in prep.get("dates", []))
     out = [f'<div id="window" data-start="{escape(str(prep.get("start", "")))}" '
            f'data-dates="{dates}">']
+    for label in prep.get("unreadable", []):
+        out.append(f'<div class="note">Prep steps for {escape(str(label))} '
+                   "couldn&rsquo;t be read, so they are left out.</div>")
     if prep.get("missing_weeks"):
         out.append(_WINDOW_HINT)
     if not todays and not ahead:
         out.append('<div class="empty">Nothing to prep in these seven days — no '
-                   "recipes planned, or every step is done. 🎉</div>")
+                   "planned recipe has steps to prep.</div>")
     if todays:
+        from lib.today import today
         try:
-            day = date.fromisoformat(prep["start"]).strftime("%A")
+            first = date.fromisoformat(prep["start"])
         except (KeyError, ValueError):
-            day = ""
-        out.append(f"<h2>Today · {escape(day)}</h2>")
+            heading = "Today"
+        else:
+            heading = (f"Today · {first.strftime('%A')}" if first == today()
+                       else _short_date(first))
+        out.append(f"<h2>{escape(heading)}</h2>")
         out.extend(_task_row_html(t) for t in todays)
     if ahead:
         out.append("<h2>Get ahead</h2>")
@@ -336,9 +386,13 @@ def _render_prep_window_html(prep: dict) -> str:
     return "\n".join(out)
 
 
-def render_prep_html(prep: dict) -> str:
-    """The body of ``/prep``: today's steps, then what can be pulled forward."""
-    if "dates" in prep:
+def render_prep_html(prep: dict, *, window: bool = False) -> str:
+    """The body of ``/prep``: today's steps, then what can be pulled forward.
+
+    ``window=True`` renders ``prep_tasks_for_window``'s dict; the mode is the
+    caller's explicit choice, never inferred from which keys the dict has.
+    """
+    if window:
         return _render_prep_window_html(prep)
     todays, ahead = prep.get("today", []), prep.get("ahead", [])
     if not todays and not ahead:
