@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 import requests
@@ -53,13 +53,13 @@ def test_claude_reads_the_goals_and_an_empty_week(live_server, page, page_errors
 @covers("/api/cooks", "/api/week-board/<week>", "/meal-planner")
 def test_meals_claude_adds_show_on_the_planner(live_server, page, page_errors):
     week, wednesday = unique_week(41)
-    friday = date.fromisocalendar(2099, 42, 5).isoformat()
-    # servings_made is explicit (both recipes make 4) because the default is broken: see the xfail test below.
+    friday = (date.fromisoformat(wednesday) + timedelta(days=2)).isoformat()
+    # servings_made is explicit (Tofu makes 4, Noodles 2) because the default is broken: see the xfail test below.
     added = run_tools(live_server, [
         ("add_meal_to_plan", {"recipe": "Creamy Garlic Tofu", "date": wednesday,
                               "meal": "dinner", "servings_made": 4}),
-        ("add_meal_to_plan", {"recipe": "Okroshka", "date": friday,
-                              "meal": "lunch", "servings_made": 4}),
+        ("add_meal_to_plan", {"recipe": "10-Minute Chili Garlic Noodles", "date": friday,
+                              "meal": "lunch", "servings_made": 2}),
     ])
     assert all(a.startswith("Added:") for a in added), added
 
@@ -68,17 +68,20 @@ def test_meals_claude_adds_show_on_the_planner(live_server, page, page_errors):
         "SELECT recipe, date, meal FROM cooks WHERE week = ? ORDER BY date", (week,)).fetchall()
     conn.close()
     assert rows == [("Creamy Garlic Tofu", wednesday, "dinner"),
-                    ("Okroshka", friday, "lunch")]
+                    ("10-Minute Chili Garlic Noodles", friday, "lunch")]
 
     page.goto(live_server.url(f"{ui.PLANNER}?week={week}"), wait_until="domcontentloaded")
     page.wait_for_selector(ui.COOK_CARD, timeout=15_000)
     wed = page.locator(f'{ui.cell("Wednesday", "dinner")} {ui.COOK_CARD}')
     fri = page.locator(f'{ui.cell("Friday", "lunch")} {ui.COOK_CARD}')
-    assert "Creamy Garlic Tofu" in wed.first.inner_text()
-    assert "Okroshka" in fri.first.inner_text()
-    kcal = page.locator(f'{ui.totals("Wednesday")} {ui.TOTALS_KCAL}')
-    kcal.first.wait_for(timeout=10_000)
-    assert re.search(r"\d", kcal.first.inner_text()), "Wednesday's totals stayed empty"
+    assert "Creamy Garlic Tofu" in wed.first.inner_text(), "Wednesday dinner lost Claude's meal"
+    assert "10-Minute Chili Garlic Noodles" in fri.first.inner_text(), "Friday lunch lost Claude's meal"
+    for day in ("Wednesday", "Friday"):
+        kcal = page.locator(f'{ui.totals(day)} {ui.TOTALS_KCAL}').first
+        kcal.wait_for(timeout=10_000)
+        shown = re.search(r"\d+", kcal.inner_text().replace(",", ""))
+        assert shown and int(shown.group()) > 0, \
+            f"{day}'s day total shows no calories: {kcal.inner_text()!r}"
     assert page_errors == [], f"planner raised: {page_errors}"
 
 
