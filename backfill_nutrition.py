@@ -27,7 +27,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from dotenv import load_dotenv
 load_dotenv()
 
-from lib import frontmatter, paths
+from lib import frontmatter, nutrition_store, paths
 from lib.backup import create_backup
 from lib.nutrition_engine import calculate_recipe_nutrition
 from lib.recipe_parser import (
@@ -43,6 +43,7 @@ _MANAGED_KEYS = {
     "nutrition_fat", "nutrition_source", "nutrition_confidence",
     "serving_size", "needs_review", "nutrition_needs_review",
     "nutrition_coverage", "nutrition_unmatched",
+    "nutrition_gaps", "nutrition_serving_g",
 }
 
 
@@ -81,42 +82,17 @@ def write_nutrition_to_file(filepath: Path, result) -> None:
     if fm is None:
         return
 
-    updates = {
-        "nutrition_calories": result.nutrition.calories,
-        "nutrition_protein": result.nutrition.protein,
-        "nutrition_carbs": result.nutrition.carbs,
-        "nutrition_fat": result.nutrition.fat,
-        "nutrition_source": frontmatter.scalar(result.source),
-        "nutrition_confidence": result.confidence,
-        "serving_size": frontmatter.scalar("1 serving"),
-    }
-    updates["nutrition_needs_review"] = "true" if result.needs_review else "false"
+    # lib/nutrition_store is the one authority for which keys exist and how
+    # untrusted ingredient text is quoted; this function only applies them.
+    updates, remove = nutrition_store.frontmatter_updates(result)
+    updates["serving_size"] = frontmatter.scalar("1 serving")
     if result.needs_review:
         # Shared flag: escalate-only. It's also set by extraction inference,
         # lib/normalizer.py, and lib/crouton_parser.py — never clear a human
         # review flag those writers may have set for unrelated reasons.
         updates["needs_review"] = "true"
-
-    updates["nutrition_coverage"] = result.coverage
-    if result.unmatched:
-        joined = "; ".join(result.unmatched)
-        # Ingredient text is LLM-extracted from arbitrary recipe pages, so it can
-        # contain a double quote (`2" piece ginger`) or a backslash. Building the
-        # scalar with an f-string closed it early and broke the frontmatter of a
-        # recipe that had just backfilled cleanly. frontmatter.scalar is the one
-        # authority for this — same rule as lib/reminders.py: never interpolate
-        # untrusted text into a quoted context by hand.
-        updates["nutrition_unmatched"] = frontmatter.scalar(joined)
-
-    new_fm = rewrite_frontmatter(fm, updates)
-    if not result.unmatched:
-        # No unmatched items this run — drop any stale nutrition_unmatched line
-        # a previous (partial) backfill left behind.
-        new_fm = "\n".join(
-            l for l in new_fm.split("\n") if not l.startswith("nutrition_unmatched:")
-        )
-        if not new_fm.endswith("\n"):
-            new_fm += "\n"
+    # `remove` drops a stale gaps/unmatched line a previous run left behind.
+    new_fm = frontmatter.rewrite(fm, updates, _MANAGED_KEYS, remove)
     filepath.write_text(f"---{new_fm}---{rest}", encoding="utf-8")
 
 
@@ -189,8 +165,8 @@ def collect_recipes_needing_backfill(recipes_dir: Path, force: bool = False) -> 
             content = md_file.read_text(encoding="utf-8")
             parsed = parse_recipe_file(content)
             fm = parsed["frontmatter"]
-            if "source_url" not in fm:
-                continue
+            # No source_url requirement: recipes typed in or saved through the
+            # connector have none, and skipping them left them with no numbers.
             if force or fm.get("nutrition_calories") is None:
                 files.append(md_file)
         except Exception:

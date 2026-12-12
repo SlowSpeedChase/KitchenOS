@@ -55,6 +55,7 @@ from lib.ingredient_validator import validate_ingredients
 from lib.ingredient_cleaner import clean_ingredient_list
 from lib.seasonality import match_ingredients_to_seasonal, get_peak_months
 from lib.nutrition_engine import calculate_recipe_nutrition
+from lib import nutrition_store
 from lib import cook_sweep, meal_loader, pantry as pantry_module, paths, task_extractor
 from lib.browser_handoff import BrowserHandoffStore, CapacityExceeded, COOKIE_TTL
 from lib.safe_paths import contained_markdown, parse_iso_week, shopping_list_path
@@ -777,17 +778,7 @@ def api_recipe_save():
         data['peak_months'] = get_peak_months(seasonal_matches)
 
         # Calculate nutrition (servings raw → engine flags null instead of hiding it)
-        ingredients = data.get('ingredients', [])
-        nutrition_result = calculate_recipe_nutrition(ingredients, data.get('servings'))
-        if nutrition_result:
-            data['nutrition_calories'] = nutrition_result.nutrition.calories
-            data['nutrition_protein'] = nutrition_result.nutrition.protein
-            data['nutrition_carbs'] = nutrition_result.nutrition.carbs
-            data['nutrition_fat'] = nutrition_result.nutrition.fat
-            data['nutrition_source'] = nutrition_result.source
-            data['nutrition_confidence'] = nutrition_result.confidence
-            if nutrition_result.needs_review:
-                data['needs_review'] = True
+        nutrition_store.estimate_into(data)
 
         # Set source metadata
         data.setdefault('source', 'claude')
@@ -871,17 +862,7 @@ def api_recipe_import_text():
         recipe['peak_months'] = get_peak_months(seasonal_matches)
 
         # Calculate nutrition (servings raw → engine flags null instead of hiding it)
-        ingredients = recipe.get('ingredients', [])
-        nutrition_result = calculate_recipe_nutrition(ingredients, recipe.get('servings'))
-        if nutrition_result:
-            recipe['nutrition_calories'] = nutrition_result.nutrition.calories
-            recipe['nutrition_protein'] = nutrition_result.nutrition.protein
-            recipe['nutrition_carbs'] = nutrition_result.nutrition.carbs
-            recipe['nutrition_fat'] = nutrition_result.nutrition.fat
-            recipe['nutrition_source'] = nutrition_result.source
-            recipe['nutrition_confidence'] = nutrition_result.confidence
-            if nutrition_result.needs_review:
-                recipe['needs_review'] = True
+        nutrition_store.estimate_into(recipe)
 
         # Generate markdown, then preserve the original pasted text for later correction.
         markdown = format_recipe_markdown(

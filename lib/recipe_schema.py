@@ -40,9 +40,9 @@ OPTIONAL_KEYS = frozenset({
     # backfill_fit.py — inference, always flagged
     "fit_buffer_candidate", "fit_craving_lane", "fit_dairy_load", "fit_effort",
     "fit_heart", "fit_needs_review", "fit_note", "fit_source", "fit_steady",
-    # backfill_nutrition.py
-    "nutrition_confidence", "nutrition_coverage", "nutrition_needs_review",
-    "nutrition_unmatched",
+    # lib/nutrition_store.py — the one writer (backfill and every save path)
+    "nutrition_confidence", "nutrition_coverage", "nutrition_gaps",
+    "nutrition_needs_review", "nutrition_serving_g", "nutrition_unmatched",
     # scripts/backfill_short_titles.py
     "short_title", "short_title_inferred",
     # import_epub.py — print page of the source cookbook
