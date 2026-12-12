@@ -174,6 +174,8 @@ def probe(sha, runner, open_access=False):
             raise RuntimeError('release acceptance probe failed')
         if path == '/health' and f'x-kitchenos-release: {sha}' not in payload.lower():
             raise RuntimeError('running API does not identify the reviewed release')
+        if path == '/health' and 'pinned_today' in payload:
+            raise RuntimeError('running API has a pinned test clock (KITCHENOS_TODAY)')
         if path == '/api/recipes' and not open_access and 'Unauthorized' not in payload:
             raise RuntimeError('API authentication probe failed')
 
