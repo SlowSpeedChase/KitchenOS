@@ -460,3 +460,96 @@ def test_rolling_and_week_coalesce_independently(client, monkeypatch):
     _join_sync(W28)
     _join_sync("rolling")
     assert sorted(runs) == sorted(["rolling", "rolling", W28])
+
+
+# ---- the page: /current/shopping-list?start=today -----------------------------
+
+PAGE = "/current/shopping-list?start=today"
+
+
+def test_page_shows_the_living_note(client):
+    plan_window()
+    generate(client)
+    response = client.get(PAGE)
+    assert response.status_code == 200
+    html = response.get_data(as_text=True)
+    assert "<h1>Next 7 days</h1>" in html
+    assert '<div class="sub">Jul 7 - Jul 13, 2026</div>' in html
+    assert 'data-list="rolling"' in html
+    assert f'data-today="{TODAY}"' in html
+    assert f'data-window-start="{TODAY}"' in html
+    assert 'data-stale="false"' in html
+    assert "dried beans" in html and "atlantic salmon" in html
+    assert "<a href='/current/shopping-list'>Whole week</a>" in html
+    assert "Send to Reminders" not in html and "button class=\"remind\"" not in html
+    # the command bar gets no week: the key is not an ISO week
+    assert '{"screen": "shopping"}' in html
+    import re
+    assert not re.search(r"\d{4}-W\d{2}", re.sub(r"<script.*?</script>", "", html, flags=re.S))
+
+
+def test_page_accepts_todays_date(client):
+    assert client.get(f"/current/shopping-list?start={TODAY}").status_code == 200
+
+
+@pytest.mark.parametrize("query", ["start=2026-07-08", "start=2026-07-06", "start=nonsense",
+                                   "start=today&week=2026-W28"])
+def test_page_refuses_any_other_start(client, query):
+    response = client.get(f"/current/shopping-list?{query}")
+    assert response.status_code == 400
+    if "nonsense" not in query and "week" not in query:
+        assert "always starts today" in response.get_data(as_text=True)
+
+
+def test_page_without_a_note_offers_to_build_it(client):
+    response = client.get(PAGE)
+    assert response.status_code == 200
+    html = response.get_data(as_text=True)
+    assert 'data-stale="false"' in html
+    assert 'class="gen" data-week="rolling"' in html and "Build the list" in html
+    assert not living_path().exists()
+
+
+def test_a_stale_note_is_shown_and_the_get_writes_nothing(client):
+    from lib.shopping_note import _METADATA, _decode, _encode
+    plan_window()
+    generate(client)
+    text = living_text()
+    meta = _decode(_METADATA.search(text).group(1))
+    meta["window_start"] = "2026-07-06"
+    living_path().write_text(
+        _METADATA.sub(lambda m: f"<!-- kitchenos-shopping-v3:{_encode(meta)} -->", text, count=1),
+        encoding="utf-8")
+    before = living_path().read_bytes()
+    response = client.get(PAGE)
+    html = response.get_data(as_text=True)
+    assert response.status_code == 200
+    assert 'data-stale="true"' in html and 'data-window-start="2026-07-06"' in html
+    assert "Jul 6 - Jul 12, 2026" in html
+    assert "dried beans" in html
+    assert living_path().read_bytes() == before
+
+
+def test_a_note_with_no_start_date_is_stale(client):
+    plan_window()
+    generate(client)
+    from lib.shopping_note import _METADATA, _decode, _encode
+    text = living_text()
+    meta = _decode(_METADATA.search(text).group(1))
+    meta.pop("window_start", None)
+    living_path().write_text(
+        _METADATA.sub(lambda m: f"<!-- kitchenos-shopping-v3:{_encode(meta)} -->", text, count=1),
+        encoding="utf-8")
+    html = client.get(PAGE).get_data(as_text=True)
+    assert 'data-stale="true"' in html and 'data-window-start=""' in html
+
+
+def test_weekly_page_only_gains_the_window_link(client):
+    cook("Chili", W28, "2026-07-07")
+    generate(client, W28)
+    html = client.get(f"/current/shopping-list?week={W28}").get_data(as_text=True)
+    assert "<a href='/current/shopping-list?start=today'>Next 7 days</a>" in html
+    assert 'data-list=' not in html
+    assert '{"screen": "shopping", "week": "2026-W28"}' in html
+    empty = client.get("/current/shopping-list?week=2026-W40").get_data(as_text=True)
+    assert 'data-week="2026-W40"' in empty and "Generate shopping list" in empty

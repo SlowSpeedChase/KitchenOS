@@ -307,10 +307,14 @@
 // the rows simply stay the read-only glyphs they render as.
 (async function tickableShoppingList() {
     const ctx = window.kitchenosContext();
-    if (ctx.screen !== 'shopping' || !ctx.week) return;
+    // The living list is keyed by 'rolling', which the command bar's context
+    // cannot carry (it is not an ISO week), so the page states it itself.
+    const living = document.getElementById('living');
+    const listKey = ctx.week || (living && living.dataset.list);
+    if (ctx.screen !== 'shopping' || !listKey) return;
     const rows = [...document.querySelectorAll('.note li[data-row-id]')];
     if (!rows.length) return;
-    const api = `/api/shopping-list/saved/${encodeURIComponent(ctx.week)}`;
+    const api = `/api/shopping-list/saved/${encodeURIComponent(listKey)}`;
     let hash = null;
 
     const msg = document.createElement('div');
@@ -392,6 +396,33 @@
         });
     }
     apply(payload);
+})();
+</script>
+<script>
+// The living list: the server says (data-stale) when the note was built for an
+// earlier day. Ask for one rebuild per page load, then reload. Never the browser
+// clock, never a second try: a failed or ineffective rebuild is reported, not retried.
+(async function rebuildStaleLivingList() {
+    const living = document.getElementById('living');
+    if (!living || living.dataset.stale !== 'true') return;
+    const note = document.getElementById('stale-note');
+    const built = note ? note.textContent.replace(/ Updating the list….*$/, '') : '';
+    function failed(why) {
+        if (!note) return;
+        note.className = 'msg bad';
+        note.textContent = `${built} Couldn't update it: ${why}.`;
+    }
+    try {
+        const r = await fetch('/generate-shopping-list', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({week: living.dataset.list}),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || d.success === false) throw new Error(d.error || 'the rebuild failed');
+        if (d.window_start !== living.dataset.today) throw new Error('the list is still for an earlier day');
+        location.reload();
+    } catch (err) { failed(err.message); }
 })();
 </script>
 </body>

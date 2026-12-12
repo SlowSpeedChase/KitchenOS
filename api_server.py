@@ -3625,6 +3625,68 @@ def current_meal_plan_page():
         {'Content-Type': 'text/html'}
 
 
+def _current_living_shopping_list(raw_start):
+    """The living list page: ``Shopping Lists/Next 7 Days.md``, always from today.
+
+    A GET never writes. A stale note is shown as it is, flagged for the page's
+    script, which asks for one rebuild through ``/generate-shopping-list``.
+    """
+    from datetime import date as _d
+    from lib import note_view
+    from lib.living_list import living_meta
+    from lib.shopping_note import parse_document
+    from lib.today import today
+
+    start, bad = _window_start_or_error(raw_start)
+    if bad:
+        return bad
+    now = today()
+    if start != now:
+        return error_page("The living list always starts today."), 400
+
+    path = shopping_list_path(paths.shopping_lists_dir(), ROLLING)
+    window_start = None
+    body = ('<p class="empty">No list for the next 7 days yet.</p>'
+            f'<button class="gen" data-week="{ROLLING}">Build the list</button>')
+    stale = False
+    stale_line = ''
+    obsidian = ''
+    try:
+        if path.is_file():
+            text = path.read_bytes().decode('utf-8')
+            window_start = living_meta(parse_document(text))["window_start"]
+            stale = window_start != now.isoformat()
+            body = note_view.render(text)
+            if stale:
+                built = (f"Built for {_d.fromisoformat(window_start).strftime('%b %-d')}."
+                         if window_start else "Built for an earlier day.")
+                stale_line = (f'<p class="msg" id="stale-note" role="status">{escape(built)} '
+                              'Updating the list…</p>')
+            encoded = quote(f"Shopping Lists/{path.stem}", safe='')
+            obsidian = (f'<a href="obsidian://open?vault={paths.vault_root().name}'
+                        f'&file={encoded}">Open in Obsidian ›</a>')
+    except (OSError, UnicodeError, ValueError):
+        app.logger.exception("living shopping list unreadable")
+        return error_page("The next-7-days list could not be read."), 503
+
+    label = _living_window_fields(window_start)["label"] if stale else \
+        _living_window_fields(now.isoformat())["label"]
+    nav = "<div class='weeknav'><a href='/current/shopping-list'>Whole week</a></div>"
+    wrapped = (f'<div id="living" data-list="{ROLLING}" data-today="{now.isoformat()}" '
+               f'data-window-start="{escape(window_start or "")}" '
+               f'data-stale="{"true" if stale else "false"}">'
+               f'{nav}{stale_line}{body}</div>')
+    html = _serve_page('note_view.html', [
+        ('<!--TITLE-->', 'Next 7 days'),
+        ('<!--SUB-->', str(escape(label))),
+        ('<!--BODY-->', wrapped),
+        ('<!--OBSIDIAN-->', obsidian),
+        # No week: the key is not an ISO week, and no command acts on it.
+        ('/*KO_CONTEXT*/{"screen": "other"}', '{"screen": "shopping"}'),
+    ])
+    return html, 200, {'Content-Type': 'text/html'}
+
+
 @app.route('/current/shopping-list', methods=['GET'])
 def current_shopping_list_page():
     """This week's shopping list, rendered for a phone — and generatable from it.
@@ -3632,14 +3694,21 @@ def current_shopping_list_page():
     The only trigger for generating a list was an Obsidian ``kitchenos://``
     button backed by a macOS helper app that no longer exists, so this gives the
     workflow its first trigger that works from the device you shop with.
+
+    ``?start=today`` shows the living next-7-days list instead.
     """
+    raw_start = request.args.get('start')
+    if raw_start is not None:
+        return _current_living_shopping_list(raw_start)
     week = _current_week(request.args.get('week'))
     if not week:
         return error_page("Invalid week format (expected YYYY-WNN)"), 400
     empty = ('<p class="empty">No shopping list for this week yet.</p>'
              f'<button class="gen" data-week="{week}">Generate shopping list</button>')
+    window_link = ("<div class='weeknav'>"
+                   "<a href='/current/shopping-list?start=today'>Next 7 days</a></div>")
     return _render_note_page('Shopping Lists', week, 'Shopping list', empty,
-                             screen="shopping"), 200, \
+                             screen="shopping", lead_html=window_link), 200, \
         {'Content-Type': 'text/html'}
 
 
