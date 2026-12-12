@@ -2139,8 +2139,14 @@ def _living_dropped_dates(old_start, day):
     return [old + _timedelta(days=i) for i in range(max(gap, 0))]
 
 
-def _living_dropped_needs(day):
+def _living_dropped_needs(day, counted_cook_ids=()):
     """``(dropped_needs, dropped_for)`` for the rebuild at ``day``. Never raises.
+
+    ``counted_cook_ids`` are the ledger cooks today's window build counted
+    (its ``counted_cook_ids``). Those are still to be cooked, so the days that
+    left did not use them; every other cook those days count was used, once:
+    an unscheduled cook stops counting when its week leaves the window, and
+    that roll is the one that uses it.
 
     ``dropped_for`` is the stored start the needs were computed against, read
     with the merge's own tolerant reader; the merge checks it again under the
@@ -2166,11 +2172,8 @@ def _living_dropped_needs(day):
             return dates, old_start
         if not dates:
             return {}, old_start
-        # A cook that still counts for today's window (unscheduled, or placed
-        # on both sides of the roll) is still to be cooked: not used up.
-        from lib.print_week import window_dates
         result = generator.generate_shopping_list_for_dates(
-            dates, None, exclude_dates=window_dates(day))
+            dates, None, exclude_cook_ids=counted_cook_ids)
         if not result.get('success'):
             if result.get('week_sources'):
                 app.logger.warning("living-list day-roll use unknown: %s", result.get('error'))
@@ -2198,8 +2201,10 @@ def _rebuild_living_list(use_pantry: bool = True):
 
     pantry = pantry_module.load_pantry() if use_pantry else None
     day = today()
-    dropped_needs, dropped_for = _living_dropped_needs(day)
     result = generator.generate_shopping_list_for_dates(window_dates(day), pantry)
+    # Internal: which cooks today counts, so the roll uses each cook once.
+    counted = result.pop('counted_cook_ids', None) or []
+    dropped_needs, dropped_for = _living_dropped_needs(day, counted)
     if not result['success']:
         if result.get('week_sources') or not _living_note_exists():
             return result, None
@@ -4157,6 +4162,7 @@ def api_shopping_list_preview():
         from lib.today import today
         result = generator.generate_shopping_list_for_dates(
             window_dates(today()), pantry if use_pantry else None)
+        result.pop("counted_cook_ids", None)  # internal to the living-list roll
     else:
         result = generate_shopping_list(week, pantry=pantry if use_pantry else None)
     if use_pantry and isinstance(result, dict):

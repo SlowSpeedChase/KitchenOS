@@ -228,10 +228,14 @@ def test_a_damaged_note_opens_and_repairs_itself_once(window_server, page, page_
     assert original
     _damage_by_duplicating_a_row(window_server)
 
+    # The page as served (no script runs, the GET writes nothing): read here, not
+    # in the live DOM, which the page's own repair may already have reloaded.
+    served = page.request.get(window_server.url(PAGE)).text()
+    assert 'data-stale="true"' in served
+    assert "needs repairing" in served
+
     posts = _count_posts(page)
     page.goto(window_server.url(PAGE))
-    assert page.locator("#living").get_attribute("data-stale") == "true"
-    assert "needs repairing" in page.locator("#stale-note").inner_text()
     page.wait_for_function("() => document.querySelector('#living')"
                            ".dataset.stale === 'false'", timeout=15_000)
     page.wait_for_load_state("networkidle")

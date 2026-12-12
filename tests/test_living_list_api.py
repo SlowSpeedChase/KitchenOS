@@ -830,6 +830,110 @@ def test_an_unscheduled_cook_placed_on_both_sides_of_the_roll_is_not_used_up(
     assert _row(client, "dried beans") == ("2 cups dried beans", True)
 
 
+# ---- a cook that leaves the window is counted as used exactly once ------------
+
+def _undated_chili(*slot_dates):
+    made = sl.create_cook(recipe="Chili", week=W28, scale=1.0, servings_produced=4.0)
+    for d in slot_dates:
+        sl.add_placement(made["id"], "slot", 1.0, date=d, meal="dinner")
+    return made
+
+
+def test_an_unscheduled_cook_is_used_up_on_the_roll_its_week_leaves(client, monkeypatch):
+    # Reproduction 1: an undated W28 cook, and Chili again on Jul 19 (W29).
+    _undated_chili()
+    cook("Chili", W29, "2026-07-19")
+    _generate_on(client, monkeypatch, TODAY)
+    assert _row(client, "dried beans") == ("2 cups dried beans", False)
+    _tick(client, "dried beans")
+    for day in ("2026-07-08", "2026-07-09", "2026-07-10", "2026-07-11", "2026-07-12"):
+        _generate_on(client, monkeypatch, day)  # W28 still overlaps: counted today
+        assert _row(client, "dried beans") == ("2 cups dried beans", True), day
+    _generate_on(client, monkeypatch, "2026-07-13")  # W28 left: the cook was used
+    assert _row(client, "dried beans") == ("2 cups dried beans", False)
+    # Used exactly once: a later roll does not take it again.
+    _tick(client, "dried beans")
+    _generate_on(client, monkeypatch, "2026-07-14")
+    assert _row(client, "dried beans") == ("2 cups dried beans", True)
+
+
+def test_a_cook_placed_on_both_sides_is_used_up_when_its_week_leaves(client, monkeypatch):
+    # Reproduction 2: a W28 cook placed on Jul 12 and Jul 13, Chili on Jul 19.
+    _undated_chili("2026-07-12", "2026-07-13")
+    cook("Chili", W29, "2026-07-19")
+    _generate_on(client, monkeypatch, "2026-07-12")
+    assert _row(client, "dried beans") == ("2 cups dried beans", False)
+    _tick(client, "dried beans")
+    _generate_on(client, monkeypatch, "2026-07-13")
+    assert _row(client, "dried beans") == ("2 cups dried beans", False)
+
+
+def test_a_cook_placed_only_on_days_that_left_is_used_up(client, monkeypatch):
+    _undated_chili("2026-07-07")
+    _generate_on(client, monkeypatch, TODAY)
+    _tick(client, "dried beans")
+    cook("Chili", W29, "2026-07-13")
+    _generate_on(client, monkeypatch, "2026-07-08")
+    assert _row(client, "dried beans") == ("2 cups dried beans", False)
+
+
+def test_a_cook_placed_on_both_sides_within_the_window_weeks_is_not_used_up(
+        client, monkeypatch):
+    _undated_chili("2026-07-07", "2026-07-09")
+    cook("Chili", W29, "2026-07-13")
+    _generate_on(client, monkeypatch, TODAY)
+    _tick(client, "dried beans")  # 4 cups
+    _generate_on(client, monkeypatch, "2026-07-08")
+    assert _row(client, "dried beans") == ("4 cups dried beans", True)
+
+
+def test_a_dated_cook_on_a_current_day_is_not_used_up(client, monkeypatch):
+    cook("Chili", W28, "2026-07-08")
+    _generate_on(client, monkeypatch, TODAY)
+    _tick(client, "dried beans")
+    cook("Chili", W29, "2026-07-13")
+    _generate_on(client, monkeypatch, "2026-07-08")
+    # Jul 7 had no cook: the 2 cups bought still cover Jul 8; only Jul 13 is new.
+    assert _row(client, "dried beans") == (
+        "2 cups dried beans (extra; 2 cups dried beans already bought)", False)
+
+
+def test_dropped_needs_leave_out_only_the_cooks_today_counted(client):
+    from datetime import date
+    from lib.shopping_note import generated_identity
+    made = _undated_chili()
+    _note_built_on_jul_7(client)  # adds Chili dated Jul 8
+    beans = generated_identity({"item": "dried beans", "needed": {"amount": "2", "unit": "cup"}})
+    # Jul 7 left; the undated cook still counts today, so nothing was used.
+    assert api_server._living_dropped_needs(date(2026, 7, 8), [made["id"]]) == ({}, TODAY)
+    # Not counted today (its week left): it was used.
+    needs, _ = api_server._living_dropped_needs(date(2026, 7, 8), [])
+    assert needs[beans]["value"] == pytest.approx(96.0, rel=1e-3)
+
+
+def test_window_build_reports_the_ledger_cooks_it_counted(client):
+    from datetime import date, timedelta
+    counted = _undated_chili()
+    dated = cook("Chili", W28, "2026-07-08")
+    outside = cook("Chili", W29, "2026-07-19")
+    days = [date(2026, 7, 7) + timedelta(days=i) for i in range(7)]
+    result = slg.generate_shopping_list_for_dates(days, None)
+    assert sorted(result["counted_cook_ids"]) == sorted([counted["id"], dated["id"]])
+    assert outside["id"] not in result["counted_cook_ids"]
+    json.dumps(result["counted_cook_ids"])
+    # Excluding by id leaves the others counted.
+    left = slg.generate_shopping_list_for_dates(days, None, exclude_cook_ids=[counted["id"]])
+    assert left["counted_cook_ids"] == [dated["id"]]
+    assert sorted(left["items"]) == ["1 lb ground beef", "2 cups dried beans"]
+
+
+def test_preview_and_generate_responses_do_not_carry_counted_cook_ids(client):
+    _undated_chili()
+    assert "counted_cook_ids" not in client.post(
+        "/api/shopping-list/preview", json={"week": "rolling"}).get_json()
+    assert "counted_cook_ids" not in generate(client).get_json()
+
+
 # ---- a living note that is not UTF-8 still opens, flagged for its repair -------
 
 def test_an_undecodable_note_opens_stale_and_writes_nothing(client):

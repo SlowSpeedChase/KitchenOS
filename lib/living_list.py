@@ -19,14 +19,18 @@ and, on each generated row's snapshot,
   because the purchase could not be measured against what was cooked.
 
 Fallback (below-par staple) rows may carry ``shortfall`` (the staple text the
-row stands for, when the visible text differs) and ``ticked_earlier``.
+row stands for, when the visible text differs), ``ticked_earlier`` and
+``ticked_on`` (when a ticked staple's 7 days start; see ``_living_fallbacks``).
 
 At a day roll the caller passes ``dropped_needs``: what the dates that left
 the window needed. That much of a remembered purchase is no longer counted as
 bought, on the assumption that days that left the window were cooked. When
 that assumption is wrong the error is toward buying again, never toward
 hiding a need. Use is inferred from today's plan for the dates that left, so
-a cooked meal deleted or moved afterwards is not counted. When the use cannot
+a cooked meal deleted or moved afterwards is not counted. A ledger cook that
+today's window still counts (one with no date, say, while its week overlaps
+the window) is not used by the days that left; it is used once, at the roll
+where today's window stops counting it. When the use cannot
 be known (a long gap, a failed lookup, needs computed for another window),
 the caller passes ``ALL_USED`` or the merge falls back to it: every
 remembered purchase is forgotten rather than kept.
@@ -461,19 +465,25 @@ def _staple_tick_expired(ticked_on, today: date | None) -> bool:
 
 
 def _living_fallbacks(manual, staple_of, rows_meta, wanted, today=None, rolled=False,
-                      forget=False):
+                      forget=False, last_start=None):
     """``_reconcile_fallbacks`` for a list that never ends.
 
     Differences from the weekly rule, each so an old tick cannot hide a need:
     a ticked row goes once its staple is back at par (the next shortfall gets
     a fresh row); a ticked row whose shortfall text changed, larger or
     smaller, comes back unticked with "(ticked earlier for X)"; and a ticked
-    row lives at most STAPLE_TICK_DAYS, counted from ``ticked_on`` (the day a
-    rebuild first saw it ticked), because without a logged receipt the
-    shortfall text never changes. At a day roll an expired tick, or any tick
-    when the roll's use is unknown (``forget``), becomes a fresh unticked row
-    for the current shortfall. Returns
-    ``(rows, staple_of, extra snapshot keys by row id)``.
+    row lives at most STAPLE_TICK_DAYS, counted from ``ticked_on``, because
+    without a logged receipt the shortfall text never changes. At a day roll
+    an expired tick, or any tick when the roll's use is unknown (``forget``),
+    becomes a fresh unticked row for the current shortfall.
+
+    ``ticked_on`` is stamped by the first rebuild that sees the tick: today on
+    a same-day rebuild; on a day roll, the previous ``window_start``
+    (``last_start``), the earliest day the tick can have been made since the
+    last rebuild. Counting from it can only ask again early, never late. A
+    tick saved before this field existed is stamped the same way.
+
+    Returns ``(rows, staple_of, extra snapshot keys by row id)``.
     """
     kept, seen, extra = [], set(), {}
     for row in manual:
@@ -497,7 +507,8 @@ def _living_fallbacks(manual, staple_of, rows_meta, wanted, today=None, rolled=F
                 kept.append(replace(row, text=now, completed=False))
             else:
                 kept.append(replace(row, text=now))
-                stamp = ticked_on or (today.isoformat() if today else None)
+                first_seen = last_start if rolled else (today.isoformat() if today else None)
+                stamp = ticked_on or first_seen
                 if stamp:
                     extra[row.id] = {"ticked_on": stamp}
         elif row.completed:
@@ -599,6 +610,7 @@ def _merge(
         manual, staple_of, fallback_extra = _living_fallbacks(
             manual, staple_of, rows_meta, wanted, today=today, rolled=rolled,
             forget=rolled and dropped_needs is ALL_USED,
+            last_start=window_start if rolled else None,
         )
     else:  # pantry unavailable: fallback rows stay exactly as they are
         fallback_extra = {

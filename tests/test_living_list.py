@@ -1257,6 +1257,38 @@ def test_a_tick_after_a_reopen_restarts_the_staple_clock(note):
     assert texts(roll_to(TODAY + timedelta(days=10), grown)) == [("2 gal milk", False)]
 
 
+def test_a_staple_tick_first_seen_at_a_roll_counts_from_the_previous_start(note):
+    row = save([], fallback=MILK).rows[0]
+    tick(note, row.id)  # no same-day rebuild sees it
+    day3 = TODAY + timedelta(days=3)
+    assert texts(save([], fallback=MILK, today=day3, dropped={},
+                      dropped_for=TODAY.isoformat())) == [("1 gal milk", True)]
+    assert snapshots(note)[row.id]["ticked_on"] == TODAY.isoformat()
+    for n in range(4, 7):
+        assert texts(roll_to(TODAY + timedelta(days=n))) == [("1 gal milk", True)], n
+    assert texts(roll_to(TODAY + timedelta(days=7))) == [("1 gal milk", False)]
+
+
+def test_a_staple_tick_from_before_the_field_existed_counts_from_the_previous_start(note):
+    from lib.shopping_note import _METADATA, _decode, _encode
+
+    row = save([], fallback=MILK).rows[0]
+    tick(note, row.id)
+    save([], fallback=MILK)
+    text = content(note)
+    meta = _decode(_METADATA.search(text)[1])
+    del meta["rows"][row.id]["ticked_on"]  # an older note: no tick date stored
+    meta["window_start"] = (TODAY - timedelta(days=2)).isoformat()
+    note.write_text(_METADATA.sub(
+        lambda m: f"<!-- kitchenos-shopping-v3:{_encode(meta)} -->", text, count=1))
+    two_days_ago = (TODAY - timedelta(days=2)).isoformat()
+    save([], fallback=MILK, today=TODAY, dropped={}, dropped_for=two_days_ago)
+    assert snapshots(note)[row.id]["ticked_on"] == two_days_ago
+    for n in range(1, 5):
+        assert texts(roll_to(TODAY + timedelta(days=n))) == [("1 gal milk", True)], n
+    assert texts(roll_to(TODAY + timedelta(days=5))) == [("1 gal milk", False)]
+
+
 def test_a_31_day_gap_forgets_a_ticked_staple(note):
     row = save([], fallback=MILK).rows[0]
     tick(note, row.id)

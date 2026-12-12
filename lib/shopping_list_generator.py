@@ -564,7 +564,7 @@ def _cook_counts_for_dates(cook: dict, wanted: set) -> bool:
 
 
 def generate_shopping_list_for_dates(dates, pantry: Optional[list[dict]] = None,
-                                     exclude_dates=None) -> dict:
+                                     exclude_cook_ids=None) -> dict:
     """Shopping list for an arbitrary run of dates — the rolling print window.
 
     "Today + 6" usually spans two ISO weeks, and each week keeps its own model:
@@ -582,20 +582,22 @@ def generate_shopping_list_for_dates(dates, pantry: Optional[list[dict]] = None,
     - markdown: the day sections whose date is wanted, meals expanded through
       `flatten_to_recipes` (and so `sub_multiplier`).
 
-    ``exclude_dates`` leaves out every ledger cook that also counts for those
-    dates under the same rule (an undated cook, or one placed on both sides).
-    The living list uses it for the days that left its window: a cook still
-    to be cooked in today's window was not used up by a day that left.
-    Markdown day sections belong to one date, so they need no exclusion.
+    ``exclude_cook_ids`` leaves out the ledger cooks with those ids. The living
+    list passes the ids today's window build counted when it measures the days
+    that left: a cook counted today is still to be cooked, so it was not used
+    up; one not counted today (its week left the window, say) was. Markdown
+    day sections belong to one date, so they need no exclusion.
 
     Returns the usual list dict plus ``week_sources`` ({week: "ledger"|"links"},
-    planned weeks only) and ``source`` ("ledger", "links" or "mixed").
+    planned weeks only), ``source`` ("ledger", "links" or "mixed") and
+    ``counted_cook_ids`` (sorted ints: the ledger cooks this build counted).
     """
     from lib import serving_ledger
     from lib.meal_plan_parser import parse_meal_plan, flatten_to_recipes
 
     wanted = {d.isoformat() for d in dates}
-    excluded = {d.isoformat() for d in exclude_dates or ()}
+    excluded = set(exclude_cook_ids or ())
+    counted: list[int] = []
     weeks = list(dict.fromkeys(
         f"{y}-W{w:02d}" for y, w, _ in (d.isocalendar() for d in dates)))
 
@@ -605,9 +607,11 @@ def generate_shopping_list_for_dates(dates, pantry: Optional[list[dict]] = None,
         cooks = serving_ledger.cooks_for_week(week)
         if cooks or serving_ledger.placements_for_week(week):
             week_sources[week] = "ledger"
-            pairs += [(c["recipe"], float(c["scale"])) for c in cooks
-                      if _cook_counts_for_dates(c, wanted)
-                      and not (excluded and _cook_counts_for_dates(c, excluded))]
+            for c in cooks:
+                if c["id"] in excluded or not _cook_counts_for_dates(c, wanted):
+                    continue
+                counted.append(c["id"])
+                pairs.append((c["recipe"], float(c["scale"])))
             continue
         # Resolved per call, not via parse_week_string's import-time
         # MEAL_PLANS_PATH, so a vault override is honoured.
@@ -631,6 +635,7 @@ def generate_shopping_list_for_dates(dates, pantry: Optional[list[dict]] = None,
     kinds = set(week_sources.values())
     result["source"] = kinds.pop() if len(kinds) == 1 else "mixed"
     result["week_sources"] = week_sources
+    result["counted_cook_ids"] = sorted(counted)
     return result
 
 
