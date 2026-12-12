@@ -167,3 +167,52 @@ class TestPieceWeights:
                                             ("naan", 90)])
     def test_flatbreads_have_a_piece_weight(self, item, grams):
         assert units.lookup_piece_weight(item) == grams
+
+
+# --------------------------------------------------------------- the label
+# docs/superpowers/plans/2026-12-12-recipe-estimates.md, Task 4.
+
+from lib import nutrition_quality as nq  # noqa: E402
+
+GOOD = {"nutrition_calories": 520, "nutrition_protein": 38,
+        "nutrition_coverage": 1.0, "servings": 4}
+
+
+class TestEstimateLabel:
+    def test_a_clean_recipe_is_solid(self):
+        assert nq.estimate_label(GOOD) == ("solid", [])
+
+    def test_no_number_is_none(self):
+        assert nq.estimate_label({**GOOD, "nutrition_calories": None}) == \
+            ("none", ["no_nutrition"])
+        assert nq.label_macros(None) == ("none", ["missing"])
+
+    @pytest.mark.parametrize("change,reason", [
+        ({"nutrition_coverage": 0.5}, "low_coverage"),
+        ({"nutrition_coverage": None}, "low_coverage"),
+        ({"nutrition_gaps": "atlantic salmon"}, "caloric_gap"),
+        ({"servings_inferred": True}, "servings_inferred"),
+        ({"nutrition_calories": 30, "nutrition_protein": 2}, "kcal_too_low"),
+    ])
+    def test_an_uncertain_number_is_rough_and_still_shown(self, change, reason):
+        label, reasons = nq.estimate_label({**GOOD, **change})
+        assert label == "rough" and reason in reasons
+
+    @pytest.mark.parametrize("change,reason", [
+        ({"servings": None}, "servings_unknown"),          # a whole batch
+        ({"nutrition_calories": 3009}, "kcal_too_high"),
+        ({"nutrition_protein": 244}, "protein_too_high"),
+        ({"nutrition_serving_g": 40}, "energy_density_impossible"),
+    ])
+    def test_a_known_wrong_number_is_not_an_estimate(self, change, reason):
+        label, reasons = nq.estimate_label({**GOOD, **change})
+        assert label == "none" and reasons[0] == reason
+
+    def test_ranking_gate_is_unchanged(self):
+        assert nq.macro_eligible({**GOOD, "nutrition_coverage": 0.5})[0] is False
+
+    def test_reason_text_names_the_missing_food(self):
+        assert nq.reason_text(["caloric_gap", "low_coverage"], "atlantic salmon") == \
+            "missing: atlantic salmon"
+        assert nq.reason_text(["servings_inferred"]) == "servings guessed"
+        assert nq.reason_text([]) == ""

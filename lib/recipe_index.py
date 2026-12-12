@@ -66,6 +66,10 @@ def get_recipe_index(recipes_dir: Path, include_ingredients: bool = False) -> li
             # Coverage gates the macro-eligibility predicate (lib/nutrition_quality.py);
             # surfaced here so the suggester can score without re-reading the file.
             entry["nutrition_coverage"] = fm.get("nutrition_coverage")
+            # Inputs to nutrition_quality.estimate_label (why an estimate is rough).
+            entry["nutrition_gaps"] = fm.get("nutrition_gaps") or None
+            entry["nutrition_serving_g"] = fm.get("nutrition_serving_g") or None
+            entry["servings_inferred"] = bool(fm.get("servings_inferred"))
             entry["servings"] = fm.get("servings") or None
             entry["short_title"] = fm.get("short_title") or None
             # Parsed here rather than at each consumer: `total_time` is prose
@@ -87,6 +91,9 @@ def get_recipe_index(recipes_dir: Path, include_ingredients: bool = False) -> li
             for field in NUTRITION_FIELDS:
                 entry.setdefault(field, None)
             entry.setdefault("nutrition_coverage", None)
+            entry.setdefault("nutrition_gaps", None)
+            entry.setdefault("nutrition_serving_g", None)
+            entry.setdefault("servings_inferred", False)
             entry.setdefault("servings", None)
             entry.setdefault("short_title", None)
             entry.setdefault("total_time", None)

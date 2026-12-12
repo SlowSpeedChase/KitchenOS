@@ -3462,24 +3462,37 @@
                 const cell = document.querySelector(`.totals-cell[data-day="${day}"]`);
                 if (!cell) return;
                 const t = totals[dayDates[day]];
+                const sum = ((weekBoard && weekBoard.day_summary) || {})[dayDates[day]];
                 const excluded = (t && t.excluded) || [];
+                const rough = (t && t.rough) || [];
                 const noMacros = !t || (!t.calories && !t.protein && !t.carbs && !t.fat);
-                // A day whose only recipe was excluded totals zero — but it is
+                // A day whose only recipe has no number totals zero — but it is
                 // not an empty day, and rendering "—" would hide the one thing
                 // worth saying about it.
                 if (noMacros && !excluded.length) {
                     cell.innerHTML = '<span class="totals-empty">—</span>';
                     return;
                 }
-                const warn = t.incomplete
-                    ? ' <span class="totals-warn" title="Some recipes have missing or low-confidence nutrition data">⚠</span>'
-                    : '';
-                const note = excluded.length
-                    ? `<div class="totals-excluded" title="Left out of this total: the stored per-serving macros are outside plausible bounds. Fix on the Nutrition Review page.">excludes ${escapeHtml(excluded.join(', '))}</div>`
-                    : '';
-                cell.innerHTML =
-                    `<div class="totals-kcal">${Math.round(t.calories)} kcal${warn}</div>` +
-                    `<div class="totals-macros">${Math.round(t.protein)}p · ${Math.round(t.carbs)}c · ${Math.round(t.fat)}f</div>` +
+                // Rough estimates are counted and marked "~", never left out.
+                const mark = t.incomplete ? '~' : '';
+                const notes = [];
+                if (sum && sum.target && !noMacros) {
+                    const short = [];
+                    if (sum.short.calories) short.push(`${sum.short.calories} kcal`);
+                    if (sum.short.protein) short.push(`${sum.short.protein}g protein`);
+                    notes.push(`${sum.planned.join(' + ')} target ${sum.target.calories} kcal · ${sum.target.protein}g` +
+                        (short.length ? ` — short ${short.join(', ')}` : ' — on target'));
+                }
+                rough.forEach(r => notes.push(`rough: ${r.recipe}${r.reason ? ` (${r.reason})` : ''}`));
+                const why = (t && t.excluded_reasons) || {};
+                excluded.forEach(n => notes.push(`not counted: ${n}${why[n] ? ` (${why[n]})` : ''}`));
+                if (sum && sum.planned.length && sum.unplanned.length) {
+                    notes.push(`not planned: ${sum.unplanned.join(', ')}`);
+                }
+                const note = notes.map(n => `<div class="totals-excluded">${escapeHtml(n)}</div>`).join('');
+                cell.innerHTML = (noMacros ? '' :
+                    `<div class="totals-kcal">${mark}${Math.round(t.calories)} kcal</div>` +
+                    `<div class="totals-macros">${Math.round(t.protein)}p · ${Math.round(t.carbs)}c · ${Math.round(t.fat)}f</div>`) +
                     note;
             });
         }

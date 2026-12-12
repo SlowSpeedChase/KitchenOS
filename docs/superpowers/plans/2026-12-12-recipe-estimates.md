@@ -180,8 +180,13 @@ def label_macros(macros: dict | None) -> tuple[str, list[str]]   # recipe_macros
   `"label"` in the dict; `None` only for `none`.
 - `macro_eligible` stays, unchanged in meaning, used only for *ranking* (suggester,
   cook-now protein sort) — prefer solid, never hide rough.
-- A recipe with `servings_unknown` and no inferred count is still `rough`: the number
-  shown is the whole batch and the reason says so.
+- **Changed during implementation:** a *known-wrong* number is `none`, not `rough` —
+  `servings_unknown` (a whole batch), `kcal_too_high`, `protein_too_high`,
+  `protein_share_impossible`, `energy_density_impossible`. It is left out of totals and
+  named with its reason. Summing a 3009 kcal "serving" with a `~` in front would
+  reintroduce the 6018 kcal day the bounds were written to stop. Uncertain numbers
+  (`low_coverage`, `caloric_gap`, `kcal_too_low`, `servings_inferred`) are `rough` and
+  counted. The matcher supplies missing serving counts, so the first case shrinks.
 - [ ] Steps: failing tests (rewrite the existing exclusion assertions to the new
   contract; list each changed test in the commit body) → FAIL → implement → PASS →
   commit `feat(nutrition): label estimates solid/rough instead of excluding them`.

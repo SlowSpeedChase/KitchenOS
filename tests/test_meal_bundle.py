@@ -132,11 +132,12 @@ class TestTheIdentity:
             assert day[k] == pytest.approx(card[k] * outer), \
                 f"{k}: day row and plate card disagree"
 
-    def test_both_surfaces_name_the_same_exclusion(self, tmp_db, tmp_vault):
+    def test_both_surfaces_mark_the_same_recipe_rough(self, tmp_db, tmp_vault):
         recipes = tmp_vault / "Recipes"
         _recipe(recipes, "Osso Buco")
         _recipe(recipes, "Garlic Toast")
-        # Below the coverage threshold: excluded by the shared gate.
+        # Below the coverage threshold: counted, and marked rough by the shared
+        # label (it was excluded outright before 2026-12).
         (recipes / "Garlic Toast.md").write_text(
             RECIPE_MD.format(name="Garlic Toast", servings=2, cal=210, protein=6)
             .replace("nutrition_coverage: 0.95", "nutrition_coverage: 0.3"),
@@ -147,8 +148,10 @@ class TestTheIdentity:
 
         card = meal_nutrition(plate, recipes)
         day = sl.day_totals("2026-W28", recipes)["2026-07-07"]
-        assert card["excluded"] == ["Garlic Toast"]
-        assert day["excluded"] == ["Garlic Toast"]
+        assert card["excluded"] == day["excluded"] == []
+        assert [r["recipe"] for r in card["rough"]] == ["Garlic Toast"]
+        assert [r["recipe"] for r in day["rough"]] == ["Garlic Toast"]
+        assert card["incomplete"] is True and day["incomplete"] is True
         assert day["calories"] == pytest.approx(card["calories"])
 
 

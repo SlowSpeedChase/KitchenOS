@@ -109,7 +109,9 @@ def _ledger_week(week: str, recipes_dir: Path,
             excluded = list(t.get("excluded") or [])
         days.append({"day": day_name, "date": date_iso, "slots": slots,
                      "macros": macros, "incomplete": incomplete,
-                     "excluded": excluded})
+                     "excluded": excluded,
+                     # Counted but doubtful — printed with its reason.
+                     "rough": list((t or {}).get("rough") or [])})
     return days, []
 
 
@@ -532,21 +534,26 @@ def _fmt(x: float) -> str:
 
 
 def _macro_cell(macros: Optional[dict], targets: dict, incomplete: bool,
-                excluded: Optional[list] = None) -> str:
-    """The day's macros against target, naming anything left out of them.
+                excluded: Optional[list] = None, rough: Optional[list] = None) -> str:
+    """The day's macros against target, naming anything doubtful about them.
 
-    `excluded` is rendered rather than folded into the ⚠, because this page is
-    printed: a warning glyph on paper cannot be hovered, clicked, or chased back
-    to the recipe that caused it. A day whose only recipe was excluded has no
-    macros at all, so the exclusion is the entire content of the cell.
+    Rough recipes (counted, with the reason) and recipes with no number are both
+    written out rather than folded into a glyph, because this page is printed: a
+    warning on paper cannot be hovered, clicked, or chased back to the recipe
+    that caused it. A total that includes a rough estimate is prefixed ``~``.
     """
+    parts = [f"rough: {escape(r['recipe'])}"
+             + (f" ({escape(r['reason'])})" if r.get("reason") else "")
+             for r in (rough or [])]
     names = ", ".join(escape(n) for n in (excluded or []))
-    note = f" <span class='warn'>excludes {names}</span>" if names else ""
-    if not macros:
+    if names:
+        parts.append(f"not counted: {names}")
+    note = f" <span class='warn'>{' · '.join(parts)}</span>" if parts else ""
+    if not macros or not any(macros.values()):
         return note.strip() or "<span class='empty'>—</span>"
-    warn = " <span class='warn' title='low-confidence or missing nutrition'>⚠</span>" if incomplete else ""
-    return (f"{macros['protein']}/{targets['protein']}g P · "
-            f"{macros['calories']}/{targets['calories']} kcal{warn}{note}")
+    mark = "~" if incomplete else ""
+    return (f"{mark}{macros['protein']}/{targets['protein']}g P · "
+            f"{mark}{macros['calories']}/{targets['calories']} kcal{note}")
 
 
 def render_packet_html(packet: dict, base_url: str = "") -> str:
@@ -562,7 +569,7 @@ def render_packet_html(packet: dict, base_url: str = "") -> str:
     for d in packet["days"]:
         cells = "".join(f"<td>{_slot_html(d['slots'][m], base_url)}</td>" for m in _MEALS)
         macro = _macro_cell(d["macros"], targets, d["incomplete"],
-                            d.get("excluded"))
+                            d.get("excluded"), d.get("rough"))
         rows.append(f"<tr data-date='{escape(d.get('date') or '')}'>"
                     f"<td class='day'>{escape(d['day'])}</td>{cells}"
                     f"<td class='macros'>{macro}</td></tr>")

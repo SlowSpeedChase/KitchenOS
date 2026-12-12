@@ -217,6 +217,13 @@ def get_meal_plan(week: str = None) -> str:
     result = _get_meal_plan(week)
     if "error" in result:
         return f"Error: {result['error']}"
+    # Per-day estimate in plain words: what is planned vs the planned slots'
+    # target, what is short, which recipes are rough and why ("~" = rough).
+    from lib import mcp_tools as mt
+    summaries = (mt.week_board(week) or {}).get("day_summary") or {}
+    estimates = {d: s["text"] for d, s in sorted(summaries.items()) if s.get("text")}
+    if estimates and isinstance(result, dict):
+        result["nutrition_by_day"] = estimates
     return json.dumps(result, indent=2)
 
 

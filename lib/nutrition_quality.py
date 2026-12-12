@@ -31,6 +31,15 @@ only. Measured on the same corpus: 45 recipes fail the bounds below, and 35 of
 those 45 passed ``macro_eligible``. Those 35 included the top four results the
 suggester returned for a real 190 g protein target.
 
+**Two questions, two answers (2026-12).** ``macro_eligible`` still answers "may
+this number be *ranked* against a macro target" and is still strict. Whether a
+number may be *shown and summed* is a different question, answered by
+``estimate_label``: an uncertain number is labelled ``rough`` and counted, with
+the reason; only a missing or known-wrong one is left out. Hiding every
+doubtful number left 17 of 21 planned days reading 0 kcal, which told the cook
+nothing; a rough figure that says why it is rough tells them roughly what they
+ate and what to fix.
+
 Ineligible recipes are not discarded by callers; they score 0 on macro-fit and
 fall back to the existing overlap/waste ranking, so a thin eligible pool
 degrades gracefully rather than returning nothing.
@@ -60,6 +69,24 @@ MAX_PROTEIN_KCAL_SHARE = 0.65
 PROTEIN_SHARE_MIN_KCAL = 200
 
 KCAL_PER_G_PROTEIN = 4
+
+# Pure fat is 9 kcal/g; no serving of food can be denser than that.
+MAX_KCAL_PER_G = 9.0
+
+#: Plain-word reasons for the label, for every surface that shows one.
+REASON_TEXT = {
+    "missing": "recipe not found",
+    "no_nutrition": "no estimate yet",
+    "low_coverage": "some ingredients not counted",
+    "caloric_gap": "missing",                      # followed by the ingredient names
+    "servings_unknown": "no serving count — this is the whole batch",
+    "servings_inferred": "servings guessed",
+    "kcal_too_low": "looks too low for a serving",
+    "kcal_too_high": "looks too high for a serving",
+    "protein_too_high": "protein looks too high",
+    "protein_share_impossible": "protein looks too high for the calories",
+    "energy_density_impossible": "more calories than the weight allows",
+}
 
 
 def _number(value):
@@ -210,3 +237,90 @@ def eligible_macros(macros: Optional[dict]) -> tuple[bool, list[str]]:
         "nutrition_coverage": macros.get("coverage"),
         "servings": macros.get("servings"),
     })
+
+
+#: Reasons that mean the stored number is not a per-serving estimate at all —
+#: a whole batch, or a figure outside what a serving of food can be. These are
+#: known-wrong rather than uncertain, so they are named instead of summed: one
+#: 3009 kcal "serving" placed twice once reported a 6018 kcal day.
+UNUSABLE_REASONS = (
+    "servings_unknown", "kcal_too_high", "protein_too_high",
+    "protein_share_impossible", "energy_density_impossible",
+)
+
+
+def estimate_label(recipe: dict) -> tuple[str, list[str]]:
+    """How far to trust a recipe's per-serving estimate: solid, rough or none.
+
+    Reads the same index-shaped dict as ``macro_eligible`` plus the optional
+    ``nutrition_gaps`` (calorie-bearing lines with no weight),
+    ``nutrition_serving_g`` and ``servings_inferred``.
+
+    - ``"none"`` — no usable per-serving number: there isn't one
+      (``no_nutrition``), or the one stored is known to be wrong (any of
+      :data:`UNUSABLE_REASONS`). Left out of totals and named with the reason.
+    - ``"rough"`` — a usable number with a reason to doubt it: ``caloric_gap``,
+      ``low_coverage``, ``kcal_too_low`` or ``servings_inferred``. These all err
+      toward *under*counting, or are an honest guess. Shown and summed, marked
+      ``~``, with the reason.
+    - ``"solid"`` — none of the above.
+
+    This is deliberately looser than ``macro_eligible``, which would also hide
+    every rough recipe. Reasons come back most-important first.
+    """
+    kcal = _number(recipe.get("nutrition_calories"))
+    if kcal is None:
+        return "none", ["no_nutrition"]
+
+    unusable: list[str] = []
+    if recipe.get("servings") is None:
+        unusable.append("servings_unknown")
+    bounds = implausible(recipe)[1]
+    unusable.extend(r for r in bounds if r in UNUSABLE_REASONS)
+    grams = _number(recipe.get("nutrition_serving_g"))
+    if grams and kcal / grams > MAX_KCAL_PER_G:
+        unusable.append("energy_density_impossible")
+
+    rough: list[str] = []
+    if recipe.get("nutrition_gaps"):
+        rough.append("caloric_gap")
+    coverage = _number(recipe.get("nutrition_coverage"))
+    if coverage is None or coverage < COVERAGE_REVIEW_THRESHOLD:
+        rough.append("low_coverage")
+    rough.extend(r for r in bounds if r not in UNUSABLE_REASONS)
+    if recipe.get("servings") is not None and recipe.get("servings_inferred"):
+        rough.append("servings_inferred")
+
+    if unusable:
+        return "none", unusable + rough
+    return ("rough" if rough else "solid"), rough
+
+
+def label_macros(macros: Optional[dict]) -> tuple[str, list[str]]:
+    """``estimate_label`` for a ``serving_ledger.recipe_macros`` dict.
+
+    ``None`` (an absent or unreadable recipe, or one with no calories) is
+    ``("none", ["missing"])``.
+    """
+    if macros is None:
+        return "none", ["missing"]
+    return estimate_label({
+        "nutrition_calories": macros.get("calories"),
+        "nutrition_protein": macros.get("protein"),
+        "nutrition_coverage": macros.get("coverage"),
+        "servings": macros.get("servings"),
+        "servings_inferred": macros.get("servings_inferred"),
+        "nutrition_gaps": macros.get("gaps"),
+        "nutrition_serving_g": macros.get("serving_g"),
+    })
+
+
+def reason_text(reasons: list[str], gaps: Optional[str] = None) -> str:
+    """The first reason in plain words, e.g. ``"missing: salmon"``."""
+    if not reasons:
+        return ""
+    first = reasons[0]
+    text = REASON_TEXT.get(first, first.replace("_", " "))
+    if first == "caloric_gap" and gaps:
+        return f"{text}: {gaps.replace(';', ',')}"
+    return text

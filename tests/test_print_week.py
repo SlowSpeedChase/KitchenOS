@@ -127,11 +127,12 @@ def test_week_label_is_human_readable(tmp_vault):
 class TestLedgerWeekPacket:
     """The ledger path had no test at all — every case here used `source: links`."""
 
-    def test_a_ledger_week_names_what_it_excluded(self, tmp_db, tmp_vault):
-        """An excluded recipe must reach the packet, not just set a ⚠.
+    def test_a_ledger_week_names_what_is_rough(self, tmp_db, tmp_vault):
+        """A rough recipe is counted and named in the packet with its reason.
 
-        The printed packet is read away from the screen, so "⚠" with nothing
+        The printed packet is read away from the screen, so a mark with nothing
         naming the cause is the one place a reader cannot go and check.
+        (Before 2026-12 the recipe was left out of the total entirely.)
         """
         from lib import serving_ledger as sl
 
@@ -152,9 +153,10 @@ class TestLedgerWeekPacket:
         assert packet["source"] == "ledger"
         monday = next(d for d in packet["days"] if d["date"] == "2026-07-27")
         assert monday["incomplete"] is True
-        assert monday["excluded"] == ["Mystery Soup"]
-        # The sound recipe still counts; only the untrusted one is left out.
-        assert monday["macros"]["calories"] == 650
+        assert monday["excluded"] == []
+        assert monday["rough"] == [{"recipe": "Mystery Soup",
+                                    "reason": "some ingredients not counted"}]
+        assert monday["macros"]["calories"] == 1050
 
     def test_a_sound_ledger_week_excludes_nothing(self, tmp_db, tmp_vault):
         from lib import serving_ledger as sl
@@ -173,8 +175,8 @@ class TestLedgerWeekPacket:
         assert monday["excluded"] == []
         assert monday["incomplete"] is False
 
-    def test_the_rendered_packet_names_the_exclusion(self, tmp_db, tmp_vault):
-        """On paper a ⚠ cannot be hovered — the name has to be in the ink."""
+    def test_the_rendered_packet_names_the_rough_recipe(self, tmp_db, tmp_vault):
+        """On paper a mark cannot be hovered — the name has to be in the ink."""
         from lib import serving_ledger as sl
 
         vault = tmp_vault
@@ -188,7 +190,8 @@ class TestLedgerWeekPacket:
 
         packet = print_week.build_week_packet(WEEK, vault, recipes, pantry=[])
         html = print_week.render_packet_html(packet)
-        assert "excludes Mystery Soup" in html
+        assert "rough: Mystery Soup (some ingredients not counted)" in html
+        assert "~400/2300 kcal" in html
 
 
 class TestRecipePages:

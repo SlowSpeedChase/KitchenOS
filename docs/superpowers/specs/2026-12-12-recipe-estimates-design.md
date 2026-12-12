@@ -67,7 +67,8 @@ reasons:
   within the plausibility bounds.
 - **rough** — a number exists but something is uncertain: a calorie-bearing line is
   missing, servings were inferred, a line rests on a `guess`, or the bounds are tripped.
-- **none** — nothing resolved at all (no ingredient table).
+- **none** — no usable number: nothing resolved, or the stored figure is known wrong
+  (no serving count so it is a whole batch; more than a serving can hold). Named with the reason.
 
 Every reader that excludes today — planner day row, suggester gap, plate rollup, print
 page, week note, connector — **sums solid and rough alike** and shows a rough total
