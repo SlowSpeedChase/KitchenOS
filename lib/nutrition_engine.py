@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from lib import (fdc_local, food_db, food_resolver, gram_equivalent,
-                 inventory_db, resolution_guard, units)
+                 ingredient_match, inventory_db, resolution_guard, units)
 from lib.ingredient_text import (apply_aliases, clean_for_matching,
                                  recover_range_remnant)
 from lib.nutrition import NutritionData
@@ -59,6 +59,8 @@ _CONTAINER_UNITS = {"can", "tin", "jar"}
 _CAN_SIZE = re.compile(r"(\d+(?:\.\d+)?)\s*-?\s*(?:ounce|oz)\b", re.I)
 _DRAINED = re.compile(r"\b(drained|rinsed)\b", re.I)
 DOMINANT_LINE_FRACTION = 0.5            # one line > 50% of recipe grams
+CONFIDENCE_SAVED_HUMAN = 1.0            # a person settled this line
+CONFIDENCE_SAVED_MODEL = 0.9            # the matcher did, and it passed validation
 
 CONFIDENCE_SIZED_UNIT = 0.95            # the unit itself states a weight
 CONFIDENCE_CAN_DEFAULT = 0.5            # an assumed retail can size
@@ -399,6 +401,40 @@ def _resolve_food(item: str, *, use_cache: bool, resolution_provider: str,
     return record, confidence, resolver
 
 
+_NEGLIGIBLE_RECORD = {"source": "none", "source_id": "0",
+                      "description": "negligible (saved)",
+                      "per_100g": {"calories": 0, "protein": 0, "carbs": 0, "fat": 0},
+                      "portions": [], "density_g_per_ml": None}
+
+
+def _saved_match(amount, unit, item):
+    """A line's saved answer as ``(record, confidence, resolver, GramResult)``.
+
+    Returns None when nothing is saved — or when the saved food id is no longer
+    in the local store, in which case the line is re-derived rather than counted
+    against a food that cannot be looked up. Never raises: a saved match is an
+    optimisation over the deterministic path, not a dependency of it.
+    """
+    try:
+        saved = ingredient_match.get(amount, unit, item)
+        if saved is None:
+            return None
+        if saved["fdc_id"] is None:
+            return dict(_NEGLIGIBLE_RECORD), 1.0, "human-negligible", None
+        conn = inventory_db.read_conn()
+        record = fdc_local.record_by_id(conn, saved["fdc_id"])
+    except Exception:
+        return None
+    if record is None:
+        return None
+    conf = (CONFIDENCE_SAVED_HUMAN if saved["source"] == "human"
+            else CONFIDENCE_SAVED_MODEL)
+    gr = units.GramResult(
+        saved["grams"], "saved_match", conf, saved["basis"] == "guess",
+        note=f"saved match ({saved['source']}, {saved['basis']})")
+    return record, conf, "saved-match", gr
+
+
 def _can_size_grams(amount, unit, item) -> Optional[units.GramResult]:
     """Weight from a container size stated in the line: "1 can chickpeas
     (15-ounce)". The ounces are per container, so they multiply by the amount.
@@ -617,6 +653,10 @@ def calculate_recipe_nutrition(
         if not item:
             continue
 
+        # A saved match is keyed by the line as the recipe wrote it, so it is
+        # looked up before any repair below rewrites the text.
+        saved = _saved_match(amount, unit, item) if use_cache else None
+
         # "1 1/2 to 2 teaspoons dijon mustard" reaches us as (1.5, "whole",
         # "to 2 teaspoons dijon mustard") — the real unit stranded in the name.
         # Repair before both resolution and gram conversion, since the stray
@@ -632,9 +672,13 @@ def calculate_recipe_nutrition(
         if not is_negligible:
             countable += 1
 
-        record, food_conf, resolver = _resolve_food(
-            item, use_cache=use_cache, resolution_provider=resolution_provider,
-            offline=offline)
+        saved_gr = None
+        if saved is not None:
+            record, food_conf, resolver, saved_gr = saved
+        else:
+            record, food_conf, resolver = _resolve_food(
+                item, use_cache=use_cache, resolution_provider=resolution_provider,
+                offline=offline)
 
         if resolver == "human-negligible":
             # A human explicitly pinned this line as contributing nothing (e.g.
@@ -667,8 +711,11 @@ def calculate_recipe_nutrition(
                 unmatched.append(item)
             continue
 
-        gr = _resolve_grams(amount, unit, item, record, use_cache=use_cache,
-                            portion_provider=portion_provider)
+        # Saved grams are the weight as eaten: no conversion, and no frying or
+        # bone-in adjustment on top.
+        gr = saved_gr or _resolve_grams(amount, unit, item, record,
+                                        use_cache=use_cache,
+                                        portion_provider=portion_provider)
         per_100g = record["per_100g"]
         if gr.method == "unresolved" or gr.grams <= 0 or gr.grams > MAX_INGREDIENT_GRAMS:
             contribution = dict(_EMPTY_CONTRIB)
@@ -684,10 +731,11 @@ def calculate_recipe_nutrition(
                     blocking.append(item)
         else:
             eaten_g = gr.grams
-            frying = _is_frying_medium(item, record, gr.grams)
+            frying = saved_gr is None and _is_frying_medium(item, record, gr.grams)
             if frying:
                 eaten_g = gr.grams * FRYING_ABSORBED_FRACTION
-            edible = None if frying else edible_fraction(item, record)
+            edible = (None if frying or saved_gr is not None
+                      else edible_fraction(item, record))
             if edible:
                 eaten_g = gr.grams * edible[0]
             factor = eaten_g / 100.0
