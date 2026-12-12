@@ -22,11 +22,14 @@ that 500s is strictly worse than the canvas it replaces.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from datetime import date, datetime
 from html import escape
 from typing import Callable, Optional
 from urllib.parse import quote
+
+logger = logging.getLogger(__name__)
 
 # How far back "recently added" reaches. Recipes arrive in bursts from
 # batch extraction (10 landed on a single day in July), so a week is enough
@@ -283,19 +286,22 @@ def prep_tasks_for_window(start: date) -> dict:
     broken_weeks: set[str] = set()
     for week in weeks:
         year, num = int(week[:4]), int(week.split("-W")[1])
+        week_tasks: list[dict] = []
         try:
             payload = task_extractor.extract_tasks(week, cached_only=True) or {}
+            for t in payload.get("tasks", []) or []:
+                if t.get("day") not in print_week._DAY_NAMES:
+                    continue
+                on = date.fromisocalendar(year, num, print_week._DAY_NAMES.index(t["day"]) + 1)
+                if on.isoformat() in window:
+                    week_tasks.append({**t, "week": week, "date": on.isoformat()})
         except Exception:
+            logger.exception("prep tasks for %s could not be read", week)
             broken_weeks.add(week)
             unreadable.append(print_week.format_window_label(
                 [d for d in dates if d.strftime("%G-W%V") == week]).rsplit(",", 1)[0])
             continue
-        for t in payload.get("tasks", []) or []:
-            if t.get("day") not in print_week._DAY_NAMES:
-                continue
-            on = date.fromisocalendar(year, num, print_week._DAY_NAMES.index(t["day"]) + 1)
-            if on.isoformat() in window:
-                tasks.append({**t, "week": week, "date": on.isoformat()})
+        tasks.extend(week_tasks)
     tasks.sort(key=lambda t: t["date"])  # stable: keeps each week's own order
 
     missing = [w for w in weeks

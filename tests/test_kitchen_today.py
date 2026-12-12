@@ -737,3 +737,46 @@ class TestPrepWindowMalformedWeek:
         assert [t["id"] for t in out["ahead"]] == ["ok"]
         assert out["unreadable"] == ["Dec 14 - Dec 17"]
         assert out["missing_weeks"] == []
+
+
+class TestPrepWindowWrongShapeSidecar:
+    """A sidecar that is valid JSON but the wrong shape marks the week unreadable."""
+
+    @pytest.mark.parametrize("payload", [
+        ["a", "list"],
+        {"tasks": 5},
+        {"tasks": ["not a dict"]},
+    ])
+    def test_wrong_shape_is_unreadable_not_a_500(self, monkeypatch, caplog, payload):
+        from lib import task_extractor
+
+        def fake_extract(week, force=False, cached_only=False):
+            if week == "2026-W51":
+                return payload
+            return {"week": week, "tasks": [{"id": "ok", "text": "t", "recipe": "R",
+                                             "day": "Saturday", "can_do_ahead": True}]}
+
+        monkeypatch.setattr(task_extractor, "extract_tasks", fake_extract)
+        monkeypatch.setattr(task_extractor, "load_cached_tasks", lambda w: {"tasks": []})
+        monkeypatch.setattr(kt, "_week_has_meals_on", lambda week, wanted: True)
+
+        with caplog.at_level("ERROR"):
+            out = kt.prep_tasks_for_window(date(2026, 12, 11))
+
+        assert [t["id"] for t in out["ahead"]] == ["ok"]
+        assert out["unreadable"] == ["Dec 14 - Dec 17"]
+        assert out["missing_weeks"] == []
+        assert "2026-W51" in caplog.text
+
+    def test_a_failed_read_is_logged_with_a_trace(self, monkeypatch, caplog):
+        from lib import task_extractor
+
+        def boom(week, force=False, cached_only=False):
+            raise ValueError("malformed plan")
+
+        monkeypatch.setattr(task_extractor, "extract_tasks", boom)
+        monkeypatch.setattr(task_extractor, "load_cached_tasks", lambda w: {"tasks": []})
+        monkeypatch.setattr(kt, "_week_has_meals_on", lambda week, wanted: True)
+        with caplog.at_level("ERROR"):
+            kt.prep_tasks_for_window(date(2026, 12, 11))
+        assert any(r.exc_info for r in caplog.records)

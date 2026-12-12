@@ -50,6 +50,18 @@ def _calendar_cards(page):
 
 
 @covers("/meal-calendar")
+def test_meal_calendar_arrows_survive_a_failed_window_fetch(window_server, page):
+    page.route("**/api/window*", lambda route: route.abort())
+    page.goto(window_server.url("/meal-calendar?start=2026-12-11"), wait_until="networkidle")
+
+    page.locator("#days .error").wait_for(timeout=10_000)
+    assert "load" in page.locator("#days .error").inner_text()
+    assert page.locator("#prev-week").get_attribute("href") == "/meal-calendar?start=2026-12-04"
+    assert page.locator("#next-week").get_attribute("href") == "/meal-calendar?start=2026-12-18"
+    assert page.locator("#this-week").get_attribute("href") == "/meal-calendar?start=today"
+
+
+@covers("/meal-calendar")
 def test_meal_calendar_start_shows_the_window(window_server, page, page_errors):
     page.goto(window_server.url("/meal-calendar?start=today"), wait_until="networkidle")
     cards = _calendar_cards(page)

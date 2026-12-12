@@ -137,3 +137,15 @@ class TestWeekNavIsHumanReadable:
             "2026-W32", None, T, "https://ko.example", "2026-W31", "2026-W33")
         assert ">2026-W32<" not in html
         assert "← 2026-W31" not in html
+
+
+class TestWindowNavBounds:
+    def test_latest_start_omits_the_next_arrow(self):
+        html = plan_week.window_nav_html(date(9999, 12, 25), "", "label")
+        assert "Next 7 days" not in html
+        assert "Previous 7 days" in html and "start=9999-12-18" in html
+
+    def test_earliest_start_omits_the_previous_arrow(self):
+        html = plan_week.window_nav_html(date(1, 1, 3), "", "label")
+        assert "Previous 7 days" not in html
+        assert "Next 7 days" in html

@@ -52,15 +52,24 @@ def window_nav_html(start: date, base_url: str, label: str,
     ``whole_week_href`` replaces the ``?week=`` link for pages with no such parameter.
     """
     base = base_url.rstrip("/") + path
-    prev_start = (start - timedelta(days=7)).isoformat()
-    next_start = (start + timedelta(days=7)).isoformat()
+    # At the ends of the calendar one direction does not exist: omit that arrow.
+    try:
+        prev_link = (f"<a href='{base}?start={(start - timedelta(days=7)).isoformat()}'>"
+                     "← Previous 7 days</a>")
+    except OverflowError:
+        prev_link = ""
+    try:
+        next_link = (f"<a href='{base}?start={(start + timedelta(days=7)).isoformat()}'>"
+                     "Next 7 days →</a>")
+    except OverflowError:
+        next_link = ""
     iso = start.isocalendar()
     week = f"{iso[0]}-W{iso[1]:02d}"
     whole = whole_week_href or f"{base}?week={week}"
     return (f"<div class='weeknav'>"
-            f"<a href='{base}?start={prev_start}'>← Previous 7 days</a>"
+            f"{prev_link}"
             f"<span class='cur'>{escape(label)}</span>"
-            f"<a href='{base}?start={next_start}'>Next 7 days →</a></div>"
+            f"{next_link}</div>"
             f"<div class='weeknav'>"
             f"<a href='{base}?start=today'>Today</a>"
             f"<a href='{escape(whole)}'>Whole week</a></div>")

@@ -198,20 +198,36 @@
         const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
         // Shift a YYYY-MM-DD by n days with UTC arithmetic: no clock, no timezone.
+        // null when the result is not a four-digit year (no such link exists).
         function shiftISO(iso, n) {
             const [y, m, d] = iso.split('-').map(Number);
-            return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
+            const out = new Date(Date.UTC(y, m - 1, d + n)).toISOString();
+            return /^\d{4}-/.test(out) && out.slice(0, 4) >= '1000' ? out.slice(0, 10) : null;
         }
 
-        function wireWindowNav(win) {
-            document.getElementById('prev-week').href = `/meal-calendar?start=${shiftISO(win.start, -7)}`;
-            document.getElementById('prev-week').setAttribute('aria-label', 'Previous 7 days');
-            document.getElementById('next-week').href = `/meal-calendar?start=${shiftISO(win.start, 7)}`;
-            document.getElementById('next-week').setAttribute('aria-label', 'Next 7 days');
+        function setArrow(id, start, n, label) {
+            const link = document.getElementById(id);
+            const target = shiftISO(start, n);
+            if (target) {
+                link.href = `/meal-calendar?start=${target}`;
+                link.setAttribute('aria-label', label);
+            } else {
+                link.hidden = true;
+            }
+        }
+
+        // The arrows and Today only need the server-given start, so they are
+        // wired before the fetch: a failed load still leaves working links.
+        function wireWindowArrows(start) {
+            setArrow('prev-week', start, -7, 'Previous 7 days');
+            setArrow('next-week', start, 7, 'Next 7 days');
             const thisWeekLink = document.getElementById('this-week');
             thisWeekLink.href = '/meal-calendar?start=today';
             thisWeekLink.textContent = 'Today';
             document.getElementById('window-link').hidden = true;
+        }
+
+        function wireWindowNav(win) {
             const whole = document.getElementById('whole-week');
             whole.hidden = false;
             whole.href = `/meal-calendar?week=${win.days[0].week}`;
@@ -267,6 +283,7 @@
 
         async function loadWindow() {
             document.getElementById('week-label').textContent = 'Loading…';
+            wireWindowArrows(WINDOW_VIEW.start);
             try {
                 const resp = await fetch(`/api/window?start=${WINDOW_VIEW.start}`);
                 if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -274,6 +291,7 @@
                 wireWindowNav(win);
                 renderWindow(win);
             } catch (err) {
+                document.getElementById('week-label').textContent = WINDOW_VIEW.start;
                 const daysEl = document.getElementById('days');
                 daysEl.innerHTML = '';
                 daysEl.appendChild(el('div', 'error', 'Couldn’t load these days. Reload to try again.'));

@@ -1689,3 +1689,22 @@ def test_prep_bad_start_and_start_with_week_are_400(client):
 def test_prep_week_view_links_to_the_window(client):
     body = client.get('/prep').get_data(as_text=True)
     assert 'href="/prep?start=today"' in body and "Next 7 days" in body
+
+
+# ---- review fixes: window nav bounds, /api/window week ----
+
+@pytest.mark.parametrize('path', ['/plan-week', '/current/meal-plan', '/prep'])
+def test_window_pages_at_the_last_date_are_not_500(client, tmp_vault, tmp_db, path):
+    # The calendar's last days have no complete ISO week to read: a 400, never a 500.
+    assert client.get(f'{path}?start=9999-12-25').status_code == 400
+    assert client.get(f'{path}?start=9999-12-20').status_code == 200
+
+
+def test_plan_week_at_the_first_date_is_400_not_500(client, tmp_vault, tmp_db):
+    assert client.get('/plan-week?start=0001-01-02').status_code == 400
+
+
+def test_api_window_with_week_is_400_json(client):
+    response = client.get('/api/window?week=2026-W31')
+    assert response.status_code == 400
+    assert 'error' in response.get_json()

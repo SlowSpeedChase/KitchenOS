@@ -188,3 +188,11 @@ class TestWindowDayHtml:
         h = window_view.window_day_html(day)
         assert "kitchenos://" not in h and "```" not in h
         assert not re.search(r"\d{4}-W\d{2}", h)
+
+
+def test_parse_start_rejects_the_calendar_ends():
+    from lib.window_view import parse_start
+    for raw in ("9999-12-25", "9999-12-31", "0001-01-02", "0999-12-31"):
+        with pytest.raises(ValueError):
+            parse_start(raw)
+    assert parse_start("9999-12-20").isoformat() == "9999-12-20"

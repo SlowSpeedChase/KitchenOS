@@ -1075,6 +1075,27 @@ def recipe_detail_page(name):
     return html, 200, {'Content-Type': 'text/html'}
 
 
+def _window_start_or_error(raw_start, *, json_errors=False):
+    """Parse a window request's ``?start=``; ``?week=`` beside it is an error.
+
+    Returns ``(start, None)``, or ``(None, response)`` where the response is a
+    400 (a JSON ``{"error": ...}`` body when ``json_errors``, else an error page).
+    """
+    from lib import window_view
+
+    def fail(message):
+        if json_errors:
+            return None, (jsonify({'error': message}), 400)
+        return None, (error_page(message), 400)
+
+    if request.args.get('week'):
+        return fail("Use either ?week= or ?start=, not both.")
+    try:
+        return window_view.parse_start(raw_start), None
+    except ValueError:
+        return fail("Invalid start (expected YYYY-MM-DD or 'today')")
+
+
 @app.route('/plan-week', methods=['GET'])
 def plan_week_page():
     """The Sunday-planning command center: one page, three steps (fill →
@@ -1082,18 +1103,14 @@ def plan_week_page():
     """
     from lib import plan_week, print_week
 
-    from lib import window_view
     base = web_origin()
     raw_week = request.args.get('week')
     raw_start = request.args.get('start')
-    if raw_week and raw_start is not None:
-        return error_page("Use either ?week= or ?start=, not both."), 400
 
     if raw_start is not None:
-        try:
-            start = window_view.parse_start(raw_start)
-        except ValueError:
-            return error_page("Invalid start (expected YYYY-MM-DD or 'today')"), 400
+        start, bad = _window_start_or_error(raw_start)
+        if bad:
+            return bad
         try:
             packet = print_week.build_window_packet(
                 start, paths.vault_root(), _resolve_recipes_dir(),
@@ -1195,10 +1212,9 @@ def api_window():
     """The rolling window as JSON: seven days from ?start= (YYYY-MM-DD|today),
     default today. Read-only; every window page and tool reads this payload."""
     from lib import window_view
-    try:
-        start = window_view.parse_start(request.args.get('start'))
-    except ValueError:
-        return jsonify({'error': "Invalid start (expected YYYY-MM-DD or 'today')"}), 400
+    start, bad = _window_start_or_error(request.args.get('start'), json_errors=True)
+    if bad:
+        return bad
     return jsonify(window_view.window_payload(
         start, paths.vault_root(), _resolve_recipes_dir()))
 
@@ -3468,10 +3484,9 @@ def _render_note_page(subdir: str, week: str, title: str, empty_html: str,
 def _current_meal_plan_window(raw_start: str):
     """The meal plan for the seven days from ``raw_start``, one dated section a day."""
     from lib import plan_week, window_view
-    try:
-        start = window_view.parse_start(raw_start)
-    except ValueError:
-        return error_page("Invalid start (expected YYYY-MM-DD or 'today')"), 400
+    start, bad = _window_start_or_error(raw_start)
+    if bad:
+        return bad
     payload = window_view.window_payload(start, paths.vault_root(), _resolve_recipes_dir())
     sections = "".join(
         f'<section data-date="{escape(day["date"])}">'
@@ -3495,8 +3510,6 @@ def current_meal_plan_page():
     """
     raw_start = request.args.get('start')
     if raw_start is not None:
-        if request.args.get('week'):
-            return error_page("Use either ?week= or ?start=, not both."), 400
         return _current_meal_plan_window(raw_start)
     week = _current_week(request.args.get('week'))
     if not week:
@@ -4878,16 +4891,12 @@ def meal_calendar_page():
     from lib.today import today
 
     raw_start = request.args.get('start')
-    raw_week = request.args.get('week')
     if raw_start is None:
         blob = 'null'
     else:
-        if raw_week:
-            return error_page("Use either ?week= or ?start=, not both."), 400
-        try:
-            start = window_view.parse_start(raw_start)
-        except ValueError:
-            return error_page("Invalid start (expected YYYY-MM-DD or 'today')"), 400
+        start, bad = _window_start_or_error(raw_start)
+        if bad:
+            return bad
         # The server owns the window and today's date; the page never asks the
         # browser clock. '<' is escaped so the blob cannot close the script tag.
         blob = json.dumps({'start': start.isoformat(),
@@ -4970,12 +4979,9 @@ def _prep_window_page(raw_start: str):
     from lib import kitchen_today, plan_week, window_view
     from lib.today import today
 
-    if request.args.get('week'):
-        return error_page("Use either ?week= or ?start=, not both."), 400
-    try:
-        start = window_view.parse_start(raw_start)
-    except ValueError:
-        return error_page("Invalid start (expected YYYY-MM-DD or 'today')"), 400
+    start, bad = _window_start_or_error(raw_start)
+    if bad:
+        return bad
     prep = kitchen_today.prep_tasks_for_window(start)
     nav = plan_week.window_nav_html(start, '', prep["label"], path='/prep', whole_week_href='/prep')
     html = _serve_page('prep.html', [

@@ -18,7 +18,9 @@ _MEAL_ORDER = ("breakfast", "lunch", "snack", "dinner")
 def parse_start(raw: str | None) -> date:
     """'YYYY-MM-DD' or 'today' -> date. None/'' -> today().
 
-    ValueError on anything else, and when start + 6 days overflows.
+    ValueError on anything else, when the window (or the ISO weeks it touches,
+    which storage and the ledger key on) runs past the calendar, and for years
+    before 1000 (a week id needs a four-digit year).
     """
     from lib.today import today
     raw = (raw or "").strip()
@@ -26,8 +28,11 @@ def parse_start(raw: str | None) -> date:
         start = today()
     else:
         start = date.fromisoformat(raw)  # ValueError on anything else
+    if start.year < 1000:
+        raise ValueError("start date too early")
     try:
-        start + timedelta(days=6)
+        end = start + timedelta(days=6)
+        end + timedelta(days=6 - end.weekday())  # the last touched week's Sunday
     except OverflowError as exc:
         raise ValueError("start date too late") from exc
     return start
