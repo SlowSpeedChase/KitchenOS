@@ -126,6 +126,7 @@ def test_collect_scheduled_steps_finds_recipe_instructions(vault: Path):
 def test_extract_tasks_uses_heuristic_when_no_models(vault: Path):
     """With both Claude and Ollama unavailable, heuristic classifier kicks in."""
     with patch.object(task_extractor, "_anthropic_client", None), \
+         patch.object(task_extractor, "_anthropic_resolved", True), \
          patch.object(task_extractor, "_classify_with_ollama", return_value=None):
         result = task_extractor.extract_tasks("2026-W18")
 
@@ -142,6 +143,7 @@ def test_extract_tasks_uses_heuristic_when_no_models(vault: Path):
 
 def test_stable_id_preserves_done_across_regeneration(vault: Path):
     with patch.object(task_extractor, "_anthropic_client", None), \
+         patch.object(task_extractor, "_anthropic_resolved", True), \
          patch.object(task_extractor, "_classify_with_ollama", return_value=None):
         first = task_extractor.extract_tasks("2026-W18")
         task_id = first["tasks"][0]["id"]
@@ -159,6 +161,7 @@ def test_stable_id_preserves_done_across_regeneration(vault: Path):
 
 def test_cache_returned_when_fresh(vault: Path):
     with patch.object(task_extractor, "_anthropic_client", None), \
+         patch.object(task_extractor, "_anthropic_resolved", True), \
          patch.object(task_extractor, "_classify_with_ollama", return_value=None):
         first = task_extractor.extract_tasks("2026-W18")
         first_generated_at = first["generated_at"]
@@ -202,6 +205,7 @@ def test_extract_tasks_uses_claude_output(vault: Path):
 
 def test_mark_task_done_persists(vault: Path):
     with patch.object(task_extractor, "_anthropic_client", None), \
+         patch.object(task_extractor, "_anthropic_resolved", True), \
          patch.object(task_extractor, "_classify_with_ollama", return_value=None):
         first = task_extractor.extract_tasks("2026-W18")
         task_id = first["tasks"][0]["id"]
@@ -215,6 +219,7 @@ def test_mark_task_done_persists(vault: Path):
 
 def test_mark_task_done_unknown_id_returns_error(vault: Path):
     with patch.object(task_extractor, "_anthropic_client", None), \
+         patch.object(task_extractor, "_anthropic_resolved", True), \
          patch.object(task_extractor, "_classify_with_ollama", return_value=None):
         task_extractor.extract_tasks("2026-W18")
     result = task_extractor.mark_task_done("2026-W18", "nope")
@@ -283,6 +288,7 @@ def test_a_page_render_does_not_persist_a_budget_forced_heuristic(vault: Path):
     from flask import Flask
 
     with patch.object(task_extractor, "_anthropic_client", None), \
+         patch.object(task_extractor, "_anthropic_resolved", True), \
          patch.object(task_extractor, "_classify_with_ollama", return_value=None), \
          Flask(__name__).test_request_context("/prep"):
         result = task_extractor.extract_tasks("2026-W18")
@@ -307,6 +313,7 @@ class TestPageRenderNeverBlocks:
 
     def test_stale_sidecar_is_served_rather_than_recomputed(self, vault: Path, monkeypatch):
         with patch.object(task_extractor, "_anthropic_client", None), \
+             patch.object(task_extractor, "_anthropic_resolved", True), \
              patch.object(task_extractor, "_classify_with_ollama", return_value=None):
             first = task_extractor.extract_tasks("2026-W18")
 
