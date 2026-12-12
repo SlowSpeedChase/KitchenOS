@@ -231,7 +231,7 @@ def _window_recipe(name: str, ingredient: str) -> str:
         "nutrition_calories: 400\nnutrition_protein: 20\n"
         "nutrition_carbs: 60\nnutrition_fat: 10\n---\n"
         f"# {name}\n\n## Ingredients\n\n| Amount | Unit | Ingredient |\n|---|---|---|\n"
-        f"| 1 | cup | {ingredient} |\n\n## Instructions\n\n1. Cook the fixture.\n")
+        f"| 1 | cup | {ingredient} |\n\n## Instructions\n\n1. Chop the fixture ingredients.\n")
 
 
 def _window_markdown_week() -> str:
@@ -243,6 +243,43 @@ def _window_markdown_week() -> str:
         body += (f"## {name} (Dec {num})\n### Breakfast\n\n### Lunch\n\n### Snack\n\n"
                  f"### Dinner\n{dinner.get(name, '')}\n### Notes\n\n")
     return body
+
+
+def _await_window_tasks(vault: Path, recipes: tuple[str, ...], timeout_s: float = 30.0) -> None:
+    """Block until W50's background prep precompute has settled with every
+    recipe in ``recipes`` in its sidecar.
+
+    Posting a cook rewrites the W50 markdown mirror and starts a precompute
+    thread that writes ``2026-W50.tasks.json``; a second cook posted while one
+    is in flight is skipped (``_PRECOMPUTING``), so the caller posts one cook,
+    waits here, then posts the next. "Done" is: the sidecar holds a task for
+    every named recipe and neither it nor the mirror changed for a full
+    second. W51 is
+    deliberately left without a sidecar: it is a hand-written markdown week,
+    nothing precomputes it, and /prep builds its steps on the fly until a tick
+    (the real write path) creates the file.
+    """
+    plans = vault / "Meal Plans"
+    sidecar, mirror = plans / "2026-W50.tasks.json", plans / "2026-W50.md"
+
+    def snapshot():
+        try:
+            return (sidecar.stat().st_mtime_ns, mirror.stat().st_mtime_ns,
+                    all(name in text for name in recipes)
+                    if (text := sidecar.read_text()) else False)
+        except (OSError, ValueError):
+            return None
+
+    deadline = time.monotonic() + timeout_s
+    last, stable_since = None, time.monotonic()
+    while time.monotonic() < deadline:
+        now = snapshot()
+        if now != last:
+            last, stable_since = now, time.monotonic()
+        elif now and now[2] and time.monotonic() - stable_since >= 1.0:
+            return
+        time.sleep(0.1)
+    raise RuntimeError(f"W50 prep tasks never settled (last state: {last})")
 
 
 @pytest.fixture(scope="module")
@@ -289,12 +326,17 @@ def window_server(tmp_path_factory) -> LiveServer:
     if last_error is not None:
         raise last_error
     try:
+        posted: list[str] = []
         for recipe in ("Window Chili", "Past Stew"):
             when = WINDOW_FACTS[recipe][0]
             made = requests.post(f"{base_url}/api/cooks", timeout=30, json={
                 "recipe": recipe, "week": "2026-W50", "scale": 1.0, "servings_produced": 2,
                 "date": when, "meal": "dinner", "initial_placement_count": 1})
             assert made.status_code == 201, made.text
+            # One cook at a time: a precompute already in flight would skip the
+            # next cook's, leaving its recipe out of the sidecar.
+            posted.append(recipe)
+            _await_window_tasks(vault, tuple(posted))
         yield LiveServer(base_url, vault, db, log)
     finally:
         _stop(proc)

@@ -10,6 +10,7 @@ from lib.mcp_tools import (
     search_recipes,
     get_recipe,
     get_meal_plan,
+    get_meal_window,
     update_meal_plan,
     generate_shopping_list,
     send_to_reminders,
@@ -92,6 +93,53 @@ class TestGetMealPlan:
         )
         result = get_meal_plan("2026-W11")
         assert result["week"] == "2026-W11"
+
+
+class TestGetMealWindow:
+    @patch('lib.mcp_tools.requests.get')
+    def test_start_hits_window_endpoint_with_the_param(self, mock_get):
+        mock_get.return_value = MagicMock(status_code=200, json=lambda: {"dates": ["2026-12-11"]})
+        result = get_meal_window("today")
+        assert result == {"dates": ["2026-12-11"]}
+        url = mock_get.call_args.args[0]
+        assert url.endswith("/api/window")
+        assert mock_get.call_args.kwargs["params"] == {"start": "today"}
+
+    @patch('lib.mcp_tools.requests.get')
+    def test_api_400_is_an_error(self, mock_get):
+        mock_get.return_value = MagicMock(status_code=400, json=lambda: {"error": "bad start"})
+        assert get_meal_window("nope") == {"error": "bad start"}
+
+    @patch('lib.mcp_tools.requests.get')
+    def test_week_still_uses_the_week_endpoint(self, mock_get):
+        import mcp_server
+        mock_get.return_value = MagicMock(status_code=200, json=lambda: {"week": "2026-W11"})
+        with patch.object(mcp_server, "_require_api", return_value=None):
+            mcp_server.get_meal_plan(week="2026-W11")
+        assert mock_get.call_args.args[0].endswith("/api/meal-plan/2026-W11")
+
+    @patch('lib.mcp_tools.requests.get')
+    def test_start_through_the_tool_passes_today_unresolved(self, mock_get):
+        import mcp_server
+        mock_get.return_value = MagicMock(status_code=200, json=lambda: {"dates": []})
+        with patch.object(mcp_server, "_require_api", return_value=None):
+            mcp_server.get_meal_plan(start="today")
+        assert mock_get.call_args.kwargs["params"] == {"start": "today"}
+
+    @patch('lib.mcp_tools.requests.get')
+    def test_week_and_start_together_is_an_error_without_a_request(self, mock_get):
+        import mcp_server
+        with patch.object(mcp_server, "_require_api", return_value=None):
+            out = mcp_server.get_meal_plan(week="2026-W11", start="today")
+        assert out.startswith("Error:")
+        mock_get.assert_not_called()
+
+    @patch('lib.mcp_tools.requests.get')
+    def test_api_400_through_the_tool_reads_as_error(self, mock_get):
+        import mcp_server
+        mock_get.return_value = MagicMock(status_code=400, json=lambda: {"error": "bad start"})
+        with patch.object(mcp_server, "_require_api", return_value=None):
+            assert mcp_server.get_meal_plan(start="nope") == "Error: bad start"
 
 
 class TestUpdateMealPlan:

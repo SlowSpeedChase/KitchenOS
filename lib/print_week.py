@@ -280,12 +280,16 @@ def build_window_packet(start: date, vault_path: Path, recipes_dir: Path, *,
             if on.isoformat() in wanted:
                 do_ahead.append(t)
 
-    return _assemble(week=None, label=format_window_label(dates),
-                     source=shop.get("source", "links"), targets=targets,
-                     days=days, shop=shop, do_ahead=do_ahead,
-                     tasks_available=tasks_available,
-                     warnings=list(dict.fromkeys(warnings)),
-                     recipes_dir=recipes_dir, include_recipes=include_recipes)
+    packet = _assemble(week=None, label=format_window_label(dates),
+                       source=shop.get("source", "links"), targets=targets,
+                       days=days, shop=shop, do_ahead=do_ahead,
+                       tasks_available=tasks_available,
+                       warnings=list(dict.fromkeys(warnings)),
+                       recipes_dir=recipes_dir, include_recipes=include_recipes)
+    # Which model owns each planned week ("ledger" / "links"): the read model
+    # reports it without calling the shopping generator a second time.
+    packet["week_sources"] = dict(week_sources)
+    return packet
 
 
 def _recipe_pages(days: list[dict], recipes_dir: Path) -> list[dict]:
@@ -582,7 +586,7 @@ def render_packet_html(packet: dict, base_url: str = "") -> str:
             for t in packet["do_ahead"]) + "</ul>"
     elif not packet["tasks_available"]:
         prep = ("<p class='empty'>Prep tasks aren't generated for this week yet — "
-                "open the planner's Today's Prep panel, or reload with "
+                "open <code>/prep</code>, or reload with "
                 "<code>?tasks=1</code>.</p>")
     else:
         prep = "<p class='empty'>Nothing to get ahead on this week.</p>"

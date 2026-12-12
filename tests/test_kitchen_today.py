@@ -406,3 +406,377 @@ class TestRenderPrepHtml:
                           ahead=[{"id": "a", "text": "a", "recipe": "R", "day": "Sunday"}])
         assert 'data-scope="today"' in html
         assert "Send today" in html
+
+
+class TestPrepTasksForWindow:
+    """Prep for a rolling window: two ISO weeks merged by date, owner week kept."""
+
+    START = date(2026, 12, 11)  # Friday; the window is Dec 11-17, W50 and W51
+
+    @staticmethod
+    def _t(tid, day, ahead=True, done=False):
+        return {"id": tid, "text": f"do {tid}", "recipe": "R", "day": day,
+                "can_do_ahead": ahead, "done": done}
+
+    def _run(self, monkeypatch, sidecars, planned=None, cached=None):
+        from lib import task_extractor
+        calls = []
+
+        def fake_extract(week, force=False, cached_only=False):
+            calls.append((week, force, cached_only))
+            return {"week": week, "tasks": [dict(t) for t in sidecars.get(week, [])]}
+
+        planned = planned if planned is not None else {"2026-W50", "2026-W51"}
+        monkeypatch.setattr(task_extractor, "extract_tasks", fake_extract)
+        monkeypatch.setattr(
+            task_extractor, "load_cached_tasks",
+            lambda week: ({"tasks": []} if week in (cached if cached is not None
+                                                    else sidecars) else None))
+        monkeypatch.setattr(kt, "_week_has_meals_on", lambda week, wanted: week in planned)
+        return kt.prep_tasks_for_window(self.START), calls
+
+    def test_two_weeks_merge_by_date_and_carry_week_and_date(self, monkeypatch):
+        out, _ = self._run(monkeypatch, {
+            "2026-W50": [self._t("a", "Friday", ahead=False), self._t("b", "Saturday")],
+            "2026-W51": [self._t("c", "Monday"), self._t("d", "Wednesday")],
+        })
+        assert [(t["id"], t["week"], t["date"]) for t in out["today"]] == [
+            ("a", "2026-W50", "2026-12-11")]
+        assert [(t["id"], t["week"], t["date"]) for t in out["ahead"]] == [
+            ("b", "2026-W50", "2026-12-12"), ("c", "2026-W51", "2026-12-14"),
+            ("d", "2026-W51", "2026-12-16")]
+        assert out["start"] == "2026-12-11"
+        assert out["label"] == "Dec 11 - Dec 17, 2026"
+        assert out["dates"][0] == "2026-12-11" and len(out["dates"]) == 7
+        assert out["missing_weeks"] == []
+
+    def test_the_same_task_id_in_both_weeks_stays_two_rows(self, monkeypatch):
+        out, _ = self._run(monkeypatch, {
+            "2026-W50": [self._t("same", "Saturday")],
+            "2026-W51": [self._t("same", "Tuesday")],
+        })
+        assert [(t["id"], t["week"]) for t in out["ahead"]] == [
+            ("same", "2026-W50"), ("same", "2026-W51")]
+
+    def test_a_past_weekday_of_the_first_week_is_excluded(self, monkeypatch):
+        out, _ = self._run(monkeypatch, {
+            "2026-W50": [self._t("old", "Wednesday"), self._t("keep", "Sunday")],
+            "2026-W51": [],
+        })
+        assert [t["id"] for t in out["ahead"]] == ["keep"]
+
+    def test_a_task_after_the_window_in_the_second_week_is_excluded(self, monkeypatch):
+        out, _ = self._run(monkeypatch, {
+            "2026-W50": [],
+            "2026-W51": [self._t("in", "Thursday"), self._t("late", "Friday")],
+        })
+        assert [t["id"] for t in out["ahead"]] == ["in"]
+
+    def test_get_ahead_needs_can_do_ahead_but_today_does_not(self, monkeypatch):
+        out, _ = self._run(monkeypatch, {
+            "2026-W50": [self._t("now", "Friday", ahead=False),
+                         self._t("later", "Saturday", ahead=False)],
+            "2026-W51": [],
+        })
+        assert [t["id"] for t in out["today"]] == ["now"]
+        assert out["ahead"] == []
+
+    def test_a_planned_week_without_a_sidecar_is_missing(self, monkeypatch):
+        out, _ = self._run(monkeypatch, {"2026-W50": [self._t("a", "Saturday")]})
+        assert out["missing_weeks"] == ["2026-W51"]
+
+    def test_an_unplanned_week_without_a_sidecar_is_not_missing(self, monkeypatch):
+        out, _ = self._run(monkeypatch, {"2026-W50": []}, planned={"2026-W50"})
+        assert out["missing_weeks"] == []
+
+    def test_extract_tasks_is_never_forced(self, monkeypatch):
+        _, calls = self._run(monkeypatch, {"2026-W50": [], "2026-W51": []})
+        assert {w for w, _, _ in calls} == {"2026-W50", "2026-W51"}
+        assert all(force is False for _, force, _ in calls)
+
+    def test_extract_tasks_is_always_asked_for_the_cache_only_answer(self, monkeypatch):
+        _, calls = self._run(monkeypatch, {"2026-W50": [], "2026-W51": []})
+        assert calls and all(cached_only is True for _, _, cached_only in calls)
+
+
+class TestRenderPrepWindowHtml:
+    PREP = {
+        "start": "2026-12-11", "label": "Dec 11 - Dec 17, 2026",
+        "dates": [f"2026-12-{d}" for d in range(11, 18)],
+        "today": [], "missing_weeks": [],
+        "ahead": [{"id": "x", "text": "t", "recipe": "R", "day": "Tuesday",
+                   "week": "2026-W51", "date": "2026-12-15"}],
+    }
+
+    def test_rows_carry_week_and_date(self):
+        html = kt.render_prep_html(self.PREP, window=True)
+        assert 'data-task-id="x"' in html
+        assert 'data-week="2026-W51"' in html and 'data-date="2026-12-15"' in html
+
+    def test_window_mode_has_no_reminders_button_and_lists_its_dates(self):
+        html = kt.render_prep_html(self.PREP, window=True)
+        assert "send-reminders" not in html
+        assert 'data-dates="2026-12-11,2026-12-12' in html
+
+    def test_week_mode_rows_have_no_week_attribute_and_keep_the_button(self):
+        html = kt.render_prep_html(
+            {"day": "Friday", "week": "2026-W31", "today": [],
+             "ahead": [{"id": "a", "text": "t", "recipe": "R", "day": "Sunday"}]})
+        assert "data-week" not in html and "send-reminders" in html
+
+    def test_missing_weeks_show_a_hint_that_never_shows_the_week_id(self):
+        html = kt.render_prep_html({**self.PREP, "missing_weeks": ["2026-W51"]}, window=True)
+        assert "built yet" in html and "/prep" in html
+        assert "2026-W51" not in html.replace('data-week="2026-W51"', "")
+
+    def test_empty_window_says_so_without_claiming_steps_are_done(self):
+        html = kt.render_prep_html({**self.PREP, "ahead": []}, window=True)
+        assert "Nothing to prep" in html
+        assert "done" not in html  # done rows still render, so it can never apply
+
+    def test_the_mode_is_explicit_not_guessed_from_the_dict(self):
+        """A week-view dict that happens to carry ``dates`` stays a week view."""
+        html = kt.render_prep_html({**self.PREP, "day": "Friday"})
+        assert 'id="window"' not in html and "send-reminders" in html
+        assert 'id="window"' in kt.render_prep_html(self.PREP, window=True)
+
+    def test_the_hint_is_true_for_ledger_and_markdown_weeks(self):
+        html = kt.render_prep_html({**self.PREP, "missing_weeks": ["2026-W51"]}, window=True)
+        assert "plan change" not in html  # a markdown week is not built by that
+        assert 'href="/prep"' in html
+
+    def test_unreadable_weeks_say_which_days_could_not_be_read(self):
+        html = kt.render_prep_html(
+            {**self.PREP, "unreadable": ["Dec 14 - Dec 17"]}, window=True)
+        assert "couldn" in html and "Dec 14 - Dec 17" in html
+        assert "2026-W51" not in html.replace('data-week="2026-W51"', "")
+
+    def test_first_heading_says_today_only_when_start_is_today(self, monkeypatch):
+        monkeypatch.setenv("KITCHENOS_TODAY", "2026-12-11")
+        row = {"id": "t", "text": "t", "recipe": "R", "day": "Friday",
+               "week": "2026-W50", "date": "2026-12-11"}
+        prep = {**self.PREP, "today": [row]}
+        assert "<h2>Today · Friday</h2>" in kt.render_prep_html(prep, window=True)
+        monkeypatch.setenv("KITCHENOS_TODAY", "2026-12-10")
+        html = kt.render_prep_html(prep, window=True)
+        assert "<h2>Fri Dec 11</h2>" in html and "Today" not in html
+
+    def test_dates_are_formatted_without_platform_specific_strftime(self):
+        row = {"id": "t", "text": "t", "recipe": "R", "day": "Tuesday",
+               "week": "2026-W51", "date": "2026-12-05"}
+        html = kt.render_prep_html({**self.PREP, "ahead": [row]}, window=True)
+        assert "Sat Dec 5" in html and "Dec 05" not in html
+
+    def test_data_is_escaped(self):
+        bad = {**self.PREP, "ahead": [{**self.PREP["ahead"][0],
+                                       "id": '"><b>', "week": '"><i>', "date": '"><u>'}]}
+        html = kt.render_prep_html(bad, window=True)
+        assert "<b>" not in html and "<i>" not in html and "<u>" not in html
+
+
+class TestPrepWindowWithoutAModel:
+    """The function's own promise: cached sidecar, else heuristic, never a model."""
+
+    def test_outside_any_request_no_model_is_called_and_nothing_is_written(
+            self, tmp_vault, monkeypatch):
+        from lib import task_extractor
+        from tests.test_task_extractor import SAMPLE_PLAN, SAMPLE_RECIPE
+
+        monkeypatch.delenv("KITCHENOS_NO_LLM", raising=False)
+        (tmp_vault / "Meal Plans").mkdir()
+        (tmp_vault / "Recipes").mkdir()
+        (tmp_vault / "Meal Plans" / "2026-W18.md").write_text(SAMPLE_PLAN)
+        (tmp_vault / "Recipes" / "Test Pasta.md").write_text(SAMPLE_RECIPE)
+        from lib import shopping_list_generator
+        monkeypatch.setattr(shopping_list_generator, "RECIPES_PATH", tmp_vault / "Recipes")
+        monkeypatch.setattr(shopping_list_generator, "MEAL_PLANS_PATH", tmp_vault / "Meal Plans")
+
+        def boom(*a, **k):
+            raise AssertionError("a model or a write was reached")
+
+        monkeypatch.setattr(task_extractor, "_classify_with_claude", boom)
+        monkeypatch.setattr(task_extractor, "_classify_with_ollama", boom)
+        monkeypatch.setattr(task_extractor, "_save_sidecar", boom)
+
+        from flask import has_request_context
+        assert not has_request_context()
+
+        out = kt.prep_tasks_for_window(date(2026, 4, 27))
+
+        assert [t["recipe"] for t in out["today"]] == ["Test Pasta"] * len(out["today"]) > []
+        assert out["missing_weeks"] == ["2026-W18"]
+        assert not (tmp_vault / "Meal Plans" / "2026-W18.tasks.json").exists()
+
+
+class TestPrepWindowAcrossTheYear:
+    """2026-12-30 + 6 days spans ISO 2026-W53 (Wed-Sun) and 2027-W01 (Mon-Tue)."""
+
+    START = date(2026, 12, 30)
+
+    @staticmethod
+    def _t(tid, day):
+        return {"id": tid, "text": tid, "recipe": "R", "day": day,
+                "can_do_ahead": True, "done": False}
+
+    def _run(self, monkeypatch, sidecars):
+        from lib import task_extractor
+        asked = []
+
+        def fake_extract(week, force=False, cached_only=False):
+            asked.append(week)
+            return {"week": week, "tasks": [dict(t) for t in sidecars.get(week, [])]}
+
+        monkeypatch.setattr(task_extractor, "extract_tasks", fake_extract)
+        monkeypatch.setattr(task_extractor, "load_cached_tasks", lambda w: {"tasks": []})
+        monkeypatch.setattr(kt, "_week_has_meals_on", lambda week, wanted: True)
+        return kt.prep_tasks_for_window(self.START), asked
+
+    def test_tasks_map_to_the_right_dates_and_weeks(self, monkeypatch):
+        days53 = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+        days01 = days53
+        out, asked = self._run(monkeypatch, {
+            "2026-W53": [self._t(f"a-{d}", d) for d in days53],
+            "2027-W01": [self._t(f"b-{d}", d) for d in days01],
+        })
+        assert asked == ["2026-W53", "2027-W01"]
+        rows = [(t["id"], t["week"], t["date"]) for t in out["today"] + out["ahead"]]
+        assert rows == [
+            ("a-Wednesday", "2026-W53", "2026-12-30"),
+            ("a-Thursday", "2026-W53", "2026-12-31"),
+            ("a-Friday", "2026-W53", "2027-01-01"),
+            ("a-Saturday", "2026-W53", "2027-01-02"),
+            ("a-Sunday", "2026-W53", "2027-01-03"),
+            ("b-Monday", "2027-W01", "2027-01-04"),
+            ("b-Tuesday", "2027-W01", "2027-01-05"),
+        ]
+        assert out["dates"][0] == "2026-12-30" and out["dates"][-1] == "2027-01-05"
+
+    def test_monday_and_tuesday_of_w53_and_wednesday_on_of_w01_are_excluded(self, monkeypatch):
+        out, _ = self._run(monkeypatch, {
+            "2026-W53": [self._t("mon", "Monday"), self._t("tue", "Tuesday")],
+            "2027-W01": [self._t(f"w-{d}", d) for d in
+                         ("Wednesday", "Thursday", "Friday", "Saturday", "Sunday")],
+        })
+        assert out["today"] == [] and out["ahead"] == []
+
+
+class TestPrepWindowWeeksWithMeals:
+    """missing_weeks = meals in the window and no sidecar, ledger or markdown owned."""
+
+    @pytest.fixture(autouse=True)
+    def _no_extraction(self, monkeypatch):
+        from lib import task_extractor
+        monkeypatch.setattr(task_extractor, "extract_tasks",
+                            lambda week, force=False, cached_only=False: {"tasks": []})
+
+    @staticmethod
+    def _markdown_plan(tmp_vault):
+        from tests.test_task_extractor import SAMPLE_PLAN
+        (tmp_vault / "Meal Plans").mkdir(exist_ok=True)
+        (tmp_vault / "Meal Plans" / "2026-W18.md").write_text(SAMPLE_PLAN)  # Mon Apr 27 dinner
+
+    def test_a_ledger_week_with_meals_and_no_sidecar_is_missing(self, tmp_db, tmp_vault):
+        from lib import serving_ledger as sl
+        cook = sl.create_cook(recipe="Beef Bowl", week="2026-W31", servings_produced=2.0)
+        sl.add_placement(cook["id"], "slot", 1.0, date="2026-08-01", meal="dinner")
+        out = kt.prep_tasks_for_window(date(2026, 7, 28))
+        assert out["missing_weeks"] == ["2026-W31"]
+
+    def test_a_ledger_week_with_meals_only_outside_the_window_is_not(self, tmp_db, tmp_vault):
+        from lib import serving_ledger as sl
+        cook = sl.create_cook(recipe="Beef Bowl", week="2026-W31", servings_produced=2.0)
+        sl.add_placement(cook["id"], "slot", 1.0, date="2026-07-28", meal="dinner")
+        out = kt.prep_tasks_for_window(date(2026, 7, 30))  # Thu Jul 30 - Wed Aug 5
+        assert out["missing_weeks"] == []
+
+    def test_a_markdown_week_with_meals_and_no_sidecar_is_missing(self, tmp_db, tmp_vault):
+        self._markdown_plan(tmp_vault)
+        out = kt.prep_tasks_for_window(date(2026, 4, 27))
+        assert out["missing_weeks"] == ["2026-W18"]
+
+    def test_a_week_with_a_sidecar_is_not_missing(self, tmp_db, tmp_vault):
+        self._markdown_plan(tmp_vault)
+        (tmp_vault / "Meal Plans" / "2026-W18.tasks.json").write_text(
+            '{"week": "2026-W18", "tasks": []}')
+        out = kt.prep_tasks_for_window(date(2026, 4, 27))
+        assert out["missing_weeks"] == []
+
+    def test_a_week_with_no_meals_in_the_window_is_not_missing(self, tmp_db, tmp_vault):
+        self._markdown_plan(tmp_vault)  # the only meal is Monday Apr 27
+        out = kt.prep_tasks_for_window(date(2026, 4, 28))  # Tue Apr 28 - Mon May 4
+        assert out["missing_weeks"] == []
+
+    def test_the_check_never_builds_the_print_packet(self, tmp_db, tmp_vault, monkeypatch):
+        from lib import print_week, window_view
+        self._markdown_plan(tmp_vault)
+
+        def boom(*a, **k):
+            raise AssertionError("the whole print packet was built")
+
+        monkeypatch.setattr(print_week, "build_window_packet", boom)
+        monkeypatch.setattr(window_view, "window_payload", boom)
+        assert kt.prep_tasks_for_window(date(2026, 4, 27))["missing_weeks"] == ["2026-W18"]
+
+
+class TestPrepWindowMalformedWeek:
+    def test_one_unreadable_week_leaves_the_other_and_says_so(self, monkeypatch):
+        from lib import task_extractor
+
+        def fake_extract(week, force=False, cached_only=False):
+            if week == "2026-W51":
+                raise ValueError("malformed plan")
+            return {"week": week, "tasks": [{"id": "ok", "text": "t", "recipe": "R",
+                                             "day": "Saturday", "can_do_ahead": True}]}
+
+        monkeypatch.setattr(task_extractor, "extract_tasks", fake_extract)
+        monkeypatch.setattr(task_extractor, "load_cached_tasks", lambda w: {"tasks": []})
+        monkeypatch.setattr(kt, "_week_has_meals_on", lambda week, wanted: True)
+
+        out = kt.prep_tasks_for_window(date(2026, 12, 11))
+
+        assert [t["id"] for t in out["ahead"]] == ["ok"]
+        assert out["unreadable"] == ["Dec 14 - Dec 17"]
+        assert out["missing_weeks"] == []
+
+
+class TestPrepWindowWrongShapeSidecar:
+    """A sidecar that is valid JSON but the wrong shape marks the week unreadable."""
+
+    @pytest.mark.parametrize("payload", [
+        ["a", "list"],
+        {"tasks": 5},
+        {"tasks": ["not a dict"]},
+    ])
+    def test_wrong_shape_is_unreadable_not_a_500(self, monkeypatch, caplog, payload):
+        from lib import task_extractor
+
+        def fake_extract(week, force=False, cached_only=False):
+            if week == "2026-W51":
+                return payload
+            return {"week": week, "tasks": [{"id": "ok", "text": "t", "recipe": "R",
+                                             "day": "Saturday", "can_do_ahead": True}]}
+
+        monkeypatch.setattr(task_extractor, "extract_tasks", fake_extract)
+        monkeypatch.setattr(task_extractor, "load_cached_tasks", lambda w: {"tasks": []})
+        monkeypatch.setattr(kt, "_week_has_meals_on", lambda week, wanted: True)
+
+        with caplog.at_level("ERROR"):
+            out = kt.prep_tasks_for_window(date(2026, 12, 11))
+
+        assert [t["id"] for t in out["ahead"]] == ["ok"]
+        assert out["unreadable"] == ["Dec 14 - Dec 17"]
+        assert out["missing_weeks"] == []
+        assert "2026-W51" in caplog.text
+
+    def test_a_failed_read_is_logged_with_a_trace(self, monkeypatch, caplog):
+        from lib import task_extractor
+
+        def boom(week, force=False, cached_only=False):
+            raise ValueError("malformed plan")
+
+        monkeypatch.setattr(task_extractor, "extract_tasks", boom)
+        monkeypatch.setattr(task_extractor, "load_cached_tasks", lambda w: {"tasks": []})
+        monkeypatch.setattr(kt, "_week_has_meals_on", lambda week, wanted: True)
+        with caplog.at_level("ERROR"):
+            kt.prep_tasks_for_window(date(2026, 12, 11))
+        assert any(r.exc_info for r in caplog.records)

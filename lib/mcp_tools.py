@@ -84,6 +84,18 @@ def get_meal_plan(week: str) -> dict:
         return {"error": f"API request failed: {e}"}
 
 
+def get_meal_window(start: str) -> dict:
+    """Get the seven days starting at `start` (YYYY-MM-DD, or "today").
+
+    "today" is passed through untouched: the API's clock resolves it.
+    """
+    try:
+        r = requests.get(f"{API_BASE}/api/window", params={"start": start}, timeout=10)
+        return r.json()
+    except requests.exceptions.RequestException as e:
+        return {"error": f"API request failed: {e}"}
+
+
 def update_meal_plan(week: str, days: list) -> dict:
     """Update meal plan for a given week."""
     try:

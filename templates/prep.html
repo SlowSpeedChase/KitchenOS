@@ -93,6 +93,11 @@
         .btn.primary { background: var(--app-kitchenos); border-color: var(--app-kitchenos); color: var(--text-on-accent); }
         .btn:disabled { opacity: .55; cursor: default; }
 
+        .weeknav { display: flex; justify-content: space-between; align-items: center;
+                   font-size: 14px; margin: 0 0 12px; gap: 8px; }
+        .weeknav a { color: var(--app-kitchenos); text-decoration: none; }
+        .weeknav .cur { font-weight: 700; }
+
         .empty { color: var(--muted); font-size: 15px; padding: 20px 2px; }
         .note { color: var(--muted); font-size: 13px; margin-top: 14px; }
 
@@ -198,7 +203,7 @@
             row.classList.toggle('done', done);
             row.querySelector('input').checked = done;
             try {
-                const resp = await fetch(`/api/tasks/${WEEK}/${row.dataset.taskId}/done`, {
+                const resp = await fetch(`/api/tasks/${row.dataset.week || WEEK}/${row.dataset.taskId}/done`, {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({done}),

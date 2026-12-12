@@ -614,6 +614,65 @@ def test_plan_week_invalid_week_400(client):
     assert client.get('/plan-week?week=bogus').status_code == 400
 
 
+def _window_plan(tmp_vault):
+    (tmp_vault / "My Macros.md").write_text(
+        "---\ncalories: 2300\nprotein: 190\ncarbs: 228\nfat: 70\n---\n# My Macros\n")
+    recipes = tmp_vault / "Recipes"; recipes.mkdir(parents=True, exist_ok=True)
+    (recipes / "Beef Bowl.md").write_text(
+        '---\ntitle: "Beef Bowl"\nnutrition_calories: 650\nnutrition_protein: 48\n'
+        'nutrition_carbs: 30\nnutrition_fat: 12\nnutrition_coverage: 0.95\nservings: 2\n---\n# Beef Bowl\n')
+    plans = tmp_vault / "Meal Plans"; plans.mkdir(parents=True, exist_ok=True)
+    (plans / "2026-W31.md").write_text("## Friday (Jul 31)\n\n### dinner\n[[Beef Bowl]]\n\n")
+
+
+def test_plan_week_start_shows_seven_dated_rows(client, tmp_vault, tmp_db):
+    import re
+    _window_plan(tmp_vault)
+    response = client.get('/plan-week?start=2026-07-31')
+    assert response.status_code == 200
+    body = response.get_data(as_text=True)
+    assert re.findall(r"data-date='([\d-]+)'", body) == [
+        "2026-07-31", "2026-08-01", "2026-08-02", "2026-08-03",
+        "2026-08-04", "2026-08-05", "2026-08-06"]
+    assert "Jul 31 - Aug 6, 2026" in body
+    assert "plan-week?start=2026-07-24" in body and "plan-week?start=2026-08-07" in body
+    assert "plan-week?start=today" in body
+    assert "plan-week?week=2026-W31" in body
+    assert "/print/week?start=2026-07-31" in body
+    assert "48/190g protein" in body
+
+
+def test_plan_week_start_today_uses_the_clock(client, tmp_vault, tmp_db, monkeypatch):
+    _window_plan(tmp_vault)
+    monkeypatch.setenv("KITCHENOS_TODAY", "2026-07-31")
+    body = client.get('/plan-week?start=today').get_data(as_text=True)
+    assert "data-date='2026-07-31'" in body and "Jul 31 - Aug 6, 2026" in body
+
+
+def test_plan_week_week_view_links_to_the_window(client, tmp_vault, tmp_db):
+    _window_plan(tmp_vault)
+    body = client.get('/plan-week?week=2026-W31').get_data(as_text=True)
+    assert "plan-week?start=today" in body and "Next 7 days" in body
+    assert "data-date" not in body
+
+
+def test_plan_week_start_unplanned_is_empty_state_not_404(client, tmp_vault, tmp_db):
+    (tmp_vault / "Recipes").mkdir(parents=True, exist_ok=True)
+    response = client.get('/plan-week?start=2099-01-05')
+    assert response.status_code == 200
+    body = response.get_data(as_text=True)
+    assert "empty" in body.lower() and "Jan 5 - Jan 11, 2099" in body
+
+
+def test_plan_week_start_and_week_together_is_400(client):
+    assert client.get('/plan-week?start=today&week=2026-W31').status_code == 400
+
+
+@pytest.mark.parametrize("start", ["nope", "tomorrow", "9999-12-31"])
+def test_plan_week_bad_start_400(client, start):
+    assert client.get(f'/plan-week?start={start}').status_code == 400
+
+
 def test_add_records_the_resolved_placement(client, tmp_db, tmp_vault):
     """A resolved location carries its tier; an explicit one is the caller's call."""
     client.post('/api/inventory/add', json={'items': [
@@ -1479,3 +1538,173 @@ def test_print_pdf_default_start_follows_the_clock(client, monkeypatch):
     client.get("/print/week.pdf")
     assert seen["params"]["start"] == "2026-07-31"
     assert seen["filename"] == "KitchenOS Jul 31 - Aug 6, 2026.pdf"
+
+
+# ---- GET /api/window: the shared window read model ----
+
+def test_api_window_returns_seven_days(client, tmp_vault, tmp_db):
+    _rolling_plan(tmp_vault)
+    response = client.get('/api/window?start=2026-07-31')
+    assert response.status_code == 200
+    body = response.get_json()
+    assert body["planned"] is True
+    assert body["dates"][0] == "2026-07-31" and len(body["days"]) == 7
+    assert body["days"][0]["meals"][0]["name"] == "Beef Bowl"
+    assert body["days"][0]["week"] == "2026-W31"
+
+
+def test_api_window_defaults_to_today(client, tmp_vault, tmp_db, monkeypatch):
+    _rolling_plan(tmp_vault)
+    monkeypatch.setenv("KITCHENOS_TODAY", "2026-07-31")
+    assert client.get('/api/window').get_json()["start"] == "2026-07-31"
+    assert client.get('/api/window?start=today').get_json()["start"] == "2026-07-31"
+
+
+@pytest.mark.parametrize("start", ["tomorrow", "9999-12-31"])
+def test_api_window_bad_start_is_400_json(client, start):
+    response = client.get(f'/api/window?start={start}')
+    assert response.status_code == 400
+    assert "error" in response.get_json()
+
+
+def test_api_window_unplanned_is_200_and_not_planned(client, tmp_vault, tmp_db):
+    response = client.get('/api/window?start=2030-01-01')
+    assert response.status_code == 200
+    body = response.get_json()
+    assert body["planned"] is False
+    assert len(body["days"]) == 7 and all(d["meals"] == [] for d in body["days"])
+
+
+def test_meal_calendar_start_renders_start_and_today(client, monkeypatch):
+    monkeypatch.setenv("KITCHENOS_TODAY", "2026-07-31")
+    body = client.get('/meal-calendar?start=2026-08-03').get_data(as_text=True)
+    assert '"start": "2026-08-03"' in body and '"today": "2026-07-31"' in body
+
+
+def test_meal_calendar_start_today_resolves_on_the_server(client, monkeypatch):
+    monkeypatch.setenv("KITCHENOS_TODAY", "2026-07-31")
+    response = client.get('/meal-calendar?start=today')
+    assert response.status_code == 200
+    assert '"start": "2026-07-31"' in response.get_data(as_text=True)
+
+
+def test_meal_calendar_without_start_has_no_window_blob(client):
+    for url in ('/meal-calendar', '/meal-calendar?week=2026-W31'):
+        body = client.get(url).get_data(as_text=True)
+        assert 'WINDOW_VIEW = null' in body
+
+
+def test_meal_calendar_bad_start_and_start_with_week_are_400(client):
+    assert client.get('/meal-calendar?start=bogus').status_code == 400
+    assert client.get('/meal-calendar?start=today&week=2026-W31').status_code == 400
+
+
+def test_current_meal_plan_start_renders_dated_days(client, tmp_vault, tmp_db):
+    import re
+    _window_plan(tmp_vault)
+    response = client.get('/current/meal-plan?start=2026-07-31')
+    assert response.status_code == 200
+    body = response.get_data(as_text=True)
+    assert re.findall(r'<section[^>]*data-date="([\d-]+)"', body) == [
+        "2026-07-31", "2026-08-01", "2026-08-02", "2026-08-03",
+        "2026-08-04", "2026-08-05", "2026-08-06"]
+    assert 'href="/recipe/Beef%20Bowl"' in body
+    assert "Jul 31 - Aug 6, 2026" in body
+    assert "current/meal-plan?start=2026-07-24" in body
+    assert "current/meal-plan?start=2026-08-07" in body
+    assert "current/meal-plan?start=today" in body
+    assert "current/meal-plan?week=2026-W31" in body
+    sections = body[body.index('<section'):body.rindex('</section>')]
+    assert "kitchenos://" not in sections and "W31" not in sections
+
+
+def test_current_meal_plan_start_today_uses_the_clock(client, tmp_vault, tmp_db, monkeypatch):
+    _window_plan(tmp_vault)
+    monkeypatch.setenv("KITCHENOS_TODAY", "2026-07-31")
+    body = client.get('/current/meal-plan?start=today').get_data(as_text=True)
+    assert 'data-date="2026-07-31"' in body
+
+
+def test_current_meal_plan_bad_start_and_both_params_are_400(client):
+    assert client.get('/current/meal-plan?start=bogus').status_code == 400
+    assert client.get('/current/meal-plan?start=today&week=2026-W31').status_code == 400
+
+
+def test_current_meal_plan_without_start_is_the_week_page(client, tmp_vault, tmp_db):
+    _window_plan(tmp_vault)
+    body = client.get('/current/meal-plan?week=2026-W31').get_data(as_text=True)
+    assert "data-date" not in body
+    assert "Beef Bowl" in body and "<h2>Friday (Jul 31)</h2>" in body
+    assert body.count("Next 7 days") == 1
+    assert "href='/current/meal-plan?start=today'" in body
+
+
+def test_current_meal_plan_window_keeps_awkward_names_intact(client, tmp_vault, tmp_db):
+    import html as htmllib
+    from urllib.parse import quote
+    from lib import serving_ledger as sl
+    (tmp_vault / "Recipes").mkdir(parents=True, exist_ok=True)
+    names = ["Beef ]] Bowl", "Chili [v2]", "A|B", "**Bold** Stew",
+             "Two\nLines", "<script>alert(1)</script>"]
+    for n in names:
+        sl.create_cook(recipe=n, week="2026-W31", servings_produced=2.0,
+                       date="2026-07-31", meal="dinner")
+    body = client.get('/current/meal-plan?start=2026-07-31').get_data(as_text=True)
+    assert "<script>alert" not in body
+    sec = body[body.index('<section data-date="2026-07-31"'):]
+    sec = sec[:sec.index("</section>")]
+    for n in names:
+        link = f'href="/recipe/{quote(n, safe="")}"'
+        assert link in sec, n
+        assert f'>{htmllib.escape(n)}</a>' in sec, n
+    assert "<strong>Bold" not in sec and "[[" not in sec
+
+
+def test_current_week_follows_the_pinned_clock(monkeypatch):
+    import api_server
+    monkeypatch.setenv("KITCHENOS_TODAY", "2026-12-11")
+    assert api_server._current_week() == "2026-W50"
+
+
+def test_prep_start_renders_the_window(client, monkeypatch):
+    monkeypatch.setenv("KITCHENOS_TODAY", "2026-07-31")
+    from lib import kitchen_today
+    monkeypatch.setattr(kitchen_today, "prep_tasks_for_window", lambda start: {
+        "start": start.isoformat(), "label": "Jul 31 - Aug 6, 2026",
+        "dates": [f"2026-08-0{d}" for d in range(1, 7)] + ["2026-07-31"],
+        "today": [], "ahead": [], "missing_weeks": []})
+    response = client.get('/prep?start=today')
+    body = response.get_data(as_text=True)
+    assert response.status_code == 200
+    assert "Jul 31 - Aug 6, 2026" in body
+    assert "<a href='/prep'>Whole week</a>" in body and "prep?week=" not in body
+    assert "prep?start=2026-08-07" in body and "prep?start=today" in body
+
+
+def test_prep_bad_start_and_start_with_week_are_400(client):
+    assert client.get('/prep?start=bogus').status_code == 400
+    assert client.get('/prep?start=today&week=2026-W31').status_code == 400
+
+
+def test_prep_week_view_links_to_the_window(client):
+    body = client.get('/prep').get_data(as_text=True)
+    assert 'href="/prep?start=today"' in body and "Next 7 days" in body
+
+
+# ---- review fixes: window nav bounds, /api/window week ----
+
+@pytest.mark.parametrize('path', ['/plan-week', '/current/meal-plan', '/prep'])
+def test_window_pages_at_the_last_date_are_not_500(client, tmp_vault, tmp_db, path):
+    # The calendar's last days have no complete ISO week to read: a 400, never a 500.
+    assert client.get(f'{path}?start=9999-12-25').status_code == 400
+    assert client.get(f'{path}?start=9999-12-20').status_code == 200
+
+
+def test_plan_week_at_the_first_date_is_400_not_500(client, tmp_vault, tmp_db):
+    assert client.get('/plan-week?start=0001-01-02').status_code == 400
+
+
+def test_api_window_with_week_is_400_json(client):
+    response = client.get('/api/window?week=2026-W31')
+    assert response.status_code == 400
+    assert 'error' in response.get_json()

@@ -34,6 +34,18 @@ def test_nutrition_passes_a_valid_week_and_drops_junk(client):
         assert client.get("/nutrition?week=<x>").headers["Location"].endswith("/plan-week?week=2026-W49")
 
 
+def test_nutrition_start_redirects_to_the_window(client, monkeypatch):
+    r = client.get("/nutrition?start=2026-12-11")
+    assert r.status_code == 302 and r.headers["Location"].endswith("/plan-week?start=2026-12-11")
+    assert client.get("/nutrition?start=today").headers["Location"].endswith("/plan-week?start=today")
+
+
+def test_nutrition_junk_start_falls_back_to_this_week(client):
+    with patch("lib.plan_week.current_week", return_value="2026-W49"):
+        r = client.get("/nutrition?start=junk")
+    assert r.headers["Location"].endswith("/plan-week?week=2026-W49")
+
+
 @patch("lib.plan_week.current_week", return_value="2026-W49")
 def test_bare_cooking_packet_opens_this_week(_, client):
     r = client.get("/cooking-packet")

@@ -65,6 +65,52 @@ class TestRenderPlanCenter:
         assert "meal-planner?week=2026-W40" in html  # still offers the fill action
 
 
+_WEEK_GOLDEN = "<h1>Plan your week</h1><div class='weeknav'><a href='https://ko.example/plan-week?week=2026-W31'>← Jul 27 - Aug 2</a><span class='cur'>Aug 3 - Aug 9, 2026</span><a href='https://ko.example/plan-week?week=2026-W33'>Aug 10 - Aug 16 →</a></div><p class='targets'>Daily target: <strong>190g</strong> protein · <strong>2300</strong> kcal</p><p class='lead'>1/7 days have meals. Fill the gaps, then print.</p><section class='status-wrap'><table class='status'><tbody><tr><td class='day'>Monday</td><td class='dots some' title='2/4 slots filled'>●○○●</td><td class='macro'><span class='p ok'>184/190g protein</span></td></tr><tr><td class='day'>Tuesday</td><td class='dots empty' title='0/4 slots filled'>○○○○</td><td class='macro'><span class='p empty'>—</span></td></tr></tbody></table></section><div class='actions'><a class='action fill' href='https://ko.example/meal-planner?week=2026-W32'><span class='n'>1</span><span class='t'>🍳 Fill the week</span><span class='d'>drag recipes on, or tap a blank slot → suggest (hits your macros)</span></a><a class='action macros' href='https://ko.example/nutrition-review'><span class='n'>2</span><span class='t'>🥗 Review nutrition</span><span class='d'>fix any weak recipe macros so the numbers are trustworthy</span></a><a class='action print' href='https://ko.example/print/week?week=2026-W32'><span class='n'>3</span><span class='t'>🖨️ Print the week</span><span class='d'>one page for the fridge: plan, macros, shopping, prep</span></a></div>"
+
+
+class TestWindowRender:
+    def _packet(self):
+        days = [{"day": "Friday", "date": "2026-07-31",
+                 "slots": _slots(dinner=[_r("Beef Bowl")]),
+                 "macros": {"calories": 650, "protein": 48, "carbs": 30, "fat": 12},
+                 "incomplete": False}]
+        for i in range(1, 7):
+            days.append({"day": "X", "date": f"2026-08-0{i}", "slots": _slots(),
+                         "macros": None, "incomplete": False})
+        return {"week": None, "targets": T, "days": days}
+
+    def _html(self):
+        start = date(2026, 7, 31)
+        return plan_week.render_plan_center_html(
+            "2026-W31", self._packet(), T, "https://ko.example", "", "",
+            nav=plan_week.window_nav_html(start, "https://ko.example", "Jul 31 - Aug 6, 2026"),
+            print_href="/print/week?start=2026-07-31", dated_rows=True)
+
+    def test_seven_dated_rows_in_order(self):
+        import re
+        assert re.findall(r"data-date='([\d-]+)'", self._html()) == [
+            f"2026-0{m}-{d:02d}" for m, d in
+            [(7, 31), (8, 1), (8, 2), (8, 3), (8, 4), (8, 5), (8, 6)]]
+
+    def test_label_arrows_and_cross_links(self):
+        html = self._html()
+        assert "Jul 31 - Aug 6, 2026" in html
+        assert "https://ko.example/plan-week?start=2026-07-24" in html
+        assert "https://ko.example/plan-week?start=2026-08-07" in html
+        assert "plan-week?start=today" in html and "Today" in html
+        assert "https://ko.example/plan-week?week=2026-W31" in html and "Whole week" in html
+        assert "https://ko.example/print/week?start=2026-07-31" in html
+        assert "print/week?week=" not in html
+
+    def test_week_render_is_unchanged_without_new_arguments(self):
+        packet = TestRenderPlanCenter._packet(None)
+        html = plan_week.render_plan_center_html(
+            "2026-W32", packet, T, "https://ko.example", "2026-W31", "2026-W33")
+        assert "data-date" not in html and "Next 7 days" not in html
+        assert "/print/week?week=2026-W32" in html
+        assert html == _WEEK_GOLDEN
+
+
 class TestWeekNavIsHumanReadable:
     """REGRESSION: the nav rendered three raw week ids and no dates.
 
@@ -91,3 +137,15 @@ class TestWeekNavIsHumanReadable:
             "2026-W32", None, T, "https://ko.example", "2026-W31", "2026-W33")
         assert ">2026-W32<" not in html
         assert "← 2026-W31" not in html
+
+
+class TestWindowNavBounds:
+    def test_latest_start_omits_the_next_arrow(self):
+        html = plan_week.window_nav_html(date(9999, 12, 25), "", "label")
+        assert "Next 7 days" not in html
+        assert "Previous 7 days" in html and "start=9999-12-18" in html
+
+    def test_earliest_start_omits_the_previous_arrow(self):
+        html = plan_week.window_nav_html(date(1, 1, 3), "", "label")
+        assert "Previous 7 days" not in html
+        assert "Next 7 days" in html

@@ -1075,6 +1075,27 @@ def recipe_detail_page(name):
     return html, 200, {'Content-Type': 'text/html'}
 
 
+def _window_start_or_error(raw_start, *, json_errors=False):
+    """Parse a window request's ``?start=``; ``?week=`` beside it is an error.
+
+    Returns ``(start, None)``, or ``(None, response)`` where the response is a
+    400 (a JSON ``{"error": ...}`` body when ``json_errors``, else an error page).
+    """
+    from lib import window_view
+
+    def fail(message):
+        if json_errors:
+            return None, (jsonify({'error': message}), 400)
+        return None, (error_page(message), 400)
+
+    if request.args.get('week'):
+        return fail("Use either ?week= or ?start=, not both.")
+    try:
+        return window_view.parse_start(raw_start), None
+    except ValueError:
+        return fail("Invalid start (expected YYYY-MM-DD or 'today')")
+
+
 @app.route('/plan-week', methods=['GET'])
 def plan_week_page():
     """The Sunday-planning command center: one page, three steps (fill →
@@ -1082,7 +1103,34 @@ def plan_week_page():
     """
     from lib import plan_week, print_week
 
-    week = request.args.get('week')
+    base = web_origin()
+    raw_week = request.args.get('week')
+    raw_start = request.args.get('start')
+
+    if raw_start is not None:
+        start, bad = _window_start_or_error(raw_start)
+        if bad:
+            return bad
+        try:
+            packet = print_week.build_window_packet(
+                start, paths.vault_root(), _resolve_recipes_dir(),
+                include_recipes=False)
+            targets = packet["targets"]
+        except FileNotFoundError:
+            packet = None
+            from lib.print_week import _targets_dict
+            targets, _ = _targets_dict(paths.vault_root())
+        label = print_week.format_window_label(print_week.window_dates(start))
+        iso = start.isocalendar()
+        week = f"{iso[0]}-W{iso[1]:02d}"
+        body = plan_week.render_plan_center_html(
+            week, packet, targets, base, '', '',
+            nav=plan_week.window_nav_html(start, base, label),
+            print_href=f"/print/week?start={start.isoformat()}", dated_rows=True)
+        html = _serve_page('plan_week.html', [('<!--CENTER-->', body)])
+        return html, 200, {'Content-Type': 'text/html'}
+
+    week = raw_week
     if not week:
         week = plan_week.default_week()
     if not re.match(r'^\d{4}-W\d{2}$', week):
@@ -1097,29 +1145,22 @@ def plan_week_page():
         from lib.print_week import _targets_dict
         targets, _ = _targets_dict(paths.vault_root())
 
-    base = web_origin()
     body = plan_week.render_plan_center_html(
         week, packet, targets, base,
-        plan_week.shift_week(week, -1), plan_week.shift_week(week, 1))
+        plan_week.shift_week(week, -1), plan_week.shift_week(week, 1),
+        window_link=True)
     html = _serve_page('plan_week.html', [('<!--CENTER-->', body)])
     return html, 200, {'Content-Type': 'text/html'}
 
 
 def _print_window_start():
-    """The rolling print window's first day: ?start=YYYY-MM-DD, else today.
+    """The rolling print window's first day: ?start=YYYY-MM-DD|today, else today.
 
     Raises ValueError on a malformed start, or one whose seven-day window runs
-    past the last representable date (9999-12-31 would otherwise be an
-    OverflowError, a 500, once the window is built).
+    past the last representable date (see lib.window_view.parse_start).
     """
-    from lib.today import today
-    raw = request.args.get('start')
-    start = date.fromisoformat(raw) if raw else today()
-    try:
-        start + timedelta(days=6)
-    except OverflowError as exc:
-        raise ValueError("start date too late") from exc
-    return start
+    from lib.window_view import parse_start
+    return parse_start(request.args.get('start'))
 
 
 @app.route('/print/week', methods=['GET'])
@@ -1163,6 +1204,19 @@ def print_week_page():
     body = print_week.render_packet_html(packet, base_url=base)
     html = _serve_page('print_week.html', [('<!--PACKET-->', body)])
     return html, 200, {'Content-Type': 'text/html'}
+
+
+@app.route('/api/window', methods=['GET'])
+@require_token
+def api_window():
+    """The rolling window as JSON: seven days from ?start= (YYYY-MM-DD|today),
+    default today. Read-only; every window page and tool reads this payload."""
+    from lib import window_view
+    start, bad = _window_start_or_error(request.args.get('start'), json_errors=True)
+    if bad:
+        return bad
+    return jsonify(window_view.window_payload(
+        start, paths.vault_root(), _resolve_recipes_dir()))
 
 
 def _packet_response(packet):
@@ -3381,12 +3435,13 @@ def _current_week(explicit: str | None = None) -> str | None:
             return parse_iso_week(explicit)
         except ValueError:
             return None
-    iso = date.today().isocalendar()
+    from lib.today import today
+    iso = today().isocalendar()
     return f"{iso[0]}-W{iso[1]:02d}"
 
 
 def _render_note_page(subdir: str, week: str, title: str, empty_html: str,
-                      screen: str = "other") -> str:
+                      screen: str = "other", lead_html: str = "") -> str:
     """Serve one generated vault note as a phone-readable page.
 
     These two routes used to 302 to ``obsidian://open?vault=…``, which from a
@@ -3418,7 +3473,7 @@ def _render_note_page(subdir: str, week: str, title: str, empty_html: str,
     return _serve_page('note_view.html', [
         ('<!--TITLE-->', title),
         ('<!--SUB-->', format_week_heading(week)),
-        ('<!--BODY-->', body),
+        ('<!--BODY-->', lead_html + body),
         ('<!--OBSIDIAN-->', obsidian),
         ('/*KO_CONTEXT*/{"screen": "other"}',
          json.dumps({"screen": screen, "week": week} if screen != "other"
@@ -3426,16 +3481,46 @@ def _render_note_page(subdir: str, week: str, title: str, empty_html: str,
     ])
 
 
+def _current_meal_plan_window(raw_start: str):
+    """The meal plan for the seven days from ``raw_start``, one dated section a day."""
+    from lib import plan_week, window_view
+    start, bad = _window_start_or_error(raw_start)
+    if bad:
+        return bad
+    payload = window_view.window_payload(start, paths.vault_root(), _resolve_recipes_dir())
+    sections = "".join(
+        f'<section data-date="{escape(day["date"])}">'
+        f'{window_view.window_day_html(day)}</section>'
+        for day in payload["days"])
+    nav = plan_week.window_nav_html(start, '', payload["label"], path='/current/meal-plan')
+    html = _serve_page('note_view.html', [
+        ('<!--TITLE-->', 'Meal plan'),
+        ('<!--SUB-->', str(escape(payload["label"]))),
+        ('<!--BODY-->', nav + sections),
+        ('<!--OBSIDIAN-->', ''),
+    ])
+    return html, 200, {'Content-Type': 'text/html'}
+
+
 @app.route('/current/meal-plan', methods=['GET'])
 def current_meal_plan_page():
-    """This week's meal plan, rendered for a phone."""
+    """This week's meal plan, rendered for a phone.
+
+    ``?start=`` (YYYY-MM-DD or ``today``) shows the seven-day window instead.
+    """
+    raw_start = request.args.get('start')
+    if raw_start is not None:
+        return _current_meal_plan_window(raw_start)
     week = _current_week(request.args.get('week'))
     if not week:
         return error_page("Invalid week format (expected YYYY-WNN)"), 400
     empty = ('<p class="empty">No plan for this week yet.</p>'
              '<p><a class="gen" href="/plan-week?week=' + week + '">'
              'Plan this week ›</a></p>')
-    return _render_note_page('Meal Plans', week, 'Meal plan', empty), 200, \
+    window_link = ("<div class='weeknav'>"
+                   "<a href='/current/meal-plan?start=today'>Next 7 days</a></div>")
+    return _render_note_page('Meal Plans', week, 'Meal plan', empty,
+                             lead_html=window_link), 200, \
         {'Content-Type': 'text/html'}
 
 
@@ -4773,6 +4858,15 @@ def nutrition_page():
     """
     from flask import redirect
     from lib.plan_week import current_week
+    from lib.window_view import parse_start
+    raw_start = request.args.get('start')
+    if raw_start is not None and not request.args.get('week'):
+        try:
+            start = ('today' if raw_start.strip() == 'today'
+                     else parse_start(raw_start).isoformat())
+            return redirect(f'/plan-week?start={start}', code=302)
+        except ValueError:
+            pass
     week = request.args.get('week', '')
     if not re.match(r'^\d{4}-W\d{2}$', week):
         week = current_week()
@@ -4793,7 +4887,22 @@ def meal_calendar_page():
     from /api/week-board/<week> (``planned_meals``), so it can never disagree
     with the planner about what is on a day.
     """
-    return _serve_page('meal_calendar.html'), 200, {'Content-Type': 'text/html'}
+    from lib import window_view
+    from lib.today import today
+
+    raw_start = request.args.get('start')
+    if raw_start is None:
+        blob = 'null'
+    else:
+        start, bad = _window_start_or_error(raw_start)
+        if bad:
+            return bad
+        # The server owns the window and today's date; the page never asks the
+        # browser clock. '<' is escaped so the blob cannot close the script tag.
+        blob = json.dumps({'start': start.isoformat(),
+                           'today': today().isoformat()}).replace('<', '\\u003c')
+    return _serve_page('meal_calendar.html', [('__WINDOW_VIEW__', blob)]), 200, \
+        {'Content-Type': 'text/html'}
 
 
 @app.route('/recent', methods=['GET'])
@@ -4829,6 +4938,10 @@ def prep_page():
     """
     from lib import kitchen_today
 
+    raw_start = request.args.get('start')
+    if raw_start is not None:
+        return _prep_window_page(raw_start)
+
     prep = kitchen_today.prep_tasks()
     todays, ahead = prep["today"], prep["ahead"]
     undone = [t for t in todays if not t.get("done")]
@@ -4849,7 +4962,34 @@ def prep_page():
         # out of it, which is why 14 of 16 cooks carry no verdict.
         ('<!--VERDICT-->',
          kitchen_today.render_verdict_html(kitchen_today.verdict_prompt())),
-        ('<!--PREP-->', kitchen_today.render_prep_html(prep)),
+        ('<!--PREP-->',
+         '<div class="weeknav"><span></span>'
+         '<a href="/prep?start=today">Next 7 days →</a></div>'
+         + kitchen_today.render_prep_html(prep)),
+    ])
+    return html, 200, {'Content-Type': 'text/html'}
+
+
+def _prep_window_page(raw_start: str):
+    """``/prep?start=``: prep for the seven days from ``raw_start``.
+
+    Read-only apart from the ticks the page itself POSTs, each to the week that
+    owns the task. No LLM runs while rendering (see prep_tasks_for_window).
+    """
+    from lib import kitchen_today, plan_week, window_view
+    from lib.today import today
+
+    start, bad = _window_start_or_error(raw_start)
+    if bad:
+        return bad
+    prep = kitchen_today.prep_tasks_for_window(start)
+    nav = plan_week.window_nav_html(start, '', prep["label"], path='/prep', whole_week_href='/prep')
+    html = _serve_page('prep.html', [
+        ('<!--SUB-->', str(escape(prep["label"]))),
+        ('<!--WEEK-->', ''),
+        ('<!--VERDICT-->',
+         kitchen_today.render_verdict_html(kitchen_today.verdict_prompt(today()))),
+        ('<!--PREP-->', nav + kitchen_today.render_prep_html(prep, window=True)),
     ])
     return html, 200, {'Content-Type': 'text/html'}
 
