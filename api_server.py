@@ -3425,7 +3425,7 @@ def _current_week(explicit: str | None = None) -> str | None:
 
 
 def _render_note_page(subdir: str, week: str, title: str, empty_html: str,
-                      screen: str = "other") -> str:
+                      screen: str = "other", lead_html: str = "") -> str:
     """Serve one generated vault note as a phone-readable page.
 
     These two routes used to 302 to ``obsidian://open?vault=…``, which from a
@@ -3457,7 +3457,7 @@ def _render_note_page(subdir: str, week: str, title: str, empty_html: str,
     return _serve_page('note_view.html', [
         ('<!--TITLE-->', title),
         ('<!--SUB-->', format_week_heading(week)),
-        ('<!--BODY-->', body),
+        ('<!--BODY-->', lead_html + body),
         ('<!--OBSIDIAN-->', obsidian),
         ('/*KO_CONTEXT*/{"screen": "other"}',
          json.dumps({"screen": screen, "week": week} if screen != "other"
@@ -3467,7 +3467,7 @@ def _render_note_page(subdir: str, week: str, title: str, empty_html: str,
 
 def _current_meal_plan_window(raw_start: str):
     """The meal plan for the seven days from ``raw_start``, one dated section a day."""
-    from lib import note_view, plan_week, window_view
+    from lib import plan_week, window_view
     try:
         start = window_view.parse_start(raw_start)
     except ValueError:
@@ -3475,7 +3475,7 @@ def _current_meal_plan_window(raw_start: str):
     payload = window_view.window_payload(start, paths.vault_root(), _resolve_recipes_dir())
     sections = "".join(
         f'<section data-date="{escape(day["date"])}">'
-        f'{note_view.render(window_view.window_day_markdown(day))}</section>'
+        f'{window_view.window_day_html(day)}</section>'
         for day in payload["days"])
     nav = plan_week.window_nav_html(start, '', payload["label"], path='/current/meal-plan')
     html = _serve_page('note_view.html', [
@@ -3504,7 +3504,10 @@ def current_meal_plan_page():
     empty = ('<p class="empty">No plan for this week yet.</p>'
              '<p><a class="gen" href="/plan-week?week=' + week + '">'
              'Plan this week ›</a></p>')
-    return _render_note_page('Meal Plans', week, 'Meal plan', empty), 200, \
+    window_link = ("<div class='weeknav'>"
+                   "<a href='/current/meal-plan?start=today'>Next 7 days</a></div>")
+    return _render_note_page('Meal Plans', week, 'Meal plan', empty,
+                             lead_html=window_link), 200, \
         {'Content-Type': 'text/html'}
 
 
@@ -4974,7 +4977,7 @@ def _prep_window_page(raw_start: str):
     except ValueError:
         return error_page("Invalid start (expected YYYY-MM-DD or 'today')"), 400
     prep = kitchen_today.prep_tasks_for_window(start)
-    nav = plan_week.window_nav_html(start, '', prep["label"], path='/prep')
+    nav = plan_week.window_nav_html(start, '', prep["label"], path='/prep', whole_week_href='/prep')
     html = _serve_page('prep.html', [
         ('<!--SUB-->', str(escape(prep["label"]))),
         ('<!--WEEK-->', ''),

@@ -125,43 +125,66 @@ def _day(date_, day, meals=()):
     return {"date": date_, "day": day, "week": "2026-W50", "meals": list(meals), "totals": None}
 
 
-class TestWindowMarkdown:
-    def test_one_heading_per_day_in_window_order(self):
-        days = [_day("2026-12-11", "Friday"), _day("2026-12-12", "Saturday"),
-                _day("2026-12-13", "Sunday")]
-        md = window_view.window_markdown(_payload(days))
-        assert [l for l in md.splitlines() if l.startswith("## ")] == [
-            "## Friday Dec 11", "## Saturday Dec 12", "## Sunday Dec 13"]
+class TestWindowDayHtml:
+    def test_heading_per_day(self):
+        h = window_view.window_day_html(_day("2026-12-11", "Friday"))
+        assert "<h2>Friday Dec 11</h2>" in h
 
-    def test_meals_are_wikilinked_recipes_in_meal_order(self):
+    def test_recipes_are_links_in_meal_order(self):
         day = _day("2026-12-12", "Saturday", [
             {"meal": "lunch", "name": "Soup", "servings": 1.0, "kind": "recipe"},
             {"meal": "dinner", "name": "Window Chili", "servings": 1.0, "kind": "recipe"}])
-        md = window_view.window_markdown(_payload([day]))
-        assert "**Lunch:** [[Soup]]" in md
-        assert "**Dinner:** [[Window Chili]]" in md
+        h = window_view.window_day_html(day)
+        assert '<strong>Lunch:</strong> <a class="wl" href="/recipe/Soup">Soup</a>' in h
+        assert '<a class="wl" href="/recipe/Window%20Chili">Window Chili</a>' in h
+        assert h.index("Lunch") < h.index("Dinner")
 
     def test_servings_shown_when_not_one(self):
         day = _day("2026-12-15", "Tuesday", [
             {"meal": "dinner", "name": "Window Tacos", "servings": 2.0, "kind": "recipe"}])
-        assert "**Dinner:** [[Window Tacos]] x2" in window_view.window_markdown(_payload([day]))
+        assert "</a> x2</p>" in window_view.window_day_html(day)
 
-    def test_bundle_uses_the_meal_form_and_plain_text_is_not_linked(self):
+    def test_bundle_and_text_are_plain_escaped_text(self):
         day = _day("2026-12-12", "Saturday", [
             {"meal": "dinner", "name": "Taco Night", "servings": 1.0, "kind": "meal"},
-            {"meal": "snack", "name": "Fruit [[x]]", "servings": 1.0, "kind": "text"}])
-        md = window_view.window_markdown(_payload([day]))
-        assert "**Dinner:** [[Meal: Taco Night]]" in md
-        assert "**Snack:** Fruit x" in md and "[[x]]" not in md
+            {"meal": "snack", "name": "Fruit [[x]] <b>", "servings": 1.0, "kind": "text"}])
+        h = window_view.window_day_html(day)
+        assert "Taco Night</p>" in h and "<a" not in h
+        assert "Fruit [[x]] &lt;b&gt;</p>" in h
 
-    def test_empty_day(self):
-        md = window_view.window_markdown(_payload([_day("2026-12-11", "Friday")]))
-        assert "_Nothing planned_" in md
+    def test_names_survive_unaltered(self):
+        def one(name, kind="recipe"):
+            return window_view.window_day_html(_day("2026-12-12", "Saturday", [
+                {"meal": "dinner", "name": name, "servings": 1.0, "kind": kind}]))
+        h = one("Chili [v2]")
+        assert 'href="/recipe/Chili%20%5Bv2%5D">Chili [v2]</a>' in h
+        h = one("A|B")
+        assert 'href="/recipe/A%7CB">A|B</a>' in h
+        h = one("Beef ]] Bowl")
+        assert 'href="/recipe/Beef%20%5D%5D%20Bowl">Beef ]] Bowl</a>' in h
+        h = one("**Big** *Bowl*")
+        assert "<strong>Big" not in h and ">**Big** *Bowl*</a>" in h
+        h = one("Meal: Soup")
+        assert 'href="/recipe/Meal%3A%20Soup">Meal: Soup</a>' in h
+        h = one("A/B")
+        assert 'href="/recipe/A%2FB"' in h
+        h = one("<script>x</script>")
+        assert "<script>" not in h and "&lt;script&gt;" in h
+
+    def test_blank_name_renders_no_link_or_brackets(self):
+        for name in ("", "   ", None):
+            h = window_view.window_day_html(_day("2026-12-12", "Saturday", [
+                {"meal": "dinner", "name": name, "servings": 1.0, "kind": "recipe"}]))
+            assert "[[" not in h and "<a" not in h
+
+    def test_empty_day_has_no_underscores(self):
+        h = window_view.window_day_html(_day("2026-12-11", "Friday"))
+        assert "<p>Nothing planned</p>" in h and "_" not in h
 
     def test_no_action_links_or_week_id(self):
+        import re
         day = _day("2026-12-14", "Monday", [
             {"meal": "dinner", "name": "A", "servings": 1.0, "kind": "recipe"}])
-        md = window_view.window_markdown(_payload([day]))
-        assert "kitchenos://" not in md and "```" not in md
-        import re
-        assert not re.search(r"\d{4}-W\d{2}", md)
+        h = window_view.window_day_html(day)
+        assert "kitchenos://" not in h and "```" not in h
+        assert not re.search(r"\d{4}-W\d{2}", h)

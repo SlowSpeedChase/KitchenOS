@@ -8,7 +8,9 @@ it so a caller can address a write.
 from __future__ import annotations
 
 from datetime import date, timedelta
+from html import escape
 from pathlib import Path
+from urllib.parse import quote
 
 _MEAL_ORDER = ("breakfast", "lunch", "snack", "dinner")
 
@@ -72,35 +74,36 @@ def window_payload(start: date, vault_path: Path, recipes_dir: Path) -> dict:
     }
 
 
-def _meal_line(meal: dict) -> str:
-    """One meal as a line the weekly note's own syntax would use."""
-    label = f"**{meal['meal'].capitalize()}:** "
-    name = " ".join(str(meal.get("name", "")).replace("[", "").replace("]", "").split())
+def _meal_html(meal: dict) -> str:
+    """One meal as the markup ``note_view`` produces for ``**Meal:** [[Recipe]]``.
+
+    Built here rather than through note_view's wikilink syntax because that
+    syntax cannot carry every recipe name: ``]]`` ends the link, ``|`` starts a
+    label and ``*`` is bold. Escaping the name and encoding the href directly
+    keeps the visible text and the link target exactly the stored name, and the
+    href matches the meal calendar's ``encodeURIComponent`` one.
+    """
+    label = f"<strong>{escape(str(meal['meal']).capitalize())}:</strong> "
+    name = str(meal.get("name") or "")
     kind = meal.get("kind", "recipe")
-    if kind == "recipe":
-        text = f"[[{name}]]"
-    elif kind == "meal":
-        text = f"[[Meal: {name}]]"  # a bundle: note_view renders it as plain text
+    if kind == "recipe" and name.strip():
+        text = f'<a class="wl" href="/recipe/{quote(name, safe="")}">{escape(name)}</a>'
     else:
-        text = name
+        # A bundle has no page of its own, plain text is plain text, and a
+        # blank name has nothing to link to.
+        text = escape(name)
     servings = meal.get("servings") or 1
     if servings != 1:
         text += f" x{servings:g}"
-    return label + text
+    return f"<p>{label}{text}</p>"
 
 
-def window_day_markdown(day: dict) -> str:
+def window_day_html(day: dict) -> str:
     """One day of the window: a heading, its meals, or a note that none are planned."""
     d = date.fromisoformat(day["date"])
-    lines = [f"## {day['day']} {d.strftime('%b')} {d.day}", ""]
+    parts = [f"<h2>{escape(day['day'])} {d.strftime('%b')} {d.day}</h2>"]
     if day["meals"]:
-        for meal in day["meals"]:
-            lines += [_meal_line(meal), ""]
+        parts += [_meal_html(m) for m in day["meals"]]
     else:
-        lines += ["_Nothing planned_", ""]
-    return "\n".join(lines)
-
-
-def window_markdown(payload: dict) -> str:
-    """The window as the narrow markdown ``note_view.render`` understands."""
-    return "\n".join(window_day_markdown(d) for d in payload["days"])
+        parts.append("<p>Nothing planned</p>")
+    return "\n".join(parts)

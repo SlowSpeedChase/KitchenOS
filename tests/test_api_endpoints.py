@@ -1599,13 +1599,9 @@ def test_meal_calendar_bad_start_and_start_with_week_are_400(client):
     assert client.get('/meal-calendar?start=today&week=2026-W31').status_code == 400
 
 
-def _meal_plan_window(tmp_vault):
-    _window_plan(tmp_vault)
-
-
 def test_current_meal_plan_start_renders_dated_days(client, tmp_vault, tmp_db):
     import re
-    _meal_plan_window(tmp_vault)
+    _window_plan(tmp_vault)
     response = client.get('/current/meal-plan?start=2026-07-31')
     assert response.status_code == 200
     body = response.get_data(as_text=True)
@@ -1623,7 +1619,7 @@ def test_current_meal_plan_start_renders_dated_days(client, tmp_vault, tmp_db):
 
 
 def test_current_meal_plan_start_today_uses_the_clock(client, tmp_vault, tmp_db, monkeypatch):
-    _meal_plan_window(tmp_vault)
+    _window_plan(tmp_vault)
     monkeypatch.setenv("KITCHENOS_TODAY", "2026-07-31")
     body = client.get('/current/meal-plan?start=today').get_data(as_text=True)
     assert 'data-date="2026-07-31"' in body
@@ -1635,10 +1631,33 @@ def test_current_meal_plan_bad_start_and_both_params_are_400(client):
 
 
 def test_current_meal_plan_without_start_is_the_week_page(client, tmp_vault, tmp_db):
-    _meal_plan_window(tmp_vault)
+    _window_plan(tmp_vault)
     body = client.get('/current/meal-plan?week=2026-W31').get_data(as_text=True)
     assert "data-date" not in body
-    assert "Next 7 days" not in body
+    assert "Beef Bowl" in body and "<h2>Friday (Jul 31)</h2>" in body
+    assert body.count("Next 7 days") == 1
+    assert "href='/current/meal-plan?start=today'" in body
+
+
+def test_current_meal_plan_window_keeps_awkward_names_intact(client, tmp_vault, tmp_db):
+    import html as htmllib
+    from urllib.parse import quote
+    from lib import serving_ledger as sl
+    (tmp_vault / "Recipes").mkdir(parents=True, exist_ok=True)
+    names = ["Beef ]] Bowl", "Chili [v2]", "A|B", "**Bold** Stew",
+             "Two\nLines", "<script>alert(1)</script>"]
+    for n in names:
+        sl.create_cook(recipe=n, week="2026-W31", servings_produced=2.0,
+                       date="2026-07-31", meal="dinner")
+    body = client.get('/current/meal-plan?start=2026-07-31').get_data(as_text=True)
+    assert "<script>alert" not in body
+    sec = body[body.index('<section data-date="2026-07-31"'):]
+    sec = sec[:sec.index("</section>")]
+    for n in names:
+        link = f'href="/recipe/{quote(n, safe="")}"'
+        assert link in sec, n
+        assert f'>{htmllib.escape(n)}</a>' in sec, n
+    assert "<strong>Bold" not in sec and "[[" not in sec
 
 
 def test_current_week_follows_the_pinned_clock(monkeypatch):
@@ -1658,6 +1677,7 @@ def test_prep_start_renders_the_window(client, monkeypatch):
     body = response.get_data(as_text=True)
     assert response.status_code == 200
     assert "Jul 31 - Aug 6, 2026" in body
+    assert "<a href='/prep'>Whole week</a>" in body and "prep?week=" not in body
     assert "prep?start=2026-08-07" in body and "prep?start=today" in body
 
 
