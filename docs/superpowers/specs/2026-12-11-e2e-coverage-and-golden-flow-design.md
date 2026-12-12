@@ -139,7 +139,7 @@ verified honesty would have to run the browser suite, which belongs to the ship 
 - `deploy_api.py stage --sha <sha>` refuses to stage when no record exists for that
   commit, and says which command to run.
 - `--skip-ship-check "<reason>"` exists for emergencies (for example a rollback-forward
-  when Chromium is broken). The reason is written into the rollout state so a skipped
+  when Chromium is broken). The reason is written into the release's `release.json` so a skipped
   check is visible afterwards. `rollback` is never gated.
 - `docs/OPERATIONS.md` "Reviewed API releases" gains the step.
 
