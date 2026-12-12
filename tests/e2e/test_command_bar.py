@@ -135,11 +135,30 @@ def test_undo_on_the_planner_reverses_without_reload(live_server, page, page_err
     assert page_errors == []
 
 
+def _unplan(live_server, prefix: str) -> None:
+    """Delete every dated cook of a recipe starting with ``prefix`` in the weeks
+    the engine loads (this week and next).
+
+    The DB is a copy of live data, so whether such a recipe is already planned
+    depends on what was planned when the suite started. When one is, "put X on
+    <day>" is a plan-or-move tie the engine rightly asks about first, and the
+    test would be exercising a different flow. Deleting from the throwaway copy
+    pins the state this test is about.
+    """
+    today = date.today()
+    for d in (today, today + timedelta(days=7)):
+        for c in _board(live_server, _iso_week(d)):
+            if c["recipe"].startswith(prefix) and c.get("date"):
+                resp = requests.delete(live_server.url(f"/api/cooks/{c['id']}"), timeout=30)
+                assert resp.status_code == 200, resp.text
+
+
 def test_ambiguous_recipe_asks_with_buttons(live_server, page, page_errors):
     resp = requests.get(live_server.url("/api/recipes"), timeout=60).json()
     names = [r["name"] for r in (resp if isinstance(resp, list) else resp["recipes"])]
     if sum(n.startswith("Chicken Caldo") for n in names) < 2:
         pytest.skip("corpus copy has fewer than two Chicken Caldo recipes")
+    _unplan(live_server, "Chicken Caldo")
     saturday = _next(5)
 
     def caldos():
@@ -153,6 +172,8 @@ def test_ambiguous_recipe_asks_with_buttons(live_server, page, page_errors):
         page.goto(live_server.url("/"), wait_until="networkidle")
         _tell(page, "put chicken caldo on saturday")
         page.wait_for_selector(".ko-tell-option")
+        # The recipe question, not the plan-or-move one: the first option must plan.
+        expect(page.locator("#ko-tell-result p")).to_have_text("Which one?")
         labels = page.locator(".ko-tell-option").all_inner_texts()
         assert len(labels) >= 2
         page.locator(".ko-tell-option").first.click()
