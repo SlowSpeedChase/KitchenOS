@@ -4840,7 +4840,26 @@ def meal_calendar_page():
     from /api/week-board/<week> (``planned_meals``), so it can never disagree
     with the planner about what is on a day.
     """
-    return _serve_page('meal_calendar.html'), 200, {'Content-Type': 'text/html'}
+    from lib import window_view
+    from lib.today import today
+
+    raw_start = request.args.get('start')
+    raw_week = request.args.get('week')
+    if raw_start is None:
+        blob = 'null'
+    else:
+        if raw_week:
+            return error_page("Use either ?week= or ?start=, not both."), 400
+        try:
+            start = window_view.parse_start(raw_start)
+        except ValueError:
+            return error_page("Invalid start (expected YYYY-MM-DD or 'today')"), 400
+        # The server owns the window and today's date; the page never asks the
+        # browser clock. '<' is escaped so the blob cannot close the script tag.
+        blob = json.dumps({'start': start.isoformat(),
+                           'today': today().isoformat()}).replace('<', '\\u003c')
+    return _serve_page('meal_calendar.html', [('__WINDOW_VIEW__', blob)]), 200, \
+        {'Content-Type': 'text/html'}
 
 
 @app.route('/recent', methods=['GET'])

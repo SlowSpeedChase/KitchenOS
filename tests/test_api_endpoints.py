@@ -1573,3 +1573,27 @@ def test_api_window_unplanned_is_200_and_not_planned(client, tmp_vault, tmp_db):
     body = response.get_json()
     assert body["planned"] is False
     assert len(body["days"]) == 7 and all(d["meals"] == [] for d in body["days"])
+
+
+def test_meal_calendar_start_renders_start_and_today(client, monkeypatch):
+    monkeypatch.setenv("KITCHENOS_TODAY", "2026-07-31")
+    body = client.get('/meal-calendar?start=2026-08-03').get_data(as_text=True)
+    assert '"start": "2026-08-03"' in body and '"today": "2026-07-31"' in body
+
+
+def test_meal_calendar_start_today_resolves_on_the_server(client, monkeypatch):
+    monkeypatch.setenv("KITCHENOS_TODAY", "2026-07-31")
+    response = client.get('/meal-calendar?start=today')
+    assert response.status_code == 200
+    assert '"start": "2026-07-31"' in response.get_data(as_text=True)
+
+
+def test_meal_calendar_without_start_has_no_window_blob(client):
+    for url in ('/meal-calendar', '/meal-calendar?week=2026-W31'):
+        body = client.get(url).get_data(as_text=True)
+        assert 'WINDOW_VIEW = null' in body
+
+
+def test_meal_calendar_bad_start_and_start_with_week_are_400(client):
+    assert client.get('/meal-calendar?start=bogus').status_code == 400
+    assert client.get('/meal-calendar?start=today&week=2026-W31').status_code == 400

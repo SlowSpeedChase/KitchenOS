@@ -58,6 +58,7 @@
             white-space: nowrap;
         }
         .week-nav a.arrow { font-size: 18px; min-width: 40px; justify-content: center; }
+        .week-nav a[hidden] { display: none; }
         .week-nav .spacer { flex: 1; }
         .week-nav a.edit { color: var(--app-kitchenos); }
 
@@ -142,6 +143,8 @@
         <a id="prev-week" class="arrow" href="#" aria-label="Previous week">‹</a>
         <a id="this-week" href="/meal-calendar">This week</a>
         <a id="next-week" class="arrow" href="#" aria-label="Next week">›</a>
+        <a id="window-link" href="/meal-calendar?start=today">Next 7 days</a>
+        <a id="whole-week" href="#" hidden>Whole week</a>
         <span class="spacer"></span>
         <a class="edit" id="edit-link" href="/meal-planner">Edit in planner</a>
     </nav>
@@ -189,6 +192,93 @@
         }
 
         function fmtCount(n) { return Number.isInteger(n) ? String(n) : n.toFixed(1); }
+
+        // Server-rendered: {start, today} in window mode (?start=), else null.
+        const WINDOW_VIEW = __WINDOW_VIEW__;
+        const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+        // Shift a YYYY-MM-DD by n days with UTC arithmetic: no clock, no timezone.
+        function shiftISO(iso, n) {
+            const [y, m, d] = iso.split('-').map(Number);
+            return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
+        }
+
+        function wireWindowNav(win) {
+            document.getElementById('prev-week').href = `/meal-calendar?start=${shiftISO(win.start, -7)}`;
+            document.getElementById('prev-week').setAttribute('aria-label', 'Previous 7 days');
+            document.getElementById('next-week').href = `/meal-calendar?start=${shiftISO(win.start, 7)}`;
+            document.getElementById('next-week').setAttribute('aria-label', 'Next 7 days');
+            const thisWeekLink = document.getElementById('this-week');
+            thisWeekLink.href = '/meal-calendar?start=today';
+            thisWeekLink.textContent = 'Today';
+            document.getElementById('window-link').hidden = true;
+            const whole = document.getElementById('whole-week');
+            whole.hidden = false;
+            whole.href = `/meal-calendar?week=${win.days[0].week}`;
+            document.getElementById('edit-link').href = `/meal-planner?week=${win.days[0].week}`;
+            document.getElementById('week-label').textContent = win.label;
+            document.title = `Meal calendar · ${win.label}`;
+        }
+
+        function renderWindow(win) {
+            const daysEl = document.getElementById('days');
+            daysEl.innerHTML = '';
+            win.days.forEach(day => {
+                const card = el('article', 'day');
+                card.dataset.date = day.date;
+                const isToday = day.date === win.today;
+                if (isToday) card.classList.add('today');
+                const [, m, d] = day.date.split('-').map(Number);
+
+                const head = el('div', 'day-head');
+                head.appendChild(el('span', 'day-name', `${day.day}, ${MONTHS[m - 1]} ${d}`));
+                if (isToday) head.appendChild(el('span', 'today-tag', 'Today'));
+                if (day.totals && day.totals.calories) {
+                    head.appendChild(el('span', 'day-kcal', `${Math.round(day.totals.calories)} kcal`));
+                }
+                card.appendChild(head);
+
+                if (!day.meals.length) card.appendChild(el('div', 'nothing', 'Nothing planned'));
+                MEALS.forEach(meal => {
+                    const items = day.meals.filter(p => p.meal === meal);
+                    if (!items.length) return;
+                    const row = el('div', 'meal');
+                    row.appendChild(el('div', 'meal-label', MEAL_LABELS[meal]));
+                    const list = el('div', 'meal-items');
+                    items.forEach(p => {
+                        const line = el('div');
+                        if (p.kind === 'recipe' || !p.kind) line.appendChild(recipeLink(p.name));
+                        else line.appendChild(el('span', null, p.name));
+                        const servings = p.servings && Math.abs(p.servings - 1) > 1e-6
+                            ? ` · ${fmtCount(p.servings)} servings` : '';
+                        if (servings) {
+                            line.append(' ');
+                            line.appendChild(el('span', 'tag', servings.slice(3)));
+                        }
+                        list.appendChild(line);
+                    });
+                    row.appendChild(list);
+                    card.appendChild(row);
+                });
+                daysEl.appendChild(card);
+            });
+            document.getElementById('unscheduled').innerHTML = '';
+        }
+
+        async function loadWindow() {
+            document.getElementById('week-label').textContent = 'Loading…';
+            try {
+                const resp = await fetch(`/api/window?start=${WINDOW_VIEW.start}`);
+                if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+                const win = await resp.json();
+                wireWindowNav(win);
+                renderWindow(win);
+            } catch (err) {
+                const daysEl = document.getElementById('days');
+                daysEl.innerHTML = '';
+                daysEl.appendChild(el('div', 'error', 'Couldn’t load these days. Reload to try again.'));
+            }
+        }
 
         const params = new URLSearchParams(location.search);
         const thisWeek = dateToISOWeek(new Date());
@@ -292,7 +382,7 @@
             }
         }
 
-        load();
+        if (WINDOW_VIEW) loadWindow(); else load();
     </script>
 </body>
 </html>
