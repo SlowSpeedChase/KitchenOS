@@ -3709,14 +3709,23 @@ def _current_living_shopping_list(raw_start):
     try:
         if path.is_file():
             text = path.read_bytes().decode('utf-8')
-            window_start = living_meta(parse_document(text))["window_start"]
-            stale = window_start != now.isoformat()
+            damaged = False
+            try:
+                window_start = living_meta(parse_document(text))["window_start"]
+            except RuntimeError:
+                # A hand edit the strict parser refuses (a duplicated row id, a
+                # broken marker). The renderer is text-based, so the note still
+                # shows; the page's one rebuild salvages it. Nothing is written.
+                damaged = True
+            stale = damaged or window_start != now.isoformat()
             body = note_view.render(text)
             if stale:
                 built = (f"Built for {_d.fromisoformat(window_start).strftime('%b %-d')}."
                          if window_start else "Built for an earlier day.")
+                what = ("This list needs repairing and is being rebuilt…" if damaged
+                        else "Updating the list…")
                 stale_line = (f'<p class="msg" id="stale-note" role="status">{escape(built)} '
-                              'Updating the list…</p>')
+                              f'{what}</p>')
             encoded = quote(f"Shopping Lists/{path.stem}", safe='')
             obsidian = (f'<a href="obsidian://open?vault={paths.vault_root().name}'
                         f'&file={encoded}">Open in Obsidian ›</a>')

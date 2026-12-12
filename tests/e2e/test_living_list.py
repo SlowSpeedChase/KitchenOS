@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import time
+from datetime import datetime, timedelta
 
 import pytest
 import requests
@@ -39,6 +40,17 @@ def _saved(server):
     r = requests.get(server.url(API), timeout=30)
     r.raise_for_status()
     return r.json()
+
+
+def _dates_the_page_states(page):
+    """The seven dates the page's window label names, read from the page."""
+    label = page.locator(".sub").inner_text()
+    m = re.fullmatch(r"\s*(\w{3}) (\d{1,2}) - (\w{3}) (\d{1,2}), (\d{4})\s*", label)
+    assert m, f"unreadable window label: {label!r}"
+    end = datetime.strptime(f"{m[3]} {m[4]} {m[5]}", "%b %d %Y").date()
+    first = end - timedelta(days=6)
+    assert (first.strftime("%b"), str(first.day)) == (m[1], m[2]), label
+    return [(first + timedelta(days=i)).isoformat() for i in range(7)]
 
 
 def _set_window_start(server, day):
@@ -95,10 +107,8 @@ def test_build_the_list_from_the_empty_state(window_server, page, page_errors):
     in_data = saved_dates_in_window(window_server, set(window_dates(WINDOW_TODAY)))
     assert in_data
     assert set(derived) <= in_data
-    on_screen = re.search(r"Dec 11 - Dec 17, 2026", page.locator(".sub").inner_text())
-    assert on_screen
-    # The page states the window it covers; check it against the dates it names.
-    assert_same_window(WINDOW_TODAY, on_screen=window_dates(WINDOW_TODAY),
+    # The page states the window it covers; read the dates from what it shows.
+    assert_same_window(WINDOW_TODAY, on_screen=_dates_the_page_states(page),
                        in_data=in_data, derived=derived)
     assert page.locator("h1").inner_text().strip() == "Next 7 days"
     assert page.locator("#living").get_attribute("data-window-start") == WINDOW_TODAY
@@ -159,7 +169,10 @@ def test_a_bigger_need_after_a_tick_comes_back_unticked(window_server, page, pag
     row = _row(page, "kidney beans")
     assert not row.locator("input.tick-box").is_checked()
     text = row.inner_text().lower()
-    assert "already bought" in text or "ticked earlier" in text, text
+    # Window Chili needs 1 cup; the second cook makes it 2, so 1 cup is extra and
+    # the 1 cup already ticked is named as bought.
+    assert "extra" in text, text
+    assert re.search(r"1 cup kidney beans already bought", text), text
     assert page_errors == [], f"living page raised: {page_errors}"
 
 
@@ -182,3 +195,121 @@ def test_a_stale_note_rebuilds_exactly_once(window_server, page, page_errors):
     assert page.locator("#living").get_attribute("data-stale") == "false"
     assert _saved(window_server)["window_start"] == WINDOW_TODAY
     assert page_errors == [], f"living page raised: {page_errors}"
+
+
+def _damage_by_duplicating_a_row(server):
+    path = _note_path(server)
+    lines = path.read_text(encoding="utf-8").splitlines()
+    at = next(i for i, line in enumerate(lines) if "kitchenos-item:" in line)
+    lines.insert(at, lines[at])
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _visible_rows(page):
+    return sorted(_rows(page).nth(i).inner_text().strip() for i in range(_rows(page).count()))
+
+
+def _count_posts(page):
+    posts = []
+    page.on("request", lambda r: posts.append(r.url)
+            if r.method == "POST" and r.url.endswith("/generate-shopping-list") else None)
+    return posts
+
+
+@covers("/current/shopping-list", "/generate-shopping-list")
+def test_a_damaged_note_opens_and_repairs_itself_once(window_server, page, page_errors):
+    _build(window_server, page)
+    original = _visible_rows(page)
+    assert original
+    _damage_by_duplicating_a_row(window_server)
+
+    posts = _count_posts(page)
+    page.goto(window_server.url(PAGE))
+    assert page.locator("#living").get_attribute("data-stale") == "true"
+    assert "needs repairing" in page.locator("#stale-note").inner_text()
+    page.wait_for_function("() => document.querySelector('#living')"
+                           ".dataset.stale === 'false'", timeout=15_000)
+    page.wait_for_load_state("networkidle")
+    assert len(posts) == 1, posts
+    assert "needs repairing" not in page.locator("body").inner_text()
+    healthy = _visible_rows(page)
+    for line in original:
+        assert line in healthy, f"{line!r} was lost in the repair: {healthy}"
+    assert _saved(window_server)["window_start"] == WINDOW_TODAY
+    # The damaged note's one expected console line: the tick script's first read
+    # of the saved list is refused (409) until the repair has run.
+    assert all("409" in e for e in page_errors), page_errors
+
+
+def _stale_note_and_stub(server, page, stub):
+    """Build, make the note stale, stub the rebuild POST, open the page."""
+    _build(server, page)
+    _set_window_start(server, "2026-12-10")
+    posts = _count_posts(page)
+    page.route("**/generate-shopping-list", stub)
+    page.goto(server.url(PAGE))
+    return posts
+
+
+def _assert_error_stays_visible(page, posts):
+    page.wait_for_function(
+        "() => /Couldn.t update it/.test(document.querySelector('#stale-note').innerText)",
+        timeout=15_000)
+    page.wait_for_timeout(500)
+    message = page.locator("#stale-note").inner_text()
+    assert "Dec 10" in message, message          # the day the note was built for
+    assert _row(page, "kidney beans").count() == 1   # the stale note stays visible
+    assert page.locator("#living").get_attribute("data-stale") == "true"
+    assert len(posts) == 1, posts                 # no retry
+
+
+@covers("/current/shopping-list", "/generate-shopping-list")
+def test_a_rebuild_that_reports_failure_keeps_the_stale_note_and_names_its_day(
+        window_server, page, page_errors):
+    posts = _stale_note_and_stub(window_server, page, lambda route: route.fulfill(
+        status=200, content_type="application/json",
+        body='{"success": false, "error": "the generator is down"}'))
+    _assert_error_stays_visible(page, posts)
+    assert "the generator is down" in page.locator("#stale-note").inner_text()
+
+
+@covers("/current/shopping-list", "/generate-shopping-list")
+def test_a_rebuild_that_returns_500_keeps_the_stale_note_and_names_its_day(
+        window_server, page, page_errors):
+    posts = _stale_note_and_stub(window_server, page, lambda route: route.fulfill(
+        status=500, content_type="application/json", body='{"error": "boom"}'))
+    _assert_error_stays_visible(page, posts)
+
+
+@covers("/current/shopping-list", "/generate-shopping-list", "/api/shopping-list/saved/<week>")
+def test_a_failed_rebuild_reloads_when_another_tab_already_rebuilt_it(
+        window_server, page, page_errors):
+    _build(window_server, page)
+    # The page is served stale; then another tab rebuilds before this page's POST fails.
+    _set_window_start(window_server, "2026-12-10")
+    served = []
+
+    def stale_page_then_fresh_note(route):
+        route.fulfill(response=route.fetch())
+        served.append(1)
+
+    page.route("**/current/shopping-list*", stale_page_then_fresh_note)
+    posts = _count_posts(page)
+
+    def fail_after_a_peer_rebuilt(route):
+        r = requests.post(window_server.url("/generate-shopping-list"),
+                          json={"week": "rolling"}, timeout=60)
+        assert r.ok and r.json()["success"] is True
+        route.fulfill(status=500, content_type="application/json", body='{"error": "lost the race"}')
+
+    page.route("**/generate-shopping-list", fail_after_a_peer_rebuilt)
+    page.goto(window_server.url(PAGE))
+    page.wait_for_function("() => document.querySelector('#living').dataset.stale === 'false'",
+                           timeout=15_000)
+    page.wait_for_load_state("networkidle")
+    assert len(served) == 2, "the page should have been reloaded once"
+    assert len(posts) == 1, posts
+    assert "Couldn't update it" not in page.locator("body").inner_text()
+    assert _row(page, "kidney beans").count() == 1
+    # The stubbed 500 is the only console noise expected.
+    assert all("500" in e for e in page_errors), page_errors

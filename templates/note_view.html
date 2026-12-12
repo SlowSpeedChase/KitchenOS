@@ -406,7 +406,7 @@
     const living = document.getElementById('living');
     if (!living || living.dataset.stale !== 'true') return;
     const note = document.getElementById('stale-note');
-    const built = note ? note.textContent.replace(/ Updating the list….*$/, '') : '';
+    const built = note ? note.textContent.replace(/ (Updating the list|This list needs repairing).*$/, '') : '';
     function failed(why) {
         if (!note) return;
         note.className = 'msg bad';
@@ -422,7 +422,16 @@
         if (!r.ok || d.success === false) throw new Error(d.error || 'the rebuild failed');
         if (d.window_start !== living.dataset.today) throw new Error('the list is still for an earlier day');
         location.reload();
-    } catch (err) { failed(err.message); }
+    } catch (err) {
+        // Another tab may have rebuilt it first: trust the note on disk over this
+        // request's failure, and show an error only if it is still stale.
+        try {
+            const r = await fetch('/api/shopping-list/saved/' + living.dataset.list);
+            const d = await r.json();
+            if (r.ok && d.stale === false) { location.reload(); return; }
+        } catch (ignored) { /* fall through to the original error */ }
+        failed(err.message);
+    }
 })();
 </script>
 </body>

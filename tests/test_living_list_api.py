@@ -530,6 +530,26 @@ def test_a_stale_note_is_shown_and_the_get_writes_nothing(client):
     assert living_path().read_bytes() == before
 
 
+def test_a_damaged_note_still_opens_marked_stale_and_the_get_writes_nothing(client):
+    plan_window()
+    generate(client)
+    lines = living_text().splitlines()
+    row = next(i for i, l in enumerate(lines) if "kitchenos-item:" in l)
+    lines.insert(row, lines[row])  # a duplicated row id: parse_document refuses it
+    living_path().write_text("\n".join(lines) + "\n", encoding="utf-8")
+    from lib.shopping_note import parse_document
+    with pytest.raises(RuntimeError):
+        parse_document(living_text())
+    before = living_path().read_bytes()
+    response = client.get(PAGE)
+    html = response.get_data(as_text=True)
+    assert response.status_code == 200
+    assert 'data-stale="true"' in html
+    assert "dried beans" in html and "atlantic salmon" in html
+    assert "needs repairing" in html
+    assert living_path().read_bytes() == before
+
+
 def test_a_note_with_no_start_date_is_stale(client):
     plan_window()
     generate(client)
@@ -635,3 +655,4 @@ def test_dropped_dates_for_a_roll(client):
     assert drop("2026-07-14", date(2026, 7, 13)) is None
     assert drop(None, date(2026, 7, 13)) is None
     assert drop("2026-05-01", date(2026, 7, 13)) is None
+
