@@ -898,16 +898,187 @@ def test_a_dated_cook_on_a_current_day_is_not_used_up(client, monkeypatch):
         "2 cups dried beans (extra; 2 cups dried beans already bought)", False)
 
 
-def test_dropped_needs_leave_out_only_the_cooks_today_counted(client):
+# Failing sequences from the recheck of 63dcd2b: placements on a later week's dates.
+
+def test_a_cook_placed_jul_11_and_13_is_used_when_its_week_leaves(client, monkeypatch):
+    _undated_chili("2026-07-11", "2026-07-13")
+    cook("Chili", W29, "2026-07-19")
+    _generate_on(client, monkeypatch, "2026-07-11")
+    assert _row(client, "dried beans") == ("2 cups dried beans", False)
+    _tick(client, "dried beans")
+    _generate_on(client, monkeypatch, "2026-07-12")
+    assert _row(client, "dried beans") == ("2 cups dried beans", True)
+    _generate_on(client, monkeypatch, "2026-07-13")
+    assert _row(client, "dried beans") == ("2 cups dried beans", False)
+    _generate_on(client, monkeypatch, "2026-07-14")
+    assert _row(client, "dried beans") == ("2 cups dried beans", False)
+
+
+def test_a_cook_placed_only_on_jul_13_is_used_when_its_week_leaves(client, monkeypatch):
+    _undated_chili("2026-07-13")
+    cook("Chili", W29, "2026-07-19")
+    _generate_on(client, monkeypatch, TODAY)
+    _tick(client, "dried beans")
+    for day in ("2026-07-08", "2026-07-09", "2026-07-10", "2026-07-11", "2026-07-12"):
+        _generate_on(client, monkeypatch, day)
+        assert _row(client, "dried beans") == ("2 cups dried beans", True), day
+    for day in ("2026-07-13", "2026-07-14"):
+        _generate_on(client, monkeypatch, day)
+        assert _row(client, "dried beans") == ("2 cups dried beans", False), day
+
+
+def _bought_tsp(needle):
+    from lib.shopping_note import _METADATA, _decode
+    text = living_text()
+    meta = _decode(_METADATA.search(text).group(1))
+    line = next(l for l in text.splitlines() if needle in l and "kitchenos-item:" in l)
+    row_id = line.split("kitchenos-item:")[1].split()[0]
+    bought = meta["rows"][row_id].get("bought")
+    return None if bought is None else round(bought["value"], 3)
+
+
+def test_five_dated_cooks_reduce_by_one_day_per_roll(client, monkeypatch, vault):
+    _add_recipe(vault, "Rice Bowl", ("1", "cup", "rice"))
+    for d in range(7, 12):
+        cook("Rice Bowl", W28, f"2026-07-{d:02d}")
+    _generate_on(client, monkeypatch, TODAY)
+    _tick(client, "rice")  # 5 cups; the next rebuild records what was bought
+    for n, day in enumerate(("2026-07-08", "2026-07-09", "2026-07-10", "2026-07-11"), 1):
+        _generate_on(client, monkeypatch, day)
+        assert _row(client, "rice") == (f"{5 - n} cup{'s' if 5 - n > 1 else ''} rice", True)
+        assert _bought_tsp("rice") == 48.0 * (5 - n), day
+
+
+def test_a_week_of_rolls_uses_every_cook_exactly_once(client, monkeypatch, vault):
+    # 5 dated cups + 1 undated cup in W28, bought together on Jul 7. Rolling day
+    # by day, the remembered purchase falls by exactly 6 cups in all.
+    _add_recipe(vault, "Rice Bowl", ("1", "cup", "rice"))
+    for d in range(7, 12):
+        cook("Rice Bowl", W28, f"2026-07-{d:02d}")
+    sl.create_cook(recipe="Rice Bowl", week=W28, scale=1.0, servings_produced=4.0)
+    cook("Rice Bowl", W29, "2026-07-19")  # enters the window on Jul 13
+    _generate_on(client, monkeypatch, TODAY)
+    _tick(client, "rice")
+    bought = []
+    for day in ("2026-07-08", "2026-07-09", "2026-07-10", "2026-07-11", "2026-07-12"):
+        _generate_on(client, monkeypatch, day)
+        assert _row(client, "rice")[1] is True, day
+        bought.append(_bought_tsp("rice"))
+    assert bought == [240.0, 192.0, 144.0, 96.0, 48.0]  # 6 cups bought
+    _generate_on(client, monkeypatch, "2026-07-13")  # the undated cup is used now
+    assert _row(client, "rice") == ("1 cup rice", False)
+    assert _bought_tsp("rice") is None  # 6 cups used in all: one per cook
+
+
+def test_the_everyday_undated_cook_is_never_reasked_while_its_week_is_in_the_window(
+        client, monkeypatch):
+    _undated_chili()
+    _generate_on(client, monkeypatch, TODAY)
+    _tick(client, "dried beans")
+    for day in ("2026-07-08", "2026-07-09", "2026-07-10", "2026-07-11", "2026-07-12"):
+        _generate_on(client, monkeypatch, day)
+        assert _row(client, "dried beans") == ("2 cups dried beans", True), day
+
+
+def test_a_cook_placed_jul_7_and_jul_20_is_used_once_at_jul_8(client, monkeypatch):
+    _undated_chili("2026-07-07", "2026-07-20")
+    _generate_on(client, monkeypatch, TODAY)
+    _tick(client, "dried beans")
+    cook("Chili", W29, "2026-07-14")
+    _generate_on(client, monkeypatch, "2026-07-08")  # used here: 0 left of 2
+    assert _row(client, "dried beans") == ("2 cups dried beans", False)
+    _tick(client, "dried beans")
+    for day in ("2026-07-09", "2026-07-10", "2026-07-11", "2026-07-12", "2026-07-13"):
+        _generate_on(client, monkeypatch, day)  # not used a second time
+        assert _row(client, "dried beans") == ("2 cups dried beans", True), day
+    # Jul 14: the Jul 20 placement enters the window, but the window build only
+    # reads cooks of the weeks it overlaps (W29, W30), so the W28 cook adds
+    # nothing: the list shows the Jul 14 cook's 2 cups, still ticked.
+    _generate_on(client, monkeypatch, "2026-07-14")
+    assert _row(client, "dried beans") == ("2 cups dried beans", True)
+
+
+def test_a_three_day_gap_uses_each_cook_once(client, monkeypatch, vault):
+    _add_recipe(vault, "Rice Bowl", ("1", "cup", "rice"))
+    sl.create_cook(recipe="Rice Bowl", week=W28, scale=1.0, servings_produced=4.0)
+    for d in (10, 11, 12):
+        cook("Rice Bowl", W28, f"2026-07-{d}")
+    cook("Rice Bowl", W29, "2026-07-14")
+    _generate_on(client, monkeypatch, "2026-07-10")
+    _tick(client, "rice")  # 5 cups; the next rebuild records what was bought
+    # Jul 11 and 12 are skipped; W28 left. Used: the undated cup and Jul 10-12.
+    _generate_on(client, monkeypatch, "2026-07-13")
+    assert _row(client, "rice") == ("1 cup rice", True)
+    assert _bought_tsp("rice") == 48.0
+
+
+def test_a_used_cook_outside_the_weeks_that_left_forgets_the_purchase(client, monkeypatch):
+    # A W29 cook placed on Sunday Jul 12 (W28): used at the Jul 13 roll, but
+    # the days that left (Jul 12, W28) do not read W29, so its need cannot be
+    # measured. The purchase is forgotten rather than kept.
+    made = sl.create_cook(recipe="Chili", week=W29, scale=1.0, servings_produced=4.0)
+    sl.add_placement(made["id"], "slot", 1.0, date="2026-07-12", meal="dinner")
+    cook("Chili", W29, "2026-07-19")
+    _generate_on(client, monkeypatch, "2026-07-12")
+    _tick(client, "dried beans")
+    _generate_on(client, monkeypatch, "2026-07-13")
+    assert _row(client, "dried beans") == ("2 cups dried beans", False)
+
+
+def _markdown_week(week_num, monday, dinners):
+    names = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+    body = f"# Meal Plan - Week {week_num}\n\n"
+    for i, name in enumerate(names):
+        dinner = "[[Chili]]\n" if name in dinners else ""
+        body += (f"## {name} (Jul {monday + i})\n### Breakfast\n\n### Lunch\n\n### Snack\n\n"
+                 f"### Dinner\n{dinner}\n### Notes\n\n")
+    return body
+
+
+def test_a_ledger_week_then_a_markdown_week_rolls_each_day_once(client, monkeypatch, vault):
+    cook("Chili", W28, "2026-07-12")
+    (vault / "Meal Plans" / f"{W29}.md").write_text(_markdown_week(29, 13, {"Tuesday"}))
+    _generate_on(client, monkeypatch, "2026-07-12")
+    assert _row(client, "dried beans") == ("4 cups dried beans", False)
+    _tick(client, "dried beans")
+    _generate_on(client, monkeypatch, "2026-07-13")  # the ledger Sunday was used
+    assert _row(client, "dried beans") == ("2 cups dried beans", True)
+    assert _bought_tsp("dried beans") == 96.0
+    _generate_on(client, monkeypatch, "2026-07-14")  # Monday had no Chili
+    assert _bought_tsp("dried beans") == 96.0
+    _generate_on(client, monkeypatch, "2026-07-15")  # the markdown Tuesday was used
+    assert "dried beans" not in living_text()
+
+
+def test_a_markdown_week_then_a_ledger_week_rolls_each_day_once(client, monkeypatch, vault):
+    (vault / "Meal Plans" / f"{W28}.md").write_text(_markdown_week(28, 6, {"Sunday"}))
+    cook("Chili", W29, "2026-07-14")
+    _generate_on(client, monkeypatch, "2026-07-12")
+    _tick(client, "dried beans")
+    _generate_on(client, monkeypatch, "2026-07-13")  # the markdown Sunday was used
+    assert _row(client, "dried beans") == ("2 cups dried beans", True)
+    assert _bought_tsp("dried beans") == 96.0
+    _generate_on(client, monkeypatch, "2026-07-14")
+    assert _bought_tsp("dried beans") == 96.0
+    _generate_on(client, monkeypatch, "2026-07-15")  # the ledger Tuesday was used
+    assert "dried beans" not in living_text()
+
+
+def test_dropped_needs_are_the_cooks_the_old_window_counted_and_today_does_not(client):
     from datetime import date
+    from lib.print_week import window_dates
     from lib.shopping_note import generated_identity
     made = _undated_chili()
     _note_built_on_jul_7(client)  # adds Chili dated Jul 8
     beans = generated_identity({"item": "dried beans", "needed": {"amount": "2", "unit": "cup"}})
-    # Jul 7 left; the undated cook still counts today, so nothing was used.
-    assert api_server._living_dropped_needs(date(2026, 7, 8), [made["id"]]) == ({}, TODAY)
-    # Not counted today (its week left): it was used.
-    needs, _ = api_server._living_dropped_needs(date(2026, 7, 8), [])
+    today = slg.generate_shopping_list_for_dates(window_dates(date(2026, 7, 8)), None)
+    assert made["id"] in today["counted_cook_ids"] and len(today["counted_cook_ids"]) == 2
+    # Both still count on Jul 8: nothing was used.
+    assert api_server._living_dropped_needs(
+        date(2026, 7, 8), today["counted_cook_ids"]) == ({}, TODAY)
+    # Had today stopped counting the undated cook, that one cook was used.
+    dated = [i for i in today["counted_cook_ids"] if i != made["id"]]
+    needs, _ = api_server._living_dropped_needs(date(2026, 7, 8), dated)
     assert needs[beans]["value"] == pytest.approx(96.0, rel=1e-3)
 
 
@@ -921,10 +1092,10 @@ def test_window_build_reports_the_ledger_cooks_it_counted(client):
     assert sorted(result["counted_cook_ids"]) == sorted([counted["id"], dated["id"]])
     assert outside["id"] not in result["counted_cook_ids"]
     json.dumps(result["counted_cook_ids"])
-    # Excluding by id leaves the others counted.
-    left = slg.generate_shopping_list_for_dates(days, None, exclude_cook_ids=[counted["id"]])
-    assert left["counted_cook_ids"] == [dated["id"]]
-    assert sorted(left["items"]) == ["1 lb ground beef", "2 cups dried beans"]
+    # only_cook_ids counts exactly those cooks of the weeks read, date rule aside.
+    only = slg.generate_shopping_list_for_dates(days[:1], None, only_cook_ids=[dated["id"]])
+    assert only["counted_cook_ids"] == [dated["id"]]
+    assert sorted(only["items"]) == ["1 lb ground beef", "2 cups dried beans"]
 
 
 def test_preview_and_generate_responses_do_not_carry_counted_cook_ids(client):

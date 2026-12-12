@@ -1269,6 +1269,15 @@ def test_a_staple_tick_first_seen_at_a_roll_counts_from_the_previous_start(note)
     assert texts(roll_to(TODAY + timedelta(days=7))) == [("1 gal milk", False)]
 
 
+def test_a_staple_tick_already_7_days_old_when_first_seen_expires_at_that_roll(note):
+    row = save([], fallback=MILK).rows[0]
+    tick(note, row.id)  # ticked on TODAY; the next rebuild is 9 days later
+    later = save([], fallback=MILK, today=TODAY + timedelta(days=9), dropped={},
+                 dropped_for=TODAY.isoformat())
+    assert texts(later) == [("1 gal milk", False)]
+    assert "ticked_on" not in snapshots(note)[row.id]
+
+
 def test_a_staple_tick_from_before_the_field_existed_counts_from_the_previous_start(note):
     from lib.shopping_note import _METADATA, _decode, _encode
 

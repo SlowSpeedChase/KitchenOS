@@ -2139,20 +2139,27 @@ def _living_dropped_dates(old_start, day):
     return [old + _timedelta(days=i) for i in range(max(gap, 0))]
 
 
+def _living_old_span(old_start, day):
+    """The dates the last rebuild's window covered, plus any gap days up to
+    yesterday: ``old_start`` through ``max(old_start + 6, day - 1)``."""
+    from datetime import date as _date, timedelta as _timedelta
+    old = _date.fromisoformat(old_start)
+    last = max(old + _timedelta(days=6), day - _timedelta(days=1))
+    return [old + _timedelta(days=i) for i in range((last - old).days + 1)]
+
+
 def _living_dropped_needs(day, counted_cook_ids=()):
     """``(dropped_needs, dropped_for)`` for the rebuild at ``day``. Never raises.
 
-    ``counted_cook_ids`` are the ledger cooks today's window build counted
-    (its ``counted_cook_ids``). Those are still to be cooked, so the days that
-    left did not use them; every other cook those days count was used, once:
-    an unscheduled cook stops counting when its week leaves the window, and
-    that roll is the one that uses it.
+    The ledger cooks used at a day roll are exactly those the old window
+    counted (``_living_old_span``) and today's window does not
+    (``counted_cook_ids``, from today's build); each is used whole, once. Days
+    of markdown-owned weeks that left the window are used per date.
 
     ``dropped_for`` is the stored start the needs were computed against, read
     with the merge's own tolerant reader; the merge checks it again under the
-    note lock. Days that left are assumed cooked (if one was not, the list
-    asks to buy again, never hides a need), and use is read from today's plan
-    for those days. When the day may have rolled and the use cannot be
+    note lock. Use is read from today's plan (a cook deleted or moved since
+    is not counted). When the day may have rolled and the use cannot be
     computed, the answer is ``ALL_USED``: what was bought is forgotten.
     ``success: False`` with no planned week (``week_sources`` empty) means
     nothing was planned on those dates, so nothing was used (``{}``); any
@@ -2172,13 +2179,26 @@ def _living_dropped_needs(day, counted_cook_ids=()):
             return dates, old_start
         if not dates:
             return {}, old_start
+        old = generator.generate_shopping_list_for_dates(
+            _living_old_span(old_start, day), None)
+        if not old.get('success'):
+            if old.get('week_sources'):
+                app.logger.warning("living-list day-roll use unknown: %s", old.get('error'))
+                return ALL_USED, old_start
+            return {}, old_start  # nothing planned in the old window: nothing used
+        used = set(old['counted_cook_ids']) - set(counted_cook_ids)
         result = generator.generate_shopping_list_for_dates(
-            dates, None, exclude_cook_ids=counted_cook_ids)
+            dates, None, only_cook_ids=used)
         if not result.get('success'):
-            if result.get('week_sources'):
+            if result.get('week_sources') or used:
                 app.logger.warning("living-list day-roll use unknown: %s", result.get('error'))
                 return ALL_USED, old_start
             return {}, old_start
+        if set(result['counted_cook_ids']) != used:
+            # A used cook outside the weeks of the days that left (a placement
+            # before its own week): its need cannot be placed, so forget.
+            app.logger.warning("living-list day-roll: used cooks not found; forgetting")
+            return ALL_USED, old_start
         return dropped_needs_for_lines(result.get('lines') or []), old_start
     except Exception:
         app.logger.exception("living-list day-roll use unknown; forgetting purchases")

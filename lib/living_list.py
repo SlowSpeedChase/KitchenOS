@@ -27,10 +27,10 @@ the window needed. That much of a remembered purchase is no longer counted as
 bought, on the assumption that days that left the window were cooked. When
 that assumption is wrong the error is toward buying again, never toward
 hiding a need. Use is inferred from today's plan for the dates that left, so
-a cooked meal deleted or moved afterwards is not counted. A ledger cook that
-today's window still counts (one with no date, say, while its week overlaps
-the window) is not used by the days that left; it is used once, at the roll
-where today's window stops counting it. When the use cannot
+a cooked meal deleted or moved afterwards is not counted. The ledger cooks
+used at a roll are exactly those the old window (plus any gap days up to
+yesterday) counted and today's window does not, each whole and once; days of
+markdown-owned weeks that left are used per date. When the use cannot
 be known (a long gap, a failed lookup, needs computed for another window),
 the caller passes ``ALL_USED`` or the merge falls back to it: every
 remembered purchase is forgotten rather than kept.
@@ -481,7 +481,8 @@ def _living_fallbacks(manual, staple_of, rows_meta, wanted, today=None, rolled=F
     a same-day rebuild; on a day roll, the previous ``window_start``
     (``last_start``), the earliest day the tick can have been made since the
     last rebuild. Counting from it can only ask again early, never late. A
-    tick saved before this field existed is stamped the same way.
+    tick saved before this field existed is stamped the same way, and a tick
+    already STAPLE_TICK_DAYS old when first seen expires at that roll.
 
     Returns ``(rows, staple_of, extra snapshot keys by row id)``.
     """
@@ -502,13 +503,12 @@ def _living_fallbacks(manual, staple_of, rows_meta, wanted, today=None, rolled=F
         seen.add(key)
         now = wanted[key]
         if row.completed and now == shortfall:
-            ticked_on = snap.get("ticked_on")
-            if rolled and (forget or _staple_tick_expired(ticked_on, today)):
+            first_seen = last_start if rolled else (today.isoformat() if today else None)
+            stamp = snap.get("ticked_on") or first_seen
+            if rolled and (forget or _staple_tick_expired(stamp, today)):
                 kept.append(replace(row, text=now, completed=False))
             else:
                 kept.append(replace(row, text=now))
-                first_seen = last_start if rolled else (today.isoformat() if today else None)
-                stamp = ticked_on or first_seen
                 if stamp:
                     extra[row.id] = {"ticked_on": stamp}
         elif row.completed:
