@@ -110,3 +110,35 @@ def test_describe_uses_words_not_ids(gold_kitchen):
 def test_weeks_touched(gold_kitchen):
     outcome = _plan(CASES[0]["say"], CASES[0]["context"])
     assert planner.weeks_touched(outcome) == {"2026-W47"}
+
+
+def _plan_chow_mein():
+    """A planned chicken dish that is not a caldo: it shares only "chicken"."""
+    from lib import paths, serving_ledger
+    (paths.recipes_dir() / "Chicken Chow Mein.md").write_text(
+        '---\ntitle: "Chicken Chow Mein"\nservings: 4\n---\n\n## Ingredients\n\n'
+        "| Amount | Unit | Ingredient |\n|--------|------|------------|\n"
+        "| 1 | lb | chicken thighs |\n\n## Instructions\n\n1. Cook it.\n", encoding="utf-8")
+    serving_ledger.create_cook("Chicken Chow Mein", "2026-W47", servings_produced=4.0,
+                               date="2026-11-19", meal="dinner")
+
+
+def test_a_recipe_that_only_shares_a_word_with_the_plan_is_not_offered_a_move(gold_kitchen):
+    _plan_chow_mein()
+    outcome = _plan("put chicken caldo on saturday", {"screen": "home"})
+    assert isinstance(outcome, Question) and outcome.key == "recipe:0", outcome
+    assert [o.id for o in outcome.options] == ["Chicken Caldo A", "Chicken Caldo B"]
+
+
+def test_removing_a_recipe_that_is_not_planned_says_so(gold_kitchen):
+    _plan_chow_mein()
+    outcome = _plan("take chicken caldo off the plan", {"screen": "home"})
+    assert isinstance(outcome, Failure), outcome
+    assert outcome.reason == "That isn't on the meal plan."
+
+
+def test_a_bare_word_still_finds_the_planned_dish_to_move(gold_kitchen):
+    _plan_chow_mein()
+    outcome = _plan("move the chicken to saturday", {"screen": "home"})
+    assert isinstance(outcome, Plan), outcome
+    assert [(a.type, a.args.get("recipe")) for a in outcome.actions][0][0] == "move_cook"

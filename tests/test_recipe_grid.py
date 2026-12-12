@@ -205,6 +205,7 @@ class TestLlmGate:
         assert posted == [], "the kill switch must be checked before the request"
 
     def test_a_script_keeps_the_long_ollama_timeout(self, monkeypatch):
+        monkeypatch.delenv(llm_gate.DISABLE_ENV, raising=False)  # the shell may set it; these test the open gate
         seen = {}
         monkeypatch.setattr(recipe_grid.requests, "post", _capture(seen))
 
@@ -215,6 +216,7 @@ class TestLlmGate:
     def test_a_page_render_bounds_the_ollama_timeout(self, monkeypatch):
         from flask import Flask
 
+        monkeypatch.delenv(llm_gate.DISABLE_ENV, raising=False)  # the shell may set it; these test the open gate
         seen = {}
         monkeypatch.setattr(recipe_grid.requests, "post", _capture(seen))
 
@@ -227,6 +229,7 @@ class TestLlmGate:
         """0 seconds left means don't call — never pass 0 on as a timeout."""
         from flask import Flask
 
+        monkeypatch.delenv(llm_gate.DISABLE_ENV, raising=False)  # the shell may set it; these test the open gate
         clock = {"t": 1000.0}
         monkeypatch.setattr(llm_gate.time, "monotonic", lambda: clock["t"])
         posted = []
