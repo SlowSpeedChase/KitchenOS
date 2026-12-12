@@ -27,6 +27,8 @@ def test_a_week_is_planned_and_rearranged_by_tapping(live_server, page, page_err
     page.goto(live_server.url(f"{ui.PLANNER}?touch=1&week={week}"),
               wait_until="domcontentloaded")
     page.wait_for_selector(ui.GRID, timeout=15_000)
+    # buildGrid() paints "—" placeholders before init() has fetched anything.
+    page.wait_for_selector("#loading.hidden", state="attached", timeout=30_000)
 
     # GF-B1: an empty week shows no cards and no day totals.
     assert page.locator(ui.CARD).count() == 0, "the fresh week is not empty"
@@ -34,7 +36,7 @@ def test_a_week_is_planned_and_rearranged_by_tapping(live_server, page, page_err
         expect(page.locator(ui.totals(day)),
                f"{day} shows a total on an empty week").to_have_text("—")
 
-    # GF-B1: the library is searchable and shows what a meal costs in macros.
+    # GF-B2: the library is searchable and shows what a meal costs in macros.
     page.fill(ui.LIBRARY_SEARCH, "garlic tofu")
     card = page.locator(ui.LIBRARY_CARD).first
     card.wait_for(timeout=10_000)
@@ -42,7 +44,7 @@ def test_a_week_is_planned_and_rearranged_by_tapping(live_server, page, page_err
     assert card.locator(ui.LIBRARY_CARD_MACROS).inner_text().strip(), \
         "the library card shows no macros to choose by"
 
-    # GF-B2: tap the recipe, then tap the slot.
+    # GF-B3: tap the recipe, then tap the slot.
     card.click()
     page.wait_for_selector(ui.ASSIGN_BAR_OPEN)
     page.locator(ui.cell("Thursday", "dinner")).click()
@@ -63,6 +65,9 @@ def test_a_week_is_planned_and_rearranged_by_tapping(live_server, page, page_err
         "SELECT recipe, date, meal FROM cooks WHERE week = ?", (week,)).fetchall()
     conn.close()
     assert rows == [("Creamy Garlic Tofu", thursday, "dinner")]
+    plan_file = live_server.vault / "Meal Plans" / f"{week}.md"
+    assert plan_file.exists() and "Creamy Garlic Tofu" in plan_file.read_text(), \
+        "placing the meal did not rewrite the week's plan file"
 
     # GF-B4: tap the card (touch mode hides the corner menu), move it to Friday lunch.
     # The name link is pointer-events:none under touch, so the tap lands on the card

@@ -306,3 +306,28 @@ def test_a_skip_needs_a_reason_and_the_reason_is_recorded(deployment, tmp_path):
                            ship_checks=empty, skip_reason="hotfix: planner down")
     assert json.loads((release / 'release.json').read_text())['ship_check'] == \
         'skipped: hotfix: planner down'
+
+
+@pytest.mark.parametrize("text", ["[]", '"x"', "null", "3"])
+def test_a_record_that_is_not_a_json_object_is_no_pass(tmp_path, text):
+    sha = "c" * 40
+    deploy.record_path(tmp_path, sha).write_text(text)
+    assert deploy.has_passed(tmp_path, sha) is False
+
+
+def test_the_missing_ship_check_message_names_the_sha_and_directory(tmp_path, capsys, monkeypatch):
+    sha = "d" * 40
+    checks = tmp_path / "checks"
+    monkeypatch.setattr(deploy, "checked", lambda runner, args: str(tmp_path / ".git"))
+
+    def refuse(*a, **k):
+        raise deploy.ShipCheckMissing("x")
+    monkeypatch.setattr(deploy, "stage", refuse)
+    monkeypatch.setattr(deploy, "lock", lambda root: __import__("contextlib").nullcontext())
+    monkeypatch.setattr("sys.argv", [
+        "deploy_api.py", "stage", "--source", str(tmp_path), "--sha", sha,
+        "--python", "/py", "--env-file", str(tmp_path / "e"),
+        "--runtime-root", str(tmp_path.parent / "rt"), "--ship-check-dir", str(checks)])
+    assert deploy.main() == 1
+    out = capsys.readouterr().out
+    assert sha in out and str(checks) in out

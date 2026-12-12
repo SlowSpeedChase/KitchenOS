@@ -45,6 +45,7 @@ def test_claude_reads_the_goals_and_an_empty_week(live_server, page, page_errors
     page.wait_for_selector(ui.GRID, timeout=15_000)
     page.wait_for_function(
         "document.querySelectorAll('.totals-cell').length === 7", timeout=15_000)
+    page.wait_for_selector("#loading.hidden", state="attached", timeout=30_000)
     assert page.locator(ui.CARD).count() == 0, "a week nobody planned shows meals"
     assert page_errors == [], f"planner raised: {page_errors}"
 
@@ -69,6 +70,11 @@ def test_meals_claude_adds_show_on_the_planner(live_server, page, page_errors):
     conn.close()
     assert rows == [("Creamy Garlic Tofu", wednesday, "dinner"),
                     ("10-Minute Chili Garlic Noodles", friday, "lunch")]
+    plan_file = live_server.vault / "Meal Plans" / f"{week}.md"
+    assert plan_file.exists(), "adding meals did not write the week's plan file"
+    plan_text = plan_file.read_text()
+    for name in ("Creamy Garlic Tofu", "10-Minute Chili Garlic Noodles"):
+        assert name in plan_text, f"the plan file does not list {name}"
 
     page.goto(live_server.url(f"{ui.PLANNER}?week={week}"), wait_until="domcontentloaded")
     page.wait_for_selector(ui.COOK_CARD, timeout=15_000)

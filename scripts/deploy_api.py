@@ -39,7 +39,7 @@ def has_passed(directory, sha):
         record = json.loads(record_path(directory, sha).read_text())
     except (OSError, ValueError):
         return False
-    return record.get('sha') == sha and record.get('result') == 'passed'
+    return isinstance(record, dict) and record.get('sha') == sha and record.get('result') == 'passed'
 
 
 def run(args):
@@ -272,8 +272,9 @@ def main():
             else:
                 rollback(args.runtime_root)
     except ShipCheckMissing:
-        print('FAIL: this commit has no passing ship check. Run scripts/ship_check.py on it, '
-              'or pass --skip-ship-check "<reason>"')
+        print('FAIL: no passing ship check for ' + str(args.sha) + ' in '
+              + str(args.ship_check_dir or DEFAULT_SHIP_CHECKS)
+              + '. Run scripts/ship_check.py on it, or pass --skip-ship-check "<reason>"')
         return 1
     except (OSError, ValueError, RuntimeError, KeyError):
         print('FAIL: API deployment incomplete; retained release and activation-state.json support recovery')

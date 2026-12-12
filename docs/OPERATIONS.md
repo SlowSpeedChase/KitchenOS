@@ -640,7 +640,7 @@ No deployment step initializes, migrates, copies, or restores the DB or vault.
     .venv/bin/python scripts/ship_check.py
 
 It runs the unit suite and the browser suite on the checked-out commit (the tree
-must be clean) and records a pass for that exact SHA. In an emergency, stage with
+must be clean) and records a pass for that exact SHA. It needs Chromium and local port binding (so run it outside a sandbox) and takes about 8 minutes; its `--dir` must match `deploy_api.py stage --ship-check-dir` when either is non-default. In an emergency, stage with
 `--skip-ship-check "<reason>"`; the reason is written into the release's
 `release.json`.
 

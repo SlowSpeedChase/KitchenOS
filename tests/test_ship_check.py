@@ -57,3 +57,41 @@ def test_a_failure_removes_an_older_pass_for_the_same_commit(tmp_path):
     with pytest.raises(sc.ShipCheckFailed):
         sc.ship_check(Path("/src"), tmp_path, Path("/py"), make_runner(e2e=1))
     assert not deploy.has_passed(tmp_path, SHA)
+
+
+def test_head_moving_during_the_suites_is_refused(tmp_path):
+    heads = iter([SHA, "b" * 40])
+
+    def runner(args):
+        if args[:1] == ["git"] and "rev-parse" in args:
+            return subprocess.CompletedProcess(args, 0, next(heads) + "\n", "")
+        return make_runner()(args)
+    with pytest.raises(sc.ShipCheckFailed, match="HEAD moved"):
+        sc.ship_check(Path("/src"), tmp_path, Path("/py"), runner)
+    assert not deploy.record_path(tmp_path, SHA).exists()
+
+
+def test_the_tree_going_dirty_during_the_suites_is_refused(tmp_path):
+    states = iter(["", " M api_server.py\n"])
+
+    def runner(args):
+        if args[:1] == ["git"] and "status" in args:
+            return subprocess.CompletedProcess(args, 0, next(states), "")
+        return make_runner()(args)
+    with pytest.raises(sc.ShipCheckFailed, match="changed while"):
+        sc.ship_check(Path("/src"), tmp_path, Path("/py"), runner)
+    assert not deploy.record_path(tmp_path, SHA).exists()
+
+
+def test_pytest_addopts_is_not_passed_to_the_suites(monkeypatch):
+    seen = {}
+
+    def fake_run(args, **kwargs):
+        seen["env"] = kwargs.get("env")
+        return subprocess.CompletedProcess(args, 0, "", "")
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-k nothing")
+    monkeypatch.setenv("KITCHENOS_NO_LLM", "1")
+    monkeypatch.setattr(sc.subprocess, "run", fake_run)
+    sc.run(["/py", "-m", "pytest"])
+    assert "PYTEST_ADDOPTS" not in seen["env"]
+    assert seen["env"]["KITCHENOS_NO_LLM"] == "1"
