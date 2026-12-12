@@ -44,7 +44,7 @@ The user talks to Claude; Claude uses the KitchenOS connector.
 | GF-T1 | Opens the shopping list | The list builds itself when the plan changes. Items for the planned meals, minus what the kitchen already has, which is listed apart. "Generate shopping list" only shows for a week with no list | The week's shopping list |
 | GF-T2 | Ticks an item off | The item shown as bought | The item's checked state |
 | GF-T3 | Marks a planned meal cooked | Tap the meal's card, then Mark cooked 🍳. The app asks to confirm (it takes the ingredients out of the inventory). Known gap: the card shows no cooked marker, and its sheet still offers Mark cooked | A ledger row with the servings produced |
-| GF-T4 | Places the servings (eat now, fridge, freezer) | One serving goes to its slot when the meal is planned. The rest are frozen by accepting "Freeze the other N servings of …?" right after Mark cooked, or later from the card's sheet, Freeze the rest ❄️ (N). Frozen servings appear in the freezer tab | Placements for each serving |
+| GF-T4 | Places the servings (eat now, freezer) | One serving goes to its slot when the meal is planned. The rest are frozen by accepting "Freeze the other N servings of …?" right after Mark cooked, or later from the card's sheet, Freeze the rest ❄️ (N). Frozen servings appear in the freezer tab | Placements for each serving |
 | GF-T5 | Records how it went | The verdict on the card | The verdict on the cook and on the recipe note |
 
 ## The rolling window
