@@ -553,3 +553,85 @@ def test_weekly_page_only_gains_the_window_link(client):
     assert '{"screen": "shopping", "week": "2026-W28"}' in html
     empty = client.get("/current/shopping-list?week=2026-W40").get_data(as_text=True)
     assert 'data-week="2026-W40"' in empty and "Generate shopping list" in empty
+
+
+# ---- day roll: a purchase used up by a day that left the window ---------------
+
+def _markdown_week_28_with_sunday_chili():
+    days = [("Monday", 6), ("Tuesday", 7), ("Wednesday", 8), ("Thursday", 9),
+            ("Friday", 10), ("Saturday", 11), ("Sunday", 12)]
+    body = "# Meal Plan - Week 28 (Jul 6 - Jul 12, 2026)\n\n"
+    for name, num in days:
+        dinner = "[[Chili]]\n" if name == "Sunday" else ""
+        body += (f"## {name} (Jul {num})\n### Breakfast\n\n### Lunch\n\n### Snack\n\n"
+                 f"### Dinner\n{dinner}\n### Notes\n\n")
+    return body
+
+
+def _beans_row(client):
+    saved = client.get("/api/shopping-list/saved/rolling").get_json()
+    return saved, next(r for r in saved["rows"] if "dried beans" in r["text"])
+
+
+def test_day_roll_across_iso_weeks_counts_a_markdown_day_that_left_as_used(client, monkeypatch, vault):
+    # Sunday Jul 12 (W28, markdown-owned) and Tuesday Jul 14 (W29, ledger) each
+    # need 2 cups of beans: 4 cups, bought and ticked on Jul 12.
+    (vault / "Meal Plans" / f"{W28}.md").write_text(_markdown_week_28_with_sunday_chili())
+    cook("Chili", W29, "2026-07-14")
+    monkeypatch.setenv("KITCHENOS_TODAY", "2026-07-12")
+    assert generate(client).status_code == 200
+    saved, beans = _beans_row(client)
+    assert beans["text"] == "4 cups dried beans"
+    done = client.post("/api/shopping-list/saved/rolling/completion", json=dict(
+        row_id=beans["id"], completed=True, expected_hash=saved["content_hash"],
+        operation_id=str(uuid4())))
+    assert done.status_code == 200, done.get_json()
+    # Monday Jul 13 (W29): Sunday was cooked, Saturday Jul 18 adds 2 cups.
+    cook("Chili", W29, "2026-07-18")
+    monkeypatch.setenv("KITCHENOS_TODAY", "2026-07-13")
+    body = generate(client).get_json()
+    assert body["success"] is True and body["window_start"] == "2026-07-13"
+    _, beans = _beans_row(client)
+    assert beans["text"] == "2 cups dried beans (extra; 2 cups dried beans already bought)"
+    assert beans["completed"] is False
+    # A second rebuild the same day subtracts nothing more.
+    before = living_text()
+    assert generate(client).status_code == 200
+    assert living_text() == before
+
+
+def test_day_roll_dropped_need_failure_never_fails_the_rebuild(client, monkeypatch):
+    cook("Chili", W28, "2026-07-07")
+    cook("Chili", W28, "2026-07-09")
+    assert generate(client).status_code == 200
+    saved, beans = _beans_row(client)
+    client.post("/api/shopping-list/saved/rolling/completion", json=dict(
+        row_id=beans["id"], completed=True, expected_hash=saved["content_hash"],
+        operation_id=str(uuid4())))
+    real = slg.generate_shopping_list_for_dates
+
+    def failing_for_the_past(dates, pantry=None):
+        if min(dates).isoformat() < "2026-07-08":
+            raise RuntimeError("boom")
+        return real(dates, pantry)
+
+    monkeypatch.setattr(slg, "generate_shopping_list_for_dates", failing_for_the_past)
+    monkeypatch.setenv("KITCHENOS_TODAY", "2026-07-08")
+    body = generate(client).get_json()
+    assert body["success"] is True
+    _, beans = _beans_row(client)
+    # No adjustment possible: the existing rules ran (2 cups needed, 4 bought).
+    assert (beans["text"], beans["completed"]) == ("2 cups dried beans", True)
+
+
+def test_dropped_dates_for_a_roll(client):
+    from datetime import date
+    drop = api_server._living_dropped_dates
+    assert drop("2026-07-12", date(2026, 7, 13)) == [date(2026, 7, 12)]
+    assert drop("2026-07-07", date(2026, 7, 10)) == [date(2026, 7, 7), date(2026, 7, 8),
+                                                     date(2026, 7, 9)]
+    assert drop("2026-07-01", date(2026, 7, 13)) == [date(2026, 7, d) for d in range(1, 8)]
+    assert drop("2026-07-13", date(2026, 7, 13)) is None
+    assert drop("2026-07-14", date(2026, 7, 13)) is None
+    assert drop(None, date(2026, 7, 13)) is None
+    assert drop("2026-05-01", date(2026, 7, 13)) is None

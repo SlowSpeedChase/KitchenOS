@@ -2110,6 +2110,59 @@ def _living_note_exists() -> bool:
     return shopping_list_path(paths.shopping_lists_dir(), ROLLING).is_file()
 
 
+#: A note last built longer ago than this gets no "used up" adjustment: the
+#: plans for those days may have been rewritten since, and the existing tick
+#: rules (which never hide a need) are the safer reading.
+_LIVING_DROP_MAX_DAYS = 30
+
+
+def _living_dropped_dates(old_start, day):
+    """Dates in the note's old window that are not in the window starting ``day``.
+
+    None when there is no roll to account for: no or unparseable start, the
+    same day, a clock that went backwards, or a gap over _LIVING_DROP_MAX_DAYS.
+    """
+    from datetime import date as _date
+    from lib.print_week import window_dates
+
+    try:
+        old = _date.fromisoformat(old_start)
+    except (TypeError, ValueError):
+        return None
+    if old >= day or (day - old).days > _LIVING_DROP_MAX_DAYS:
+        return None
+    current = set(window_dates(day))
+    return [d for d in window_dates(old) if d not in current] or None
+
+
+def _living_dropped_needs(day):
+    """``dropped_needs`` for the rebuild at ``day``, or None. Never raises.
+
+    What the dates that left the window needed, before pantry. Days that left
+    the window are assumed cooked; if one was not, the list asks to buy again,
+    which never hides a need. Any failure here means "no adjustment".
+    """
+    from lib.living_list import dropped_needs_for_lines, living_meta
+    from lib.shopping_note import read_shopping_note
+    from lib import shopping_list_generator as generator
+
+    try:
+        if not _living_note_exists():
+            return None
+        dates = _living_dropped_dates(
+            living_meta(read_shopping_note(ROLLING))["window_start"], day)
+        if not dates:
+            return None
+        result = generator.generate_shopping_list_for_dates(dates, None)
+        if not result.get('success'):
+            # Nothing planned on the dropped dates: nothing was used.
+            return None
+        return dropped_needs_for_lines(result.get('lines') or [])
+    except Exception:
+        app.logger.exception("living-list day-roll adjustment skipped")
+        return None
+
+
 def _rebuild_living_list(use_pantry: bool = True):
     """Rebuild ``Next 7 Days.md`` for the window that starts today.
 
@@ -2126,6 +2179,7 @@ def _rebuild_living_list(use_pantry: bool = True):
 
     pantry = pantry_module.load_pantry() if use_pantry else None
     day = today()
+    dropped_needs = _living_dropped_needs(day)
     result = generator.generate_shopping_list_for_dates(window_dates(day), pantry)
     if not result['success']:
         if result.get('week_sources') or not _living_note_exists():
@@ -2136,7 +2190,8 @@ def _rebuild_living_list(use_pantry: bool = True):
     lines = result.get('lines') or []
     inventory_matches = result.get('inventory_matches', []) if use_pantry else []
     document = save_living_note(lines, inventory_matches, today=day,
-                                fallback_items=par_fallback_items(pantry))
+                                fallback_items=par_fallback_items(pantry),
+                                dropped_needs=dropped_needs)
     return result, document
 
 

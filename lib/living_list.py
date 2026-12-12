@@ -14,11 +14,30 @@ and, on each generated row's snapshot,
 - ``full_text``: the generated full-amount text at the last rebuild (the row's
   visible text may carry an "extra" or "ticked earlier" note instead);
 - ``bought`` / ``bought_text``: what the user has already ticked for;
-- ``reopened``: true while the row shows an extra amount after rule 2.
+- ``reopened``: true while the row shows an extra amount after rule 2;
+- ``used_up``: true while a row reopened at a day roll shows "ticked earlier"
+  because the purchase could not be measured against what was cooked.
+
+Fallback (below-par staple) rows may carry ``shortfall`` (the staple text the
+row stands for, when the visible text differs) and ``ticked_earlier``.
+
+At a day roll the caller may pass ``dropped_needs``: what the dates that left
+the window needed. That much of a remembered purchase is no longer counted as
+bought, on the assumption that days that left the window were cooked. When
+that assumption is wrong the error is toward buying again, never toward
+hiding a need.
+
+Known limit: a tick toggled by editing the file directly (in Obsidian) between
+two rebuilds cannot be told apart from no change. An untick through the
+completion route clears the remembered purchase at once (see
+``shopping_note.set_completed``); an untick typed into the file only reaches
+the merge as "unticked" at the next rebuild, and a tick removed and put back
+by hand in between is invisible.
 """
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date, datetime
 import json
 import os
@@ -50,7 +69,6 @@ from lib.shopping_note import (
     _decode,
     _encode,
     _id,
-    _reconcile_fallbacks,
     _single_line,
     _text_identity,
     generated_identity,
@@ -200,8 +218,19 @@ def _plan(generated_lines):
     return planned
 
 
-def _merge_row(plan: dict, prior: ShoppingRow | None, snap: dict):
-    """(completed, visible text, extra snapshot keys) for one generated row."""
+def _bought_text(value: float, plan: dict) -> str:
+    """A remembered purchase as row text, once the user's own words no longer fit."""
+    amount, unit = _display(value, plan["bucket"], plan["unit"])
+    return format_ingredient({"amount": amount, "unit": unit, "item": plan["item"]})
+
+
+def _merge_row(plan: dict, prior: ShoppingRow | None, snap: dict, dropped=None):
+    """(completed, visible text, extra snapshot keys) for one generated row.
+
+    ``dropped`` is given only on the rebuild that rolls the day: what the dates
+    that left the window needed of this row (``{"value", "unit"}``; a None
+    value means "needed, amount unknown").
+    """
     full = plan["text"]
     need = plan["amount"]
     if prior is None or (not prior.completed and not snap.get("reopened")):
@@ -216,6 +245,23 @@ def _merge_row(plan: dict, prior: ShoppingRow | None, snap: dict):
     else:  # unticked and reopened: the user has not bought the extra yet
         bought = snap.get("bought")
         bought_text = snap.get("bought_text") or old_text
+    used_up = bool(snap.get("used_up")) and not prior.completed
+    if dropped is not None:
+        if _comparable(bought, dropped):
+            if dropped["value"] > 0:
+                left = bought["value"] - dropped["value"]
+                if left <= bought["value"] * TOLERANCE:
+                    return False, full, {}  # all of it was used: a fresh row
+                bought = {"value": left, "unit": bought["unit"]}
+                bought_text = _bought_text(left, plan)
+        elif dropped.get("value") is None or dropped["value"] > 0:
+            used_up = True  # something was used, and how much cannot be told
+    if used_up:
+        return (
+            False,
+            _ticked_earlier_text(full, bought_text),
+            {"bought_text": bought_text, "reopened": True, "used_up": True},
+        )
     kept = {"bought_text": bought_text}
     if bought is not None:
         kept["bought"] = bought
@@ -237,8 +283,19 @@ def _merge_row(plan: dict, prior: ShoppingRow | None, snap: dict):
 
 _CHECKBOXISH = re.compile(r"^\s*[-*+] \[(.)\](?: (.*))?$")
 _BULLET = re.compile(r"^\s*[-*+] (.*)$")
-_COMMENT = re.compile(r"\s*<!--.*?(?:-->|$)")
+_COMMENT = re.compile(r"<!--.*?-->")
+_FRAGMENT = re.compile(r"kitchenos-(?:item|shopping-v3):\S*|<!-+|-+->")
 _PURCHASE = "## Need to purchase"
+
+
+def _clean(text: str) -> str:
+    """Visible row text with no comment, marker fragment or comment delimiter.
+
+    A broken marker left in a row's text would be written back next to a new
+    marker, and the strict parser refuses that line forever.
+    """
+    text = _FRAGMENT.sub(" ", _COMMENT.sub(" ", text))
+    return " ".join(text.split())
 
 
 def _salvage(content: str) -> ShoppingDocument:
@@ -278,8 +335,8 @@ def _salvage(content: str) -> ShoppingDocument:
             raw, completed = bullet[1], False
         else:
             continue
-        text = _COMMENT.sub("", raw).strip()
-        if not text:
+        text = _clean(raw)
+        if not _single_line(text):
             continue
         marker = _MARKER.search(raw) if raw.count("kitchenos-item:") == 1 else None
         ident = marker[1] if marker else ""
@@ -338,24 +395,86 @@ def _set_aside_undecodable(path) -> None:
         except UnicodeDecodeError:
             pass
         stamp = datetime.now().strftime("%Y%m%dT%H%M%S%f")
-        (path.parent / f".{path.name}.{stamp}.undecodable").write_bytes(raw)
-        with tempfile.NamedTemporaryFile(
-            prefix="." + path.name + ".", suffix=".tmp", dir=path.parent, delete=False
-        ) as handle:
-            handle.write(raw.decode("utf-8", "replace").encode("utf-8"))
-        os.replace(handle.name, path)
+        side = path.parent / f".{path.name}.{stamp}-{uuid4().hex[:8]}.undecodable"
+        with open(side, "xb") as handle:  # exclusive: never overwrites a side file
+            handle.write(raw)
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                prefix="." + path.name + ".", suffix=".tmp", dir=path.parent, delete=False
+            ) as handle:
+                temporary = handle.name
+                handle.write(raw.decode("utf-8", "replace").encode("utf-8"))
+            os.replace(temporary, path)
+            temporary = None
+        finally:
+            if temporary and os.path.exists(temporary):
+                os.unlink(temporary)
 
 
-def _merge(content: str, planned, inventory_texts, today: date | None, wanted, label):
+def _living_fallbacks(manual, staple_of, rows_meta, wanted):
+    """``_reconcile_fallbacks`` for a list that never ends.
+
+    Differences from the weekly rule, each so an old tick cannot hide a need:
+    a ticked row goes once its staple is back at par (the next shortfall gets
+    a fresh row), and a ticked row whose shortfall text changed, larger or
+    smaller, comes back unticked with "(ticked earlier for X)". Returns
+    ``(rows, staple_of, extra snapshot keys by row id)``.
+    """
+    kept, seen, extra = [], set(), {}
+    for row in manual:
+        if row.tag != FALLBACK_TAG:
+            kept.append(row)
+            continue
+        key = staple_of.get(row.id)
+        snap = rows_meta.get(row.id, {})
+        shortfall = snap.get("shortfall") or row.text
+        if key not in wanted:
+            continue  # back at par or no longer a staple, ticked or not
+        if key in seen:
+            if row.completed:
+                kept.append(row)  # as the weekly rule: a ticked duplicate stays
+            continue
+        seen.add(key)
+        now = wanted[key]
+        if row.completed and now == shortfall:
+            kept.append(replace(row, text=now))
+        elif row.completed:
+            text = _ticked_earlier_text(now, shortfall)
+            kept.append(replace(row, text=text, completed=False))
+            extra[row.id] = {"shortfall": now, "ticked_earlier": shortfall}
+        elif snap.get("ticked_earlier") and now == shortfall:
+            kept.append(row)
+            extra[row.id] = {"shortfall": now, "ticked_earlier": snap["ticked_earlier"]}
+        else:
+            kept.append(replace(row, text=now))
+    for key, text in wanted.items():
+        if key not in seen:
+            row = ShoppingRow(
+                "manual:" + uuid4().hex, "manual", text, False, None, FALLBACK_TAG
+            )
+            kept.append(row)
+            staple_of[row.id] = key
+    return kept, staple_of, extra
+
+
+def _merge(
+    content: str, planned, inventory_texts, today: date | None, wanted, label,
+    dropped_needs=None,
+):
     old = _read_prior(content)
     rows_meta = old.metadata.get("rows", {})
-    # A note whose metadata is gone (damaged, hand-made) has no known window:
-    # removing nothing is the safe reading. An explicit None (a first manual
-    # add, no rebuild yet) is a rolled day like any other.
-    same_day = today is not None and (
-        "window_start" not in old.metadata
-        or old.metadata["window_start"] == today.isoformat()
+    # The day rolled only when the note says which day it was built for and
+    # that day is not today. A note with no known window (a first manual add,
+    # damaged metadata) removes nothing: keeping a ticked row one more day
+    # never hides a need.
+    window_start = old.metadata.get("window_start")
+    rolled = (
+        today is not None
+        and isinstance(window_start, str)
+        and window_start != today.isoformat()
     )
+    same_day = not rolled
 
     prior_gen, manual = {}, []
     for row in old.rows:
@@ -367,15 +486,18 @@ def _merge(content: str, planned, inventory_texts, today: date | None, wanted, l
             # A hand-edited generated row, or an unmarked line typed into the
             # note: keep the words and the tick as a manual row. The weekly
             # note raises here; the living list must never get stuck.
-            manual.append(
-                ShoppingRow("manual:" + uuid4().hex, "manual", row.text, row.completed, None)
-            )
+            text = _clean(row.text)
+            if _single_line(text):
+                manual.append(
+                    ShoppingRow("manual:" + uuid4().hex, "manual", text, row.completed, None)
+                )
 
     result, snapshots = [], {}
     for plan in planned:
         prior = prior_gen.pop(plan["id"], None)
         snap = rows_meta.get(plan["id"], {}) if prior else {}
-        completed, text, extra = _merge_row(plan, prior, snap)
+        dropped = (dropped_needs or {}).get(plan["identity"]) if rolled else None
+        completed, text, extra = _merge_row(plan, prior, snap, dropped)
         result.append(ShoppingRow(plan["id"], "gen", text, completed, plan["identity"]))
         snapshots[plan["id"]] = {
             "identity": plan["identity"],
@@ -392,7 +514,7 @@ def _merge(content: str, planned, inventory_texts, today: date | None, wanted, l
             snapshots[row.id] = dict(rows_meta[row.id])
 
     # Rule 4: a manual row stays until ticked; ticked, it goes at the day roll.
-    # Rule 5: fallback rows are exempt and follow _reconcile_fallbacks.
+    # Rule 5: fallback rows are exempt and follow _living_fallbacks.
     manual = [
         r for r in manual if r.tag == FALLBACK_TAG or not r.completed or same_day
     ]
@@ -400,20 +522,26 @@ def _merge(content: str, planned, inventory_texts, today: date | None, wanted, l
         r.id: rows_meta.get(r.id, {}).get("staple") for r in manual if r.tag == FALLBACK_TAG
     }
     if wanted is not None:
-        # A list that never ends must not let an old tick block a staple: a
-        # ticked fallback row goes once its staple is back at par, so the next
-        # shortfall gets a fresh row. (Weekly notes keep it for the week.)
-        manual = [
-            r
+        manual, staple_of, fallback_extra = _living_fallbacks(
+            manual, staple_of, rows_meta, wanted
+        )
+    else:  # pantry unavailable: fallback rows stay exactly as they are
+        fallback_extra = {
+            r.id: {
+                k: rows_meta[r.id][k]
+                for k in ("shortfall", "ticked_earlier")
+                if k in rows_meta.get(r.id, {})
+            }
             for r in manual
-            if not (r.tag == FALLBACK_TAG and r.completed and staple_of.get(r.id) not in wanted)
-        ]
-        manual, staple_of = _reconcile_fallbacks(manual, staple_of, wanted)
+            if r.tag == FALLBACK_TAG
+        }
     for row in manual:
         result.append(row)
         snapshots[row.id] = {"identity": None, "text": row.text}
         if row.tag == FALLBACK_TAG:
-            snapshots[row.id].update(tag=row.tag, staple=staple_of.get(row.id))
+            snapshots[row.id].update(
+                tag=row.tag, staple=staple_of.get(row.id), **fallback_extra.get(row.id, {})
+            )
 
     metadata = {
         **old.metadata,
@@ -452,7 +580,8 @@ def _wanted(fallback_items):
 
 
 def _write(
-    planned, inventory_texts, today: date | None, wanted, label, *, only_if_missing=False
+    planned, inventory_texts, today: date | None, wanted, label, *,
+    only_if_missing=False, dropped_needs=None,
 ) -> ShoppingDocument:
     """One mutate_note per attempt; a tick that lands mid-rebuild gets one retry.
 
@@ -465,7 +594,9 @@ def _write(
     def transform(content):
         if only_if_missing and content.strip():
             return content
-        return _merge(content, planned, inventory_texts, today, wanted, label)
+        return _merge(
+            content, planned, inventory_texts, today, wanted, label, dropped_needs
+        )
 
     for attempt in range(2):
         try:
@@ -487,6 +618,7 @@ def save_living_note(
     *,
     today: date,
     fallback_items: list | None,
+    dropped_needs: dict | None = None,
 ) -> ShoppingDocument:
     """Rebuild Shopping Lists/Next 7 Days.md for the window starting `today`.
 
@@ -494,24 +626,66 @@ def save_living_note(
     decides what a failed build means and must not call this for one.
     ``fallback_items`` is as for ``save_shopping_note``: None leaves the
     below-par staple rows exactly as they are.
+
+    ``dropped_needs`` (see ``dropped_needs_for_lines``) maps a row identity to
+    what the dates that left the window needed, before pantry, in the bucket's
+    base unit. It is applied only on the rebuild where the stored
+    ``window_start`` is not today, so exactly once per roll: that much of a
+    remembered purchase stops counting as bought, because days that left the
+    window are assumed cooked. Wrong, that assumption makes the list ask to
+    buy again; it never hides a need. None, or an identity not in it, means
+    no adjustment.
     """
     if not isinstance(today, date):
         raise ValueError("today must be a date")
+    if dropped_needs is not None and (
+        not isinstance(dropped_needs, dict)
+        or any(
+            not isinstance(v, dict) or set(v) != {"value", "unit"}
+            for v in dropped_needs.values()
+        )
+    ):
+        raise ValueError("dropped_needs maps an identity to {value, unit}")
     return _write(
         _plan(generated_lines),
         _inventory_texts(inventory_matches),
         today,
         _wanted(fallback_items),
         _window_label(today),
+        dropped_needs=dropped_needs,
     )
+
+
+def dropped_needs_for_lines(lines: list[dict]) -> dict:
+    """``dropped_needs`` from generator lines for the dates that left the window.
+
+    Each line's ``needed`` amount (recipe demand, before pantry) in its
+    bucket's base unit; ``{"value": None, "unit": None}`` when it was needed
+    but has no amount that can be compared.
+    """
+    out: dict[str, dict] = {}
+    for line in lines:
+        identity = generated_identity(line)
+        bucket = json.loads(identity)[1]
+        need = _quantity(line.get("needed") or line.get("to_buy"), bucket)
+        entry = need or {"value": None, "unit": None}
+        prior = out.get(identity)
+        if prior is None:
+            out[identity] = entry
+        elif _comparable(prior, entry):
+            out[identity] = {"value": prior["value"] + entry["value"], "unit": prior["unit"]}
+        else:
+            out[identity] = {"value": None, "unit": None}
+    return out
 
 
 def create_empty_living_note() -> ShoppingDocument:
     """A living note with no rows and no ``window_start``, for a first manual add.
 
-    It claims no rebuild: with ``window_start`` None the page still asks for
-    one, and that rebuild treats the day as rolled (only ticked manual rows,
-    of which there are none yet, would go).
+    It claims no rebuild: with ``window_start`` None the page still sees the
+    note as stale and asks for one. That rebuild does not treat the day as
+    rolled, so a manual row added and ticked today stays until the real
+    next day.
     """
     from lib.today import today
 
