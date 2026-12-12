@@ -620,14 +620,33 @@ def test_day_roll_across_iso_weeks_counts_a_markdown_day_that_left_as_used(clien
     assert living_text() == before
 
 
-def test_day_roll_dropped_need_failure_never_fails_the_rebuild(client, monkeypatch):
-    cook("Chili", W28, "2026-07-07")
-    cook("Chili", W28, "2026-07-09")
-    assert generate(client).status_code == 200
-    saved, beans = _beans_row(client)
-    client.post("/api/shopping-list/saved/rolling/completion", json=dict(
-        row_id=beans["id"], completed=True, expected_hash=saved["content_hash"],
+def _add_recipe(vault, name, *ingredients):
+    (vault / "Recipes" / f"{name}.md").write_text(recipe(name, *ingredients), encoding="utf-8")
+
+
+def _tick(client, needle):
+    saved = client.get("/api/shopping-list/saved/rolling").get_json()
+    row = next(r for r in saved["rows"] if needle in r["text"])
+    done = client.post("/api/shopping-list/saved/rolling/completion", json=dict(
+        row_id=row["id"], completed=True, expected_hash=saved["content_hash"],
         operation_id=str(uuid4())))
+    assert done.status_code == 200, done.get_json()
+
+
+def _row(client, needle):
+    saved = client.get("/api/shopping-list/saved/rolling").get_json()
+    return next((r["text"], r["completed"]) for r in saved["rows"] if needle in r["text"])
+
+
+def test_day_roll_dropped_need_failure_forgets_the_purchase(client, monkeypatch, vault):
+    # 1 cup of rice on Jul 7 and on Jul 9: 2 cups bought. Jul 8: Jul 7 is gone
+    # and Jul 13 adds 1 cup, so 2 cups are needed and only 1 is left.
+    _add_recipe(vault, "Rice Bowl", ("1", "cup", "rice"))
+    cook("Rice Bowl", W28, "2026-07-07")
+    cook("Rice Bowl", W28, "2026-07-09")
+    assert generate(client).status_code == 200
+    _tick(client, "rice")
+    cook("Rice Bowl", W29, "2026-07-13")
     real = slg.generate_shopping_list_for_dates
 
     def failing_for_the_past(dates, pantry=None):
@@ -638,21 +657,133 @@ def test_day_roll_dropped_need_failure_never_fails_the_rebuild(client, monkeypat
     monkeypatch.setattr(slg, "generate_shopping_list_for_dates", failing_for_the_past)
     monkeypatch.setenv("KITCHENOS_TODAY", "2026-07-08")
     body = generate(client).get_json()
-    assert body["success"] is True
-    _, beans = _beans_row(client)
-    # No adjustment possible: the existing rules ran (2 cups needed, 4 bought).
-    assert (beans["text"], beans["completed"]) == ("2 cups dried beans", True)
+    assert body["success"] is True and body["window_start"] == "2026-07-08"
+    # The use could not be measured, so the purchase is forgotten, not kept.
+    assert _row(client, "rice") == ("2 cups rice", False)
+    before = living_text()
+    monkeypatch.setattr(slg, "generate_shopping_list_for_dates", real)
+    assert generate(client).status_code == 200
+    assert living_text() == before
 
 
 def test_dropped_dates_for_a_roll(client):
     from datetime import date
+    from lib.living_list import ALL_USED
     drop = api_server._living_dropped_dates
     assert drop("2026-07-12", date(2026, 7, 13)) == [date(2026, 7, 12)]
     assert drop("2026-07-07", date(2026, 7, 10)) == [date(2026, 7, 7), date(2026, 7, 8),
                                                      date(2026, 7, 9)]
-    assert drop("2026-07-01", date(2026, 7, 13)) == [date(2026, 7, d) for d in range(1, 8)]
+    # A 10-day gap counts every day up to yesterday, not only the old window.
+    assert drop("2026-07-07", date(2026, 7, 17)) == [date(2026, 7, d) for d in range(7, 17)]
+    assert drop("2026-06-13", date(2026, 7, 13)) == [
+        date(2026, 6, 13) + __import__("datetime").timedelta(days=i) for i in range(30)]
+    assert drop("2026-06-12", date(2026, 7, 13)) is ALL_USED
     assert drop("2026-07-13", date(2026, 7, 13)) is None
-    assert drop("2026-07-14", date(2026, 7, 13)) is None
     assert drop(None, date(2026, 7, 13)) is None
-    assert drop("2026-05-01", date(2026, 7, 13)) is None
+    assert drop("2026-07-14", date(2026, 7, 13)) == []
+    assert drop("not-a-date", date(2026, 7, 13)) is ALL_USED
 
+
+def test_nov1_tick_does_not_cover_a_dec11_need(client, monkeypatch):
+    monkeypatch.setenv("KITCHENOS_TODAY", "2026-11-01")
+    cook("Chili", "2026-W44", "2026-11-02")
+    assert generate(client).status_code == 200
+    _tick(client, "dried beans")
+    monkeypatch.setenv("KITCHENOS_TODAY", "2026-12-11")
+    cook("Chili", "2026-W50", "2026-12-12")
+    assert generate(client).get_json()["success"] is True
+    assert _row(client, "dried beans") == ("2 cups dried beans", False)
+    before = living_text()
+    assert generate(client).status_code == 200
+    assert living_text() == before
+
+
+def test_damaged_note_at_a_roll_still_reduces_other_ticked_rows(client, monkeypatch):
+    cook("Chili", W28, "2026-07-07")
+    cook("Chili", W28, "2026-07-09")
+    assert generate(client).status_code == 200
+    _tick(client, "dried beans")
+    _tick(client, "ground beef")
+    text = living_text()
+    lines = text.split("\n")
+    i = next(i for i, l in enumerate(lines) if "ground beef" in l)
+    lines.insert(i + 1, lines[i])  # a duplicated row: the strict parser refuses it
+    living_path().write_text("\n".join(lines), encoding="utf-8")
+    cook("Chili", W29, "2026-07-13")
+    monkeypatch.setenv("KITCHENOS_TODAY", "2026-07-08")
+    assert generate(client).get_json()["success"] is True
+    # Jul 7 used 2 cups of the 4 bought: the reduction ran, it was not skipped.
+    assert _row(client, "dried beans") == (
+        "2 cups dried beans (extra; 2 cups dried beans already bought)", False)
+    assert _row(client, "ground beef") == (
+        "1 lb ground beef (extra; 1 lb ground beef already bought)", False)
+    before = living_text()
+    assert generate(client).status_code == 200
+    assert living_text() == before
+
+
+def _note_built_on_jul_7(client):
+    cook("Chili", W28, "2026-07-08")
+    assert generate(client).status_code == 200
+
+
+def test_dropped_needs_failure_with_a_plan_is_all_used(client, monkeypatch):
+    from datetime import date
+    from lib.living_list import ALL_USED
+    _note_built_on_jul_7(client)
+    monkeypatch.setattr(slg, "generate_shopping_list_for_dates", lambda dates, pantry=None: {
+        "success": False, "error": "Recipe unreadable", "week_sources": {W28: "ledger"}})
+    assert api_server._living_dropped_needs(date(2026, 7, 8)) == (ALL_USED, TODAY)
+
+
+def test_dropped_dates_with_no_plan_at_all_used_nothing(client, monkeypatch):
+    from datetime import date
+    _note_built_on_jul_7(client)
+    monkeypatch.setattr(slg, "generate_shopping_list_for_dates", lambda dates, pantry=None: {
+        "success": False, "error": "No meal plan covers these dates", "week_sources": {}})
+    assert api_server._living_dropped_needs(date(2026, 7, 8)) == ({}, TODAY)
+
+
+def test_dropped_needs_count_a_gap_day_outside_the_old_window(client):
+    from datetime import date
+    from lib.shopping_note import generated_identity
+    _note_built_on_jul_7(client)  # window Jul 7-13, Chili on Jul 8
+    cook("Chili", W29, "2026-07-15")  # a gap day: after the old window, before today
+    needs, start = api_server._living_dropped_needs(date(2026, 7, 17))
+    assert start == TODAY
+    beans = needs[generated_identity({"item": "dried beans",
+                                      "needed": {"amount": "2", "unit": "cup"}})]
+    assert beans["unit"] == "tsp" and beans["value"] == pytest.approx(192.0, rel=1e-3)
+
+
+def test_dropped_needs_read_a_damaged_note_tolerantly(client):
+    from datetime import date
+    _note_built_on_jul_7(client)
+    text = living_text()
+    lines = text.split("\n")
+    i = next(i for i, l in enumerate(lines) if "dried beans" in l)
+    lines.insert(i + 1, lines[i])
+    living_path().write_text("\n".join(lines), encoding="utf-8")
+    needs, start = api_server._living_dropped_needs(date(2026, 7, 9))
+    assert start == TODAY and isinstance(needs, dict) and needs
+
+
+def test_unparseable_window_start_is_all_used(client):
+    from datetime import date
+    from lib.living_list import ALL_USED
+    from lib.shopping_note import _METADATA, _decode, _encode
+    _note_built_on_jul_7(client)
+    text = living_text()
+    meta = _decode(_METADATA.search(text).group(1))
+    meta["window_start"] = "someday"
+    living_path().write_text(_METADATA.sub(
+        lambda m: f"<!-- kitchenos-shopping-v3:{_encode(meta)} -->", text, count=1),
+        encoding="utf-8")
+    assert api_server._living_dropped_needs(date(2026, 7, 8)) == (ALL_USED, "someday")
+
+
+def test_same_day_and_missing_note_pass_no_adjustment(client):
+    from datetime import date
+    assert api_server._living_dropped_needs(date(2026, 7, 7)) == (None, None)
+    _note_built_on_jul_7(client)
+    assert api_server._living_dropped_needs(date(2026, 7, 7)) == (None, TODAY)

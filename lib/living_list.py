@@ -21,11 +21,15 @@ and, on each generated row's snapshot,
 Fallback (below-par staple) rows may carry ``shortfall`` (the staple text the
 row stands for, when the visible text differs) and ``ticked_earlier``.
 
-At a day roll the caller may pass ``dropped_needs``: what the dates that left
+At a day roll the caller passes ``dropped_needs``: what the dates that left
 the window needed. That much of a remembered purchase is no longer counted as
 bought, on the assumption that days that left the window were cooked. When
 that assumption is wrong the error is toward buying again, never toward
-hiding a need.
+hiding a need. Use is inferred from today's plan for the dates that left, so
+a cooked meal deleted or moved afterwards is not counted. When the use cannot
+be known (a long gap, a failed lookup, needs computed for another window),
+the caller passes ``ALL_USED`` or the merge falls back to it: every
+remembered purchase is forgotten rather than kept.
 
 Known limit: a tick toggled by editing the file directly (in Obsidian) between
 two rebuilds cannot be told apart from no change. An untick through the
@@ -75,6 +79,17 @@ from lib.shopping_note import (
     parse_document,
     read_shopping_note,
 )
+
+class _AllUsed:
+    """The ``dropped_needs`` value for "the day rolled and its use is unknown"."""
+
+    def __repr__(self):
+        return "ALL_USED"
+
+
+#: Pass as ``dropped_needs`` when the day rolled but what the dates that left
+#: needed could not be computed: every remembered purchase is forgotten.
+ALL_USED = _AllUsed()
 
 #: Relative slack when comparing a new need with what was bought. Unit tables
 #: are rounded (2 cups is 96.0001 tsp, 32 tbsp is 96.0003 tsp), and a tick must
@@ -229,7 +244,8 @@ def _merge_row(plan: dict, prior: ShoppingRow | None, snap: dict, dropped=None):
 
     ``dropped`` is given only on the rebuild that rolls the day: what the dates
     that left the window needed of this row (``{"value", "unit"}``; a None
-    value means "needed, amount unknown").
+    value means "needed, amount unknown"), or ``ALL_USED`` when that cannot
+    be known, which forgets the purchase.
     """
     full = plan["text"]
     need = plan["amount"]
@@ -246,7 +262,11 @@ def _merge_row(plan: dict, prior: ShoppingRow | None, snap: dict, dropped=None):
         bought = snap.get("bought")
         bought_text = snap.get("bought_text") or old_text
     used_up = bool(snap.get("used_up")) and not prior.completed
-    if dropped is not None:
+    if dropped is ALL_USED:
+        if bought is not None:
+            return False, full, {}  # forgotten: a fresh row at the full amount
+        used_up = True  # an uncomputable tick can no longer be trusted
+    elif dropped is not None:
         if _comparable(bought, dropped):
             if dropped["value"] > 0:
                 left = bought["value"] - dropped["value"]
@@ -378,6 +398,21 @@ def _read_prior(content: str) -> ShoppingDocument:
         return _salvage(content)
 
 
+def stored_window_start():
+    """The living note's stored ``window_start`` as written, or None.
+
+    Read with the same tolerant reader the merge uses, so a note the strict
+    parser refuses still reports the day it was built for. The value is not
+    validated: an unparseable one is the caller's "day rolled, use unknown".
+    """
+    path = shopping_list_path(paths.shopping_lists_dir(), ROLLING)
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return None
+    return _read_prior(raw.decode("utf-8", "replace")).metadata.get("window_start")
+
+
 def _set_aside_undecodable(path) -> None:
     """A note that is not UTF-8 cannot be journaled; keep its bytes beside it.
 
@@ -461,6 +496,7 @@ def _living_fallbacks(manual, staple_of, rows_meta, wanted):
 def _merge(
     content: str, planned, inventory_texts, today: date | None, wanted, label,
     dropped_needs=None,
+    dropped_for=None,
 ):
     old = _read_prior(content)
     rows_meta = old.metadata.get("rows", {})
@@ -475,6 +511,13 @@ def _merge(
         and window_start != today.isoformat()
     )
     same_day = not rolled
+    # The needs count only if they were computed for the start seen here,
+    # under the note lock. Anything else on a rolled day (none given, needs
+    # for another start after a racing rebuild, ALL_USED) forgets.
+    if rolled and (
+        not isinstance(dropped_needs, dict) or dropped_for != window_start
+    ):
+        dropped_needs = ALL_USED
 
     prior_gen, manual = {}, []
     for row in old.rows:
@@ -496,7 +539,12 @@ def _merge(
     for plan in planned:
         prior = prior_gen.pop(plan["id"], None)
         snap = rows_meta.get(plan["id"], {}) if prior else {}
-        dropped = (dropped_needs or {}).get(plan["identity"]) if rolled else None
+        if not rolled:
+            dropped = None
+        elif dropped_needs is ALL_USED:
+            dropped = ALL_USED
+        else:
+            dropped = dropped_needs.get(plan["identity"])
         completed, text, extra = _merge_row(plan, prior, snap, dropped)
         result.append(ShoppingRow(plan["id"], "gen", text, completed, plan["identity"]))
         snapshots[plan["id"]] = {
@@ -581,7 +629,7 @@ def _wanted(fallback_items):
 
 def _write(
     planned, inventory_texts, today: date | None, wanted, label, *,
-    only_if_missing=False, dropped_needs=None,
+    only_if_missing=False, dropped_needs=None, dropped_for=None,
 ) -> ShoppingDocument:
     """One mutate_note per attempt; a tick that lands mid-rebuild gets one retry.
 
@@ -595,7 +643,8 @@ def _write(
         if only_if_missing and content.strip():
             return content
         return _merge(
-            content, planned, inventory_texts, today, wanted, label, dropped_needs
+            content, planned, inventory_texts, today, wanted, label,
+            dropped_needs, dropped_for,
         )
 
     for attempt in range(2):
@@ -618,7 +667,8 @@ def save_living_note(
     *,
     today: date,
     fallback_items: list | None,
-    dropped_needs: dict | None = None,
+    dropped_needs: dict | _AllUsed | None = None,
+    dropped_for: str | None = None,
 ) -> ShoppingDocument:
     """Rebuild Shopping Lists/Next 7 Days.md for the window starting `today`.
 
@@ -629,16 +679,21 @@ def save_living_note(
 
     ``dropped_needs`` (see ``dropped_needs_for_lines``) maps a row identity to
     what the dates that left the window needed, before pantry, in the bucket's
-    base unit. It is applied only on the rebuild where the stored
-    ``window_start`` is not today, so exactly once per roll: that much of a
-    remembered purchase stops counting as bought, because days that left the
-    window are assumed cooked. Wrong, that assumption makes the list ask to
-    buy again; it never hides a need. None, or an identity not in it, means
-    no adjustment.
+    base unit, computed for the stored start ``dropped_for``. It is applied
+    only on the rebuild where the stored ``window_start`` is not today, so
+    exactly once per roll: that much of a remembered purchase stops counting
+    as bought, because days that left the window are assumed cooked. Wrong,
+    that assumption makes the list ask to buy again; it never hides a need.
+    An identity not in it used none.
+
+    On a rolled day, ``ALL_USED`` (use unknown), None, or needs whose
+    ``dropped_for`` is not the start found under the note lock all forget
+    every remembered purchase. None means "no adjustment" only on a day that
+    did not roll.
     """
     if not isinstance(today, date):
         raise ValueError("today must be a date")
-    if dropped_needs is not None and (
+    if dropped_needs is not None and dropped_needs is not ALL_USED and (
         not isinstance(dropped_needs, dict)
         or any(
             not isinstance(v, dict) or set(v) != {"value", "unit"}
@@ -653,6 +708,7 @@ def save_living_note(
         _wanted(fallback_items),
         _window_label(today),
         dropped_needs=dropped_needs,
+        dropped_for=dropped_for,
     )
 
 

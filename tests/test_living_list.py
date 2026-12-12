@@ -39,12 +39,14 @@ def snapshots(note):
     return parse_document(content(note)).metadata["rows"]
 
 
-def save(lines, *, today=TODAY, matches=(), fallback=None, dropped=None):
+def save(lines, *, today=TODAY, matches=(), fallback=None, dropped=None, dropped_for=None):
     from lib.living_list import save_living_note
     from lib.shopping_note import parse_document
 
+    if dropped is not None and dropped_for is None:
+        dropped_for = TODAY.isoformat()  # the start the needs were computed for
     doc = save_living_note(list(lines), list(matches), today=today, fallback_items=fallback,
-                           dropped_needs=dropped)
+                           dropped_needs=dropped, dropped_for=dropped_for)
     path = paths.shopping_lists_dir() / "Next 7 Days.md"
     reparsed = parse_document(path.read_bytes().decode("utf-8"))
     assert reparsed.issues == {}
@@ -1084,3 +1086,122 @@ def test_undecodable_set_aside_cleans_its_temp_file_on_failure(note, monkeypatch
         save([flour("2")])
     assert not [p for p in note.parent.iterdir() if p.name.endswith(".tmp")]
     assert note.read_bytes() == b"\xff bad\n"
+
+
+# --- Round 3: a roll that cannot be accounted for forgets what was bought --------
+
+
+def all_used():
+    from lib.living_list import ALL_USED
+
+    return ALL_USED
+
+
+def set_window_start(note, value):
+    from lib.shopping_note import _METADATA, _decode, _encode
+
+    text = content(note)
+    meta = _decode(_METADATA.search(text)[1])
+    meta["window_start"] = value
+    note.write_text(_METADATA.sub(
+        lambda m: f"<!-- kitchenos-shopping-v3:{_encode(meta)} -->", text, count=1))
+
+
+def test_unknown_use_after_a_long_gap_forgets_the_purchase(note):
+    nov1 = date(2026, 11, 1)
+    row = gen(save([flour("2")], today=nov1))
+    tick(note, row.id)
+    after = gen(save([flour("2")], today=TODAY, dropped=all_used()))
+    assert (after.text, after.completed) == ("2 cups flour", False)
+    snap = snapshots(note)[row.id]
+    assert "bought" not in snap and not snap.get("reopened")
+    stable = note.read_bytes()
+    save([flour("2")], today=TODAY, dropped=all_used())
+    assert note.read_bytes() == stable
+
+
+def test_a_rolled_day_with_no_dropped_needs_given_forgets_too(note):
+    row = gen(save([flour("2")]))
+    tick(note, row.id)
+    after = gen(save([flour("2")], today=TOMORROW))
+    assert (after.text, after.completed) == ("2 cups flour", False)
+
+
+def test_all_used_reopens_an_uncomputable_tick_with_ticked_earlier(note):
+    salt = gen(save([line("salt", "", "")]), "salt")
+    tick(note, salt.id)
+    after = gen(save([line("salt", "", "")], today=TOMORROW, dropped=all_used()), "salt")
+    assert (after.text, after.completed) == ("salt (ticked earlier for salt)", False)
+    snap = snapshots(note)[salt.id]
+    assert snap["used_up"] is True and snap["reopened"] is True
+
+
+def test_all_used_makes_a_reopened_row_lose_its_bought(note):
+    row = gen(save([flour("2")]))
+    tick(note, row.id)
+    save([flour("3")])  # reopened, 2 cups bought
+    after = gen(save([flour("3")], today=TOMORROW, dropped=all_used()))
+    assert (after.text, after.completed) == ("3 cups flour", False)
+    snap = snapshots(note)[row.id]
+    assert "bought" not in snap and not snap.get("reopened")
+
+
+def test_all_used_leaves_manual_and_staple_rows_to_their_own_rules(note):
+    from lib.shopping_note import add_manual_item
+
+    wanted = [{"key": "milk", "text": "1 gal milk"}]
+    staple = save([], fallback=wanted).rows[0]
+    tick(note, staple.id)
+    foil = add_manual_item("rolling", "foil")
+    tape = add_manual_item("rolling", "tape")
+    tick(note, tape.id)
+    doc = save([], fallback=wanted, today=TOMORROW, dropped=all_used())
+    assert texts(doc) == [("1 gal milk", True), ("foil", False)]
+    assert foil.id in {r.id for r in doc.rows}
+
+
+def test_unparseable_window_start_counts_as_rolled_and_forgets(note):
+    row = gen(save([flour("2")]))
+    tick(note, row.id)
+    set_window_start(note, "not-a-date")
+    after = gen(save([flour("2")], dropped=all_used()))
+    assert (after.text, after.completed) == ("2 cups flour", False)
+    assert snapshots(note)[row.id].get("bought") is None
+
+
+def test_dropped_needs_computed_for_another_window_start_fall_back_to_forgetting(note):
+    # Rebuild A rolls Dec 11 -> Dec 12 and subtracts Dec 11's use. Rebuild B
+    # computed its needs from the Dec 11 start before A wrote, and lands on
+    # Dec 13: under the lock it sees Dec 12, so its needs are not used.
+    row = gen(save([flour("4")]))
+    tick(note, row.id)
+    a = gen(save([flour("4")], today=TOMORROW, dropped=dropped(flour("1"))))
+    assert a.text == "1 cup flour (extra; 3 cups flour already bought)"
+    b = gen(save([flour("4")], today=TOMORROW + timedelta(days=1),
+                 dropped=dropped(flour("2")), dropped_for=TODAY.isoformat()))
+    assert (b.text, b.completed) == ("4 cups flour", False)
+    assert "bought" not in snapshots(note)[row.id]
+
+
+def test_dropped_needs_for_the_start_seen_under_the_lock_are_used_once(note):
+    row = gen(save([flour("4")]))
+    tick(note, row.id)
+    gen(save([flour("4")], today=TOMORROW, dropped=dropped(flour("1"))))
+    stable = note.read_bytes()
+    # The same needs again, still for Dec 11, on the same day: nothing more.
+    save([flour("4")], today=TOMORROW, dropped=dropped(flour("1")))
+    assert note.read_bytes() == stable
+
+
+def test_pantry_split_row_reopens_for_its_full_to_buy_never_negative(note):
+    split = {"item": "flour", "needed": {"amount": "2", "unit": "cup"},
+             "to_buy": {"amount": "1", "unit": "cup"}, "status": "buy"}
+    row = gen(save([split]))
+    assert row.text == "1 cup flour"
+    tick(note, row.id)  # bought the 1 cup to buy
+    for used in ("1", "2"):
+        after = gen(save([split], today=TOMORROW, dropped=dropped(flour(used))))
+        assert (after.text, after.completed) == ("1 cup flour", False)
+        assert "bought" not in snapshots(note)[row.id]
+        tick(note, row.id)
+        set_window_start(note, TODAY.isoformat())
