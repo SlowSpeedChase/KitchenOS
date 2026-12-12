@@ -48,7 +48,8 @@ def write_servings(filepath: Path, servings: int) -> None:
         filepath.write_text(new, encoding="utf-8")
 
 
-def match_file(filepath: Path, *, apply: bool, ask=None) -> dict | None:
+def match_file(filepath: Path, *, apply: bool, ask=None,
+               servings_to_file: bool = True) -> dict | None:
     """Run the matcher on one recipe file. None when it has no ingredients."""
     parsed = parse_recipe_file(filepath.read_text(encoding="utf-8"))
     ingredients = extract_ingredients(parsed["body"])
@@ -58,13 +59,13 @@ def match_file(filepath: Path, *, apply: bool, ask=None) -> dict | None:
     report = line_matcher.match_recipe(
         str(fm.get("title") or filepath.stem), ingredients, fm.get("servings"),
         ask=ask, dry_run=not apply)
-    if apply and report["servings"]:
+    if apply and report["servings"] and servings_to_file:
         write_servings(filepath, report["servings"])
     return report
 
 
 def run(recipes_dir: Path, *, apply: bool, limit=None, only=(), show_prompts=False,
-        ask=None, out=print) -> dict:
+        ask=None, out=print, servings_to_file: bool = True) -> dict:
     files = sorted(recipes_dir.glob("*.md"))
     if only:
         by_stem = {p.stem: p for p in files}
@@ -79,7 +80,8 @@ def run(recipes_dir: Path, *, apply: bool, limit=None, only=(), show_prompts=Fal
         if limit and totals["calls"] >= limit:
             break
         try:
-            report = match_file(filepath, apply=apply, ask=ask)
+            report = match_file(filepath, apply=apply, ask=ask,
+                                servings_to_file=servings_to_file)
         except Exception as e:                      # one bad file never stops the run
             out(f"  {filepath.name}: ERROR {e}")
             continue
@@ -114,6 +116,8 @@ def main(argv=None) -> int:
     parser.add_argument("--limit", type=int, help="stop after N recipes that need a call")
     parser.add_argument("--recipe", action="append", default=[], metavar="NAME",
                         help="only this recipe (filename stem); repeatable")
+    parser.add_argument("--no-servings-write", action="store_true",
+                        help="report suggested serving counts but leave recipe files alone")
     parser.add_argument("--show-prompts", action="store_true",
                         help="print each prompt in preview mode")
     args = parser.parse_args(argv)
@@ -125,7 +129,8 @@ def main(argv=None) -> int:
         print("PREVIEW — no model is called and nothing is saved\n")
 
     t = run(recipes_dir, apply=args.apply, limit=args.limit, only=args.recipe,
-            show_prompts=args.show_prompts)
+            show_prompts=args.show_prompts,
+            servings_to_file=not args.no_servings_write)
     print(f"\n{t['recipes']} recipes read; {t['calls']} need a call "
           f"({t['lines']} open lines, ~{t['prompt_chars'] // 4:,} input tokens).")
     if args.apply:

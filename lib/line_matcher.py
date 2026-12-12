@@ -196,8 +196,15 @@ def validate(answer, request: dict) -> tuple[list[dict], list[str], Optional[int
     return accepted, rejected, servings
 
 
+#: Why the last :func:`ask_claude` call returned None, for the batch script to
+#: print — a silent "no answer" 400 times would hide a bad key or a bad schema.
+last_error: str = ""
+
+
 def ask_claude(prompt: str) -> Optional[dict]:
     """One structured-output request. None on any failure or when LLMs are off."""
+    global last_error
+    last_error = ""
     if not llm_gate.allowed():
         return None
     timeout = llm_gate.budget_s(ASK_TIMEOUT_S)
@@ -216,10 +223,12 @@ def ask_claude(prompt: str) -> Optional[dict]:
             },
         )
         if response.stop_reason != "end_turn":
+            last_error = f"stopped: {response.stop_reason}"
             return None                    # refusal or truncation: no partial answers
         text = next(b.text for b in response.content if b.type == "text")
         return json.loads(text)
-    except Exception:
+    except Exception as e:
+        last_error = f"{type(e).__name__}: {e}"[:300]
         return None
 
 
@@ -252,7 +261,8 @@ def match_recipe(title: str, ingredients: list[dict], servings, *,
     answer = (ask or ask_claude)(prompt)
     report["asked"] = True
     if answer is None:
-        report["rejected"].append("no answer from the model")
+        report["rejected"].append("no answer from the model"
+                                  + (f" ({last_error})" if last_error else ""))
         return report
     accepted, rejected, new_servings = validate(answer, request)
     for row in accepted:
