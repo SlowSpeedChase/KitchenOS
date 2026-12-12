@@ -405,9 +405,9 @@ in `docs/setup/`.
   go stale invisibly. It composes existing pieces rather than adding rules:
   `meal_plan_parser.sub_multiplier` for the serving arithmetic,
   `serving_ledger.recipe_macros` for the safe frontmatter read, and
-  `nutrition_quality.macro_eligible` for the trust gate. An untrusted
-  sub-recipe is excluded from the totals and named in `excluded`, never counted
-  as zero. Surfaced on `/api/meals`, on `/api/meal-plan/<week>`'s meal slots,
+  `nutrition_quality.label_macros` for the solid/rough/none label. A rough
+  sub-recipe is counted and named in `rough` with its reason; one with no usable
+  number is left out and named in `excluded`, never counted as zero. Surfaced on `/api/meals`, on `/api/meal-plan/<week>`'s meal slots,
   and in the planner's meal editor, which measures the rollup against
   `daily_target × share[slot]` (`macro_targets.load_slot_shares`). Meals **are**
   ledger citizens as of the plates-ledger-native branch — but as a *bundle of
@@ -417,8 +417,18 @@ in `docs/setup/`.
   consumer keeps seeing one recipe per row. Each member is placed at its
   `sub_multiplier` share, which makes `day_totals == meal_nutrition × outer`
   exact. Nothing about the rollup is stored — it stays derived at read time, and
-  `day_totals` now shares the same `nutrition_quality.eligible_macros` gate so
+  `day_totals` shares the same `nutrition_quality.label_macros` label so
   the card and the day row cannot disagree.
+- **Recipe estimates** — the path from an ingredient table to the number on the
+  planner. `nutrition_engine` computes `per_100g × grams` per line from the
+  local USDA store; before guessing a line it consults `lib/ingredient_match`
+  (saved food + grams per exact line text). `lib/line_matcher` fills that table:
+  one Claude request per recipe picks an index into code-retrieved candidates
+  and a gram weight, `validate` checks both, and nothing the model says becomes
+  a calorie directly. `lib/nutrition_store` is the one writer of `nutrition_*`
+  frontmatter for every save path. `nutrition_quality.estimate_label` then
+  labels each recipe solid / rough / none, and `lib/day_summary` compares a
+  day's total with the target for the slots actually planned.
 - **Serving ledger & board mode** — `lib/serving_ledger.py` models a week as
   *cooks* (one preparation of a recipe at a fractional scale) and *placements*
   (where each cook's servings go: a date/meal slot, freezer, etc.), stored in
