@@ -204,13 +204,15 @@ api_server.app.run(host='0.0.0.0', port=PORT, debug=False)
 #: A Friday. Its window, Dec 11-17, spans 2026-W50 and 2026-W51.
 WINDOW_TODAY = "2026-12-11"
 
-_WINDOW_RECIPES = {
-    # name: the one ingredient only it uses, so a shopping line names its day
-    "Window Chili": "kidney beans",     # W50 ledger, Sat Dec 12  (in)
-    "Past Stew": "parsnips",            # W50 ledger, Wed Dec 9   (before)
-    "Window Tacos": "corn tortillas",   # W51 markdown, Tue Dec 15 (in)
-    "Later Curry": "coconut milk",      # W51 markdown, Sat Dec 19 (after)
+#: recipe -> (date it is planned/cooked, the one ingredient only it uses), so a
+#: shopping line names its day. Window is Dec 11-17.
+WINDOW_FACTS = {
+    "Window Chili": ("2026-12-12", "kidney beans"),    # W50 ledger (in)
+    "Past Stew": ("2026-12-09", "parsnips"),           # W50 ledger (before)
+    "Window Tacos": ("2026-12-15", "corn tortillas"),  # W51 markdown (in)
+    "Later Curry": ("2026-12-19", "coconut milk"),     # W51 markdown (after)
 }
+_WINDOW_RECIPES = {name: ingredient for name, (_, ingredient) in WINDOW_FACTS.items()}
 
 
 def _window_recipe(name: str, ingredient: str) -> str:
@@ -258,7 +260,8 @@ def window_server(tmp_path_factory) -> LiveServer:
     base_url = f"http://127.0.0.1:{port}"
     try:
         _await_health(proc, base_url, log)
-        for recipe, when in (("Window Chili", "2026-12-12"), ("Past Stew", "2026-12-09")):
+        for recipe in ("Window Chili", "Past Stew"):
+            when = WINDOW_FACTS[recipe][0]
             made = requests.post(f"{base_url}/api/cooks", timeout=30, json={
                 "recipe": recipe, "week": "2026-W50", "scale": 1.0, "servings_produced": 2,
                 "date": when, "meal": "dinner", "initial_placement_count": 1})
