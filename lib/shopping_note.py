@@ -193,7 +193,8 @@ def read_shopping_note(week: str) -> ShoppingDocument:
     return parse_document(path.read_bytes().decode("utf-8"))
 
 
-def _render(week, rows, snapshots, inventory_matches):
+def _render(week, rows, snapshots, inventory_matches, metadata=None):
+    """``metadata`` is the prior note's top level; keys other than rows survive."""
     from templates.shopping_list_template import generate_shopping_list_markdown
 
     return generate_shopping_list_markdown(
@@ -202,7 +203,7 @@ def _render(week, rows, snapshots, inventory_matches):
         inventory_matches=inventory_matches,
         generated_items=[r.text for r in rows if r.kind == "gen"],
         shopping_rows=rows,
-        shopping_metadata=_encode({"rows": snapshots}),
+        shopping_metadata=_encode({**(metadata or {}), "rows": snapshots}),
     )
 
 
@@ -230,6 +231,9 @@ def save_shopping_note(
         extract_legacy_manual_items,
     )
 
+    if week == ROLLING:
+        # The living list has its own merge, which never sets a conflict marker.
+        raise ValueError("The living list is saved by living_list.save_living_note")
     path = shopping_list_path(paths.shopping_lists_dir(), week)
     try:
         before = path.read_bytes().decode("utf-8")
@@ -418,7 +422,7 @@ def save_shopping_note(
                 if row.tag == FALLBACK_TAG:
                     snapshots[row.id].update(tag=row.tag, staple=staple_of.get(row.id))
         snapshots = {r.id: snapshots[r.id] for r in result}
-        return _render(week, result, snapshots, inventory_matches)
+        return _render(week, result, snapshots, inventory_matches, old.metadata)
 
     mutate_note(path, content_hash(before), transform, str(uuid4()))
     return read_shopping_note(week)
@@ -481,9 +485,14 @@ def add_manual_item(week: str, text: str) -> ShoppingRow:
     path = shopping_list_path(paths.shopping_lists_dir(), week)
     if not path.exists():
         if week == ROLLING:
-            raise ValueError("The living list has no saved note yet")
-        document = save_shopping_note(week, [], [], selected_items=[text])
-        return next(r for r in document.rows if r.kind == "manual" and r.text == text)
+            from lib.living_list import create_empty_living_note
+
+            create_empty_living_note()
+        else:
+            document = save_shopping_note(week, [], [], selected_items=[text])
+            return next(
+                r for r in document.rows if r.kind == "manual" and r.text == text
+            )
 
     row_id = "manual:" + uuid4().hex
 

@@ -104,6 +104,40 @@ def generate_shopping_list_markdown(week: str, items: list[str],
     return '\n'.join(lines)
 
 
+def generate_living_list_markdown(label: str, shopping_rows, shopping_metadata: str,
+                                  inventory_matches: list[str] | None = None) -> str:
+    """The living list, ``Shopping Lists/Next 7 Days.md``.
+
+    Same row and metadata format as a weekly note, but titled by its window
+    (``label`` from ``print_week.format_window_label``), with no meal-plan link
+    and no Reminders button: a window has no week to link or send.
+    """
+    lines = [
+        f"# Shopping List - Next 7 days ({label})",
+        "",
+        f"<!-- kitchenos-shopping-v3:{shopping_metadata} -->",
+        "",
+        "## Need to purchase",
+        "",
+    ]
+    for row in shopping_rows:
+        checked = "x" if row.completed else " "
+        lines.append(f"- [{checked}] {row.text} <!-- kitchenos-item:{row.id} -->")
+    if inventory_matches:
+        lines.extend([
+            "",
+            "## Inventory matches — verify",
+            "",
+            "<!-- These ingredients matched inventory and are not on the list."
+            " Verify the actual amount and food form before shopping."
+            " Nothing here was deducted from inventory. -->",
+            "",
+        ])
+        lines.extend(f"- {note}" for note in inventory_matches)
+    lines.append("")
+    return '\n'.join(lines)
+
+
 def generate_filename(week: str) -> str:
     """Generate filename for shopping list.
 

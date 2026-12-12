@@ -393,7 +393,7 @@ def test_saved_rolling_completion_and_items(client):
     assert [r.text for r in read_shopping_note("rolling").rows][-1] == "paper towels"
 
 
-def test_saved_rolling_missing_note_completion_404_and_items_clear_error(client):
+def test_saved_rolling_missing_note_completion_404_and_items_creates_the_note(client):
     body = dict(
         row_id="manual:abc",
         completed=True,
@@ -401,10 +401,11 @@ def test_saved_rolling_missing_note_completion_404_and_items_clear_error(client)
         operation_id=str(uuid4()),
     )
     assert client.post(ROLLING_BASE + "/completion", json=body).status_code == 404
-    result = client.post(ROLLING_BASE + "/items", json={"text": "limes"})
-    assert result.status_code == 400
-    assert "living" in result.json["error"].lower()
     assert not (paths.shopping_lists_dir() / "Next 7 Days.md").exists()
+    result = client.post(ROLLING_BASE + "/items", json={"text": "limes"})
+    assert result.status_code == 200
+    assert result.json["added"]["text"] == "limes"
+    assert (paths.shopping_lists_dir() / "Next 7 Days.md").exists()
 
 
 @pytest.mark.parametrize("key", ["Rolling", "next", "2026-W54"])
