@@ -19,6 +19,7 @@ import pytest
 import requests
 
 from tests.e2e._weeks import unique_week  # noqa: F401  (re-exported: grep `unique_week(`)
+from tests.e2e.coverage import covers, golden_step
 
 pytestmark = pytest.mark.e2e
 
@@ -304,6 +305,8 @@ def test_marking_a_plan_card_cooked_creates_a_ledger_row(live_server, page, page
     assert cooks > 0, "marking a plan card cooked left no ledger row"
 
 
+@golden_step("GF-B4")
+@covers("/meal-planner", "/api/cooks/<int:cook_id>/move")
 def test_a_cook_can_be_moved_to_another_slot_by_tapping(live_server, page, page_errors):
     """The single-pointer alternative to the card drag (WCAG 2.2 SC 2.5.7).
 
