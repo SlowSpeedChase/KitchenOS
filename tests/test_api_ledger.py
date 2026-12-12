@@ -141,6 +141,27 @@ def test_cook_create_null_scale_returns_400(client, tmp_db, tmp_vault):
     assert resp.status_code == 400
 
 
+def test_cook_create_without_servings_uses_recipe_servings_times_scale(client, tmp_db, tmp_vault):
+    """A caller that leaves servings_produced out (the Claude connector) gets
+    the recipe's own servings x scale, the same rule the command bar uses."""
+    recipes_dir = tmp_vault / "Recipes"
+    recipes_dir.mkdir(parents=True, exist_ok=True)
+    (recipes_dir / "Chili.md").write_text(
+        "---\nservings: 6\n---\n\nSome chili.\n", encoding="utf-8")
+    body = dict(recipe="Chili", week="2026-W28", scale=1.5,
+                date="2026-07-07", meal="dinner")
+
+    resp = client.post("/api/cooks", json=body)
+
+    assert resp.status_code == 201, resp.get_json()
+    assert resp.get_json()["servings_produced"] == 9.0
+
+
+def test_cook_create_explicit_zero_servings_returns_400(client, tmp_db, tmp_vault):
+    resp = _create_cook(client, servings_produced=0)
+    assert resp.status_code == 400
+
+
 def test_import_legacy_week(client, tmp_db, tmp_vault):
     """A week's Markdown with [[links]] but no ledger cooks imports on demand:
     one cook per filled slot, scale = the entry's servings multiplier."""

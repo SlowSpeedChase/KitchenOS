@@ -2207,10 +2207,17 @@ def api_cook_create():
     _import_legacy_if_first_write(
         data.get('week'),
         _iso_week_of(data["date"]) if data.get("date") else None)
+    # A caller that names no servings (the Claude connector) gets the
+    # recipe's own servings x scale: the rule the command bar uses.
+    scale = float(data.get('scale', 1.0))
+    servings = data.get('servings_produced')
+    if servings is None and data.get('recipe'):
+        from lib import week_view
+        servings = week_view.recipe_base_servings(data['recipe']) * scale
     cook = serving_ledger.create_cook(
         recipe=data.get('recipe'), week=data.get('week'),
-        scale=float(data.get('scale', 1.0)),
-        servings_produced=data.get('servings_produced'),
+        scale=scale,
+        servings_produced=servings,
         date=data.get('date'), meal=data.get('meal'),
         initial_placement_count=float(data.get('initial_placement_count', 1.0)),
         notes=data.get('notes'))
