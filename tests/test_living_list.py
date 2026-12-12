@@ -39,14 +39,20 @@ def snapshots(note):
     return parse_document(content(note)).metadata["rows"]
 
 
-def save(lines, *, today=TODAY, matches=(), fallback=None, dropped=None, dropped_for=None):
+NO_COOKS = {"cooks": {}, "days": {}}
+
+
+def save(lines, *, today=TODAY, matches=(), fallback=None, dropped=None, dropped_for=None,
+         counted=NO_COOKS):
+    """``dropped`` stands for what the days that left used: the stored record
+    here counts nothing, so the gap-day needs are all of it."""
     from lib.living_list import save_living_note
     from lib.shopping_note import parse_document
 
     if dropped is not None and dropped_for is None:
         dropped_for = TODAY.isoformat()  # the start the needs were computed for
     doc = save_living_note(list(lines), list(matches), today=today, fallback_items=fallback,
-                           dropped_needs=dropped, dropped_for=dropped_for)
+                           counted=counted, dropped_needs=dropped, dropped_for=dropped_for)
     path = paths.shopping_lists_dir() / "Next 7 Days.md"
     reparsed = parse_document(path.read_bytes().decode("utf-8"))
     assert reparsed.issues == {}
@@ -1345,3 +1351,62 @@ def test_weekly_save_still_journals_an_unchanged_save(tmp_vault, tmp_db):
     first = journal_rows()
     save_shopping_note("2026-W50", [flour("2")], [])
     assert journal_rows() == first + 1
+
+
+# --- The note remembers what each build counted ---------------------------------
+
+BEANS = '["dried beans","volume"]'
+
+
+def _beans(tsp):
+    return {BEANS: {"value": tsp, "unit": "tsp"}}
+
+
+def test_the_record_round_trips_and_a_malformed_one_reads_as_none():
+    from lib.living_list import _decode_record, _encode_record
+
+    record = {"cooks": {"7": _beans(96.0), "9": {BEANS: {"value": None, "unit": None}}},
+              "days": {"2026-12-12": _beans(48.0)}}
+    assert _decode_record(_encode_record(record)) == record
+    encoded = _encode_record(record)
+    assert encoded["ids"] == [BEANS] and encoded["cooks"]["7"] == [[0, 96.0, "tsp"]]
+    for bad in (None, [], {"cooks": {}, "days": {}}, {"ids": [], "cooks": [], "days": {}},
+                {"ids": [BEANS], "cooks": {"7": [[1, 1.0, "tsp"]]}, "days": {}},
+                {"ids": [BEANS], "cooks": {"7": [[0, "x", "tsp"]]}, "days": {}},
+                {"ids": [BEANS], "cooks": {"7": [[0, 1.0]]}, "days": {}}):
+        assert _decode_record(bad) is None, bad
+
+
+def test_a_roll_uses_stored_cooks_today_does_not_count_and_days_that_left(note):
+    from lib.living_list import _decode_record, _roll_record
+
+    stored = {"cooks": {"1": _beans(1), "2": _beans(2)}, "days": {TODAY.isoformat(): _beans(4)}}
+    today = {"cooks": {"1": _beans(1)}, "days": {}}
+    used, record = _roll_record(stored, today, TOMORROW, rolled=True, forget=False)
+    # Tomorrow: cook 2 and today's markdown day left; cook 1 still counts.
+    assert sorted(n[BEANS]["value"] for n in used) == [2, 4]
+    assert record == today
+    assert _roll_record(stored, today, TOMORROW, rolled=True, forget=True) == ([], today)
+    save([], counted=stored)
+    save([], today=TOMORROW, dropped={}, counted=today)
+    from lib.shopping_note import _METADATA, _decode
+    meta = _decode(_METADATA.search(content(note))[1])
+    assert _decode_record(meta["counted"]) == {"cooks": {"1": _beans(1)}, "days": {}}
+
+
+def test_a_same_day_rebuild_keeps_a_stored_cook_today_no_longer_counts(note):
+    from lib.living_list import _decode_record
+    from lib.shopping_note import _METADATA, _decode
+
+    save([], counted={"cooks": {"1": _beans(96)}, "days": {}})
+    save([], counted={"cooks": {}, "days": {}})
+    meta = _decode(_METADATA.search(content(note))[1])
+    assert _decode_record(meta["counted"]) == {"cooks": {"1": _beans(96)}, "days": {}}
+
+
+def test_a_save_without_a_record_stores_none(note):
+    from lib.shopping_note import _METADATA, _decode
+
+    save([], counted={"cooks": {"1": _beans(96)}, "days": {}})
+    save([], counted=None)
+    assert "counted" not in _decode(_METADATA.search(content(note))[1])

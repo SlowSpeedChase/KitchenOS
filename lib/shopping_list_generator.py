@@ -3,6 +3,7 @@
 Core logic extracted from shopping_list.py for API use.
 """
 
+import copy
 import base64
 import json
 import re
@@ -442,13 +443,17 @@ def generate_shopping_list_from_path(meal_plan_path: Path, pantry: Optional[list
 
 
 def _build_from_recipe_multipliers(pairs: list[tuple[str, float]],
-                                   pantry: Optional[list[dict]] = None) -> dict:
-    """Shared assembly: (recipe, multiplier) pairs → aggregated list dict."""
+                                   pantry: Optional[list[dict]] = None,
+                                   load=None) -> dict:
+    """Shared assembly: (recipe, multiplier) pairs → aggregated list dict.
+
+    ``load`` replaces ``load_recipe_ingredients`` (a memo shared by several
+    builds over the same recipes)."""
     all_ingredients = []
     loaded_recipes = []
     warnings = []
     for name, mult in pairs:
-        ingredients, warning = load_recipe_ingredients(name)
+        ingredients, warning = (load or load_recipe_ingredients)(name)
         if warning:
             warnings.append(warning)
         if ingredients:
@@ -564,7 +569,7 @@ def _cook_counts_for_dates(cook: dict, wanted: set) -> bool:
 
 
 def generate_shopping_list_for_dates(dates, pantry: Optional[list[dict]] = None,
-                                     only_cook_ids=None) -> dict:
+                                     contributions: bool = False) -> dict:
     """Shopping list for an arbitrary run of dates — the rolling print window.
 
     "Today + 6" usually spans two ISO weeks, and each week keeps its own model:
@@ -582,21 +587,19 @@ def generate_shopping_list_for_dates(dates, pantry: Optional[list[dict]] = None,
     - markdown: the day sections whose date is wanted, meals expanded through
       `flatten_to_recipes` (and so `sub_multiplier`).
 
-    ``only_cook_ids``, when given, replaces the date rule for ledger weeks:
-    exactly the cooks with those ids count, whole, from the weeks the dates
-    overlap; markdown days still count by date. The living list uses it at a
-    day roll for the cooks the old window counted and today's does not.
-
     Returns the usual list dict plus ``week_sources`` ({week: "ledger"|"links"},
-    planned weeks only), ``source`` ("ledger", "links" or "mixed") and
-    ``counted_cook_ids`` (sorted ints: the ledger cooks this build counted).
+    planned weeks only) and ``source`` ("ledger", "links" or "mixed").
+
+    ``contributions=True`` (the living list) adds ``contributions``:
+    ``{"cooks": {cook id: lines}, "days": {ISO date: lines}}``, the list lines
+    (before pantry) of each ledger cook counted and of each markdown day with
+    meals, from the same pass. Recipes are read once for all of them.
     """
     from lib import serving_ledger
     from lib.meal_plan_parser import parse_meal_plan, flatten_to_recipes
 
     wanted = {d.isoformat() for d in dates}
-    only = None if only_cook_ids is None else set(only_cook_ids)
-    counted: list[int] = []
+    sources: list[tuple[str, object, list]] = []  # ("cook", id | "day", date, pairs)
     weeks = list(dict.fromkeys(
         f"{y}-W{w:02d}" for y, w, _ in (d.isocalendar() for d in dates)))
 
@@ -607,11 +610,10 @@ def generate_shopping_list_for_dates(dates, pantry: Optional[list[dict]] = None,
         if cooks or serving_ledger.placements_for_week(week):
             week_sources[week] = "ledger"
             for c in cooks:
-                if not (c["id"] in only if only is not None
-                        else _cook_counts_for_dates(c, wanted)):
-                    continue
-                counted.append(c["id"])
-                pairs.append((c["recipe"], float(c["scale"])))
+                if _cook_counts_for_dates(c, wanted):
+                    pair = (c["recipe"], float(c["scale"]))
+                    sources.append(("cook", c["id"], [pair]))
+                    pairs.append(pair)
             continue
         # Resolved per call, not via parse_week_string's import-time
         # MEAL_PLANS_PATH, so a vault override is honoured.
@@ -624,18 +626,33 @@ def generate_shopping_list_for_dates(dates, pantry: Optional[list[dict]] = None,
                                    all_entries=True):
             if day["date"].isoformat() not in wanted:
                 continue
-            for slot in ("breakfast", "lunch", "snack", "dinner"):
-                pairs += [(e.name, float(e.servings))
-                          for e in flatten_to_recipes(day[slot])]
+            day_pairs = [(e.name, float(e.servings))
+                         for slot in ("breakfast", "lunch", "snack", "dinner")
+                         for e in flatten_to_recipes(day[slot])]
+            if day_pairs:
+                sources.append(("day", day["date"].isoformat(), day_pairs))
+            pairs += day_pairs
 
     if not week_sources:
         return {"success": False, "error": "No meal plan covers these dates",
                 "week_sources": {}}
-    result = _build_from_recipe_multipliers(pairs, pantry=pantry)
+    memo: dict = {}
+
+    def load(name):  # one read per recipe; each build gets its own copy
+        if name not in memo:
+            memo[name] = load_recipe_ingredients(name)
+        return copy.deepcopy(memo[name])
+
+    result = _build_from_recipe_multipliers(pairs, pantry=pantry, load=load)
     kinds = set(week_sources.values())
     result["source"] = kinds.pop() if len(kinds) == 1 else "mixed"
     result["week_sources"] = week_sources
-    result["counted_cook_ids"] = sorted(counted)
+    if contributions:
+        out = {"cooks": {}, "days": {}}
+        for kind, key, source_pairs in sources:
+            lines = _build_from_recipe_multipliers(source_pairs, load=load)["lines"]
+            out["cooks" if kind == "cook" else "days"][key] = lines
+        result["contributions"] = out
     return result
 
 

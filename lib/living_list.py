@@ -2,12 +2,16 @@
 
 It always covers today + 6 days and is rebuilt as plans change and days pass.
 The merge below decides, on every rebuild, what happens to each existing row
-and its tick (tick rules 1-5). Its one priority: a new need is never hidden
-behind an old tick, and no row is ever locked (the weekly note's ``conflict``
-marker is never written here).
+and its tick (tick rules 1-5). No row is ever locked (the weekly note's
+``conflict`` marker is never written here). What is guaranteed about hidden
+needs: a need that grows comes back unticked, and at a day roll the purchase
+is reduced by the meals the note recorded and that are no longer in the
+window, so every recorded meal is counted as used exactly once; when that use
+cannot be measured, the purchase is forgotten. The known ways it can still
+be wrong are listed at the end.
 
-Stored state, beyond the weekly note's format: a top-level ``window_start``
-and, on each generated row's snapshot,
+Stored state, beyond the weekly note's format: a top-level ``window_start``,
+a top-level ``counted`` record (below) and, on each generated row's snapshot,
 
 - ``amount``: the to-buy quantity at the last rebuild, ``{"value", "unit"}`` in
   the bucket's base unit, or None when the bucket has no computable amount;
@@ -22,25 +26,34 @@ Fallback (below-par staple) rows may carry ``shortfall`` (the staple text the
 row stands for, when the visible text differs), ``ticked_earlier`` and
 ``ticked_on`` (when a ticked staple's 7 days start; see ``_living_fallbacks``).
 
-At a day roll the caller passes ``dropped_needs``: what the dates that left
-the window needed. That much of a remembered purchase is no longer counted as
-bought, on the assumption that days that left the window were cooked. When
-that assumption is wrong the error is toward buying again, never toward
-hiding a need. Use is inferred from today's plan for the dates that left, so
-a cooked meal deleted or moved afterwards is not counted. The ledger cooks
-used at a roll are exactly those the old window (plus any gap days up to
-yesterday) counted and today's window does not, each whole and once; days of
-markdown-owned weeks that left are used per date. When the use cannot
-be known (a long gap, a failed lookup, needs computed for another window),
-the caller passes ``ALL_USED`` or the merge falls back to it: every
-remembered purchase is forgotten rather than kept.
+``counted`` remembers what each build counted: the needs (recipe demand,
+before pantry) of every ledger cook and every markdown day with meals in the
+window. At a day roll the used needs are the record's cooks that today's
+build no longer counts and its markdown days before today, plus, for days
+that left without ever being in a recorded window (a gap of more than a
+week), the cooks and markdown days today's plan puts on them
+(``dropped_needs``, from the caller); that much of a remembered purchase is
+no longer counted as bought. A same-day rebuild keeps a recorded cook today
+no longer counts in the record, to be used at the next roll. No record (a
+note written before it existed, or a damaged note whose metadata is lost), a
+gap over 30 days or a failed lookup gives ``ALL_USED``: every remembered
+purchase is forgotten rather than kept.
 
-Known limit: a tick toggled by editing the file directly (in Obsidian) between
-two rebuilds cannot be told apart from no change. An untick through the
-completion route clears the remembered purchase at once (see
-``shopping_note.set_completed``); an untick typed into the file only reaches
-the merge as "unticked" at the next rebuild, and a tick removed and put back
-by hand in between is invisible.
+Known and accepted consequences:
+
+- a meal deleted or moved out of the window after shopping counts as used at
+  the next roll, so the list may ask again for what is still in the kitchen;
+- a meal whose scale is edited after the last rebuild before it leaves is
+  used at its recorded (shopped-for) amount, so a larger cook can leave a
+  later need ticked;
+- daily-use ingredients come back every day, since each day's use is taken
+  off what was bought;
+- a tick toggled by editing the file directly (in Obsidian) between two
+  rebuilds cannot be told apart from no change. An untick through the
+  completion route clears the remembered purchase at once (see
+  ``shopping_note.set_completed``); an untick typed into the file only
+  reaches the merge as "unticked" at the next rebuild, and a tick removed and
+  put back by hand in between is invisible.
 """
 
 from __future__ import annotations
@@ -303,6 +316,148 @@ def _merge_row(plan: dict, prior: ShoppingRow | None, snap: dict, dropped=None):
     return False, _ticked_earlier_text(full, bought_text), {**kept, "reopened": True}
 
 
+# --- What each build counted ---------------------------------------------------
+#
+# The note's top-level ``counted`` key records what the last build counted:
+# ``{"cooks": {cook id: needs}, "days": {ISO date: needs}}``, one entry per
+# ledger cook counted and per markdown day with meals. Stored, each row
+# identity is written once in a sorted ``ids`` table and each need is
+# ``[index, value, base unit]`` (value rounded to 4 places; value and unit
+# null when the amount cannot be compared), sorted. In memory they are the
+# ``dropped_needs`` form, ``{identity: {"value", "unit"}}``.
+
+_RECORD_KEY = "counted"
+
+
+def _sum_needs(parts) -> dict:
+    out: dict[str, dict] = {}
+    for needs in parts:
+        for identity, entry in needs.items():
+            prior = out.get(identity)
+            if prior is None:
+                out[identity] = dict(entry)
+            elif _comparable(prior, entry):
+                out[identity] = {"value": prior["value"] + entry["value"], "unit": prior["unit"]}
+            else:
+                out[identity] = {"value": None, "unit": None}
+    return out
+
+
+def record_from_contributions(contributions) -> dict:
+    """The ``counted`` record of a build, from the generator's ``contributions``."""
+    return {
+        group: {str(key): dropped_needs_for_lines(lines)
+                for key, lines in (contributions or {}).get(group, {}).items()}
+        for group in ("cooks", "days")
+    }
+
+
+def _encode_record(record: dict) -> dict:
+    ids = sorted({i for group in ("cooks", "days") for n in record[group].values() for i in n})
+    at = {identity: n for n, identity in enumerate(ids)}
+
+    def needs(n):
+        return sorted([at[i], None, None] if e["value"] is None
+                      else [at[i], round(e["value"], 4), e["unit"]] for i, e in n.items())
+
+    return {"ids": ids, **{group: {key: needs(n) for key, n in record[group].items()}
+                           for group in ("cooks", "days")}}
+
+
+def _decode_record(raw) -> dict | None:
+    """The stored record in memory form, or None when absent or unreadable."""
+    if not isinstance(raw, dict) or set(raw) != {"ids", "cooks", "days"}:
+        return None
+    ids = raw["ids"]
+    if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+        return None
+    out = {}
+    for group in ("cooks", "days"):
+        entries = raw[group]
+        if not isinstance(entries, dict):
+            return None
+        out[group] = {}
+        for key, needs in entries.items():
+            if not isinstance(needs, list):
+                return None
+            decoded = {}
+            for entry in needs:
+                if not (isinstance(entry, list) and len(entry) == 3
+                        and isinstance(entry[0], int) and not isinstance(entry[0], bool)
+                        and 0 <= entry[0] < len(ids)):
+                    return None
+                index, value, unit = entry
+                if value is None and unit is None:
+                    decoded[ids[index]] = {"value": None, "unit": None}
+                elif (isinstance(value, (int, float)) and not isinstance(value, bool)
+                      and isinstance(unit, str)):
+                    decoded[ids[index]] = {"value": float(value), "unit": unit}
+                else:
+                    return None
+            out[group][key] = decoded
+    return out
+
+
+def _valid_record(record) -> bool:
+    if not isinstance(record, dict) or set(record) != {"cooks", "days"}:
+        return False
+    for group in ("cooks", "days"):
+        if not isinstance(record[group], dict):
+            return False
+        for needs in record[group].values():
+            if not isinstance(needs, dict) or any(
+                not isinstance(v, dict) or set(v) != {"value", "unit"} for v in needs.values()
+            ):
+                return False
+    return True
+
+
+def _roll_record(stored, counted, today: date, rolled: bool, forget: bool):
+    """``(stored needs used at this rebuild, the record to write)``.
+
+    At a roll, used: every stored cook today's build does not count, and every
+    stored markdown day before today. The new record is today's build, plus,
+    unless the purchases are forgotten, the stored entries not yet used: on a
+    same-day rebuild every stored cook today no longer counts (it is used at
+    the next roll), and any stored day from today on that today's build has
+    no meals for.
+    """
+    today_iso = today.isoformat()
+    used = []
+    record = {"cooks": dict(counted["cooks"]), "days": dict(counted["days"])}
+    if stored is None or forget:
+        return used, record
+    for key, needs in stored["cooks"].items():
+        if key in record["cooks"]:
+            continue
+        if rolled:
+            used.append(needs)
+        else:
+            record["cooks"][key] = needs
+    for key, needs in stored["days"].items():
+        if key < today_iso:
+            if rolled:
+                used.append(needs)
+        elif key not in record["days"]:
+            record["days"][key] = needs
+    return used, record
+
+
+def stored_counted_cook_ids():
+    """The cook ids in the living note's stored record, or None without one.
+
+    Read with the merge's tolerant reader; the merge checks the stored start
+    again under the note lock (``dropped_for``).
+    """
+    path = shopping_list_path(paths.shopping_lists_dir(), ROLLING)
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return None
+    record = _decode_record(_read_prior(raw.decode("utf-8", "replace")).metadata.get(_RECORD_KEY))
+    return None if record is None else set(record["cooks"])
+
+
 # --- Reading a damaged living note ---------------------------------------------
 
 _CHECKBOXISH = re.compile(r"^\s*[-*+] \[(.)\](?: (.*))?$")
@@ -532,6 +687,7 @@ def _living_fallbacks(manual, staple_of, rows_meta, wanted, today=None, rolled=F
 
 def _merge(
     content: str, planned, inventory_texts, today: date | None, wanted, label,
+    counted=None,
     dropped_needs=None,
     dropped_for=None,
 ):
@@ -548,13 +704,22 @@ def _merge(
         and window_start != today.isoformat()
     )
     same_day = not rolled
-    # The needs count only if they were computed for the start seen here,
-    # under the note lock. Anything else on a rolled day (none given, needs
-    # for another start after a racing rebuild, ALL_USED) forgets.
+    # At a roll the use is the stored record's (read here, under the note
+    # lock) plus the gap-day needs the caller computed for the start seen
+    # here. Anything else (no record, no build record for today, gap needs
+    # missing or for another start after a racing rebuild, ALL_USED) forgets.
+    stored = _decode_record(old.metadata.get(_RECORD_KEY))
     if rolled and (
         not isinstance(dropped_needs, dict) or dropped_for != window_start
+        or stored is None or counted is None
     ):
         dropped_needs = ALL_USED
+    record = None
+    if counted is not None:
+        used, record = _roll_record(stored, counted, today, rolled,
+                                    forget=rolled and dropped_needs is ALL_USED)
+        if rolled and dropped_needs is not ALL_USED:
+            dropped_needs = _sum_needs([*used, dropped_needs])
 
     prior_gen, manual = {}, []
     for row in old.rows:
@@ -631,10 +796,12 @@ def _merge(
             )
 
     metadata = {
-        **old.metadata,
+        **{k: v for k, v in old.metadata.items() if k != _RECORD_KEY},
         "rows": snapshots,
         "window_start": today.isoformat() if today is not None else None,
     }
+    if record is not None:
+        metadata[_RECORD_KEY] = _encode_record(record)
     from templates.shopping_list_template import generate_living_list_markdown
 
     return generate_living_list_markdown(
@@ -668,7 +835,7 @@ def _wanted(fallback_items):
 
 def _write(
     planned, inventory_texts, today: date | None, wanted, label, *,
-    only_if_missing=False, dropped_needs=None, dropped_for=None,
+    only_if_missing=False, counted=None, dropped_needs=None, dropped_for=None,
 ) -> ShoppingDocument:
     """One mutate_note per attempt; a tick that lands mid-rebuild gets one retry.
 
@@ -686,7 +853,7 @@ def _write(
             return content
         return _merge(
             content, planned, inventory_texts, today, wanted, label,
-            dropped_needs, dropped_for,
+            counted, dropped_needs, dropped_for,
         )
 
     for attempt in range(2):
@@ -718,6 +885,7 @@ def save_living_note(
     *,
     today: date,
     fallback_items: list | None,
+    counted: dict | None = None,
     dropped_needs: dict | _AllUsed | None = None,
     dropped_for: str | None = None,
 ) -> ShoppingDocument:
@@ -728,19 +896,19 @@ def save_living_note(
     ``fallback_items`` is as for ``save_shopping_note``: None leaves the
     below-par staple rows exactly as they are.
 
-    ``dropped_needs`` (see ``dropped_needs_for_lines``) maps a row identity to
-    what the dates that left the window needed, before pantry, in the bucket's
-    base unit, computed for the stored start ``dropped_for``. It is applied
-    only on the rebuild where the stored ``window_start`` is not today, so
-    exactly once per roll: that much of a remembered purchase stops counting
-    as bought, because days that left the window are assumed cooked. Wrong,
-    that assumption makes the list ask to buy again; it never hides a need.
-    An identity not in it used none.
+    ``counted`` is this build's record (``record_from_contributions``): what
+    today's window counted, per ledger cook and per markdown day. It is stored
+    in the note; None stores no record, so the next roll forgets.
 
-    On a rolled day, ``ALL_USED`` (use unknown), None, or needs whose
-    ``dropped_for`` is not the start found under the note lock all forget
-    every remembered purchase. None means "no adjustment" only on a day that
-    did not roll.
+    At a roll (the stored ``window_start`` is not today) the use is the stored
+    record's entries that left (``_roll_record``) plus ``dropped_needs``: the
+    needs (see ``dropped_needs_for_lines``) of gap days that were in no
+    stored window, computed for the stored start ``dropped_for`` (``{}`` when
+    there are none). That much of a remembered purchase stops counting as
+    bought, once per roll. ``ALL_USED``, None, needs for another start than
+    the one under the note lock, or no stored record all forget every
+    remembered purchase. ``dropped_needs`` is ignored on a day that did not
+    roll.
     """
     if not isinstance(today, date):
         raise ValueError("today must be a date")
@@ -752,12 +920,17 @@ def save_living_note(
         )
     ):
         raise ValueError("dropped_needs maps an identity to {value, unit}")
+    if counted is not None and not _valid_record(counted):
+        raise ValueError("counted is {cooks: {id: needs}, days: {date: needs}}")
+    if counted is not None:
+        counted = {g: {str(k): v for k, v in counted[g].items()} for g in ("cooks", "days")}
     return _write(
         _plan(generated_lines),
         _inventory_texts(inventory_matches),
         today,
         _wanted(fallback_items),
         _window_label(today),
+        counted=counted,
         dropped_needs=dropped_needs,
         dropped_for=dropped_for,
     )
