@@ -62,6 +62,14 @@ DOMINANT_LINE_FRACTION = 0.5            # one line > 50% of recipe grams
 # as unresolved rather than letting an absurd weight pollute the recipe.
 MAX_INGREDIENT_GRAMS = 11000.0
 
+# A line that resolved to a food at or above this energy density but got no
+# gram weight is a *blocking* gap: the recipe's total is missing real calories,
+# and no line-count coverage figure can say how many. Salmon With Baby Broccoli
+# And Rice scored 0.88 coverage with its salmon at 0 g. 40 kcal/100 g admits
+# every meat, grain, dairy, oil and legume while letting water, broth, vinegar,
+# leafy herbs and most raw vegetables stay a mere coverage ding.
+BLOCKING_KCAL_100G = 40.0
+
 # Frying medium: oil a recipe fries in is mostly left in the pan, not eaten.
 # Counting all of it made Chick-Fil-A-style nuggets 4,556 kcal a serving (8 cups
 # of peanut oil, 16,128 kcal) and Tofu 65 7,017 kcal of deep-frying oil. A line
@@ -113,6 +121,10 @@ class RecipeNutritionResult:
     coverage: float = 1.0
     unmatched: list = field(default_factory=list)
     sanity_flags: list = field(default_factory=list)
+    # Items of caloric lines that contributed nothing (see BLOCKING_KCAL_100G).
+    blocking: list = field(default_factory=list)
+    # Eaten grams of every resolved line, per serving.
+    serving_grams: float = 0.0
 
     # --- backward-compat: old call sites use .nutrition and .source ---
     @property
@@ -501,6 +513,8 @@ def calculate_recipe_nutrition(
     resolved_confs: list[float] = []
     unmatched: list[str] = []
     grams_list: list[float] = []
+    blocking: list[str] = []
+    eaten_total = 0.0
 
     for ing in ingredients:
         item = (ing.get("item") or "").strip()
@@ -572,6 +586,8 @@ def calculate_recipe_nutrition(
                 note = gr.note
             if not is_negligible:
                 unmatched.append(item)
+                if float(per_100g.get("calories") or 0) >= BLOCKING_KCAL_100G:
+                    blocking.append(item)
         else:
             eaten_g = gr.grams
             frying = _is_frying_medium(item, record, gr.grams)
@@ -581,6 +597,7 @@ def calculate_recipe_nutrition(
             contribution = {k: float(per_100g.get(k, 0) or 0) * factor for k in _EMPTY_CONTRIB}
             for k in total:
                 total[k] += contribution[k]
+            eaten_total += eaten_g
             line_review = gr.needs_review or food_conf < REVIEW_CONFIDENCE or frying
             line_conf = min(food_conf, gr.confidence)
             note = gr.note
@@ -646,6 +663,7 @@ def calculate_recipe_nutrition(
         or coverage < COVERAGE_REVIEW_THRESHOLD
         or bool(sanity_flags)
         or confidence < REVIEW_CONFIDENCE
+        or bool(blocking)
     )
 
     return RecipeNutritionResult(
@@ -660,4 +678,6 @@ def calculate_recipe_nutrition(
         coverage=coverage,
         unmatched=unmatched,
         sanity_flags=sanity_flags,
+        blocking=blocking,
+        serving_grams=round(eaten_total / servings_used, 1),
     )
