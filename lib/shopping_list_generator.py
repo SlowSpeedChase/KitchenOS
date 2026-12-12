@@ -554,6 +554,15 @@ def generate_shopping_list(week: str, pantry: Optional[list[dict]] = None) -> di
     return result
 
 
+def _cook_counts_for_dates(cook: dict, wanted: set) -> bool:
+    """Whether a ledger cook is bought for the wanted ISO dates (see caller)."""
+    if cook.get("date"):
+        return cook["date"] in wanted
+    slot_dates = [p["date"] for p in cook.get("placements", [])
+                  if p.get("destination") == "slot" and p.get("date")]
+    return not slot_dates or any(d in wanted for d in slot_dates)
+
+
 def generate_shopping_list_for_dates(dates, pantry: Optional[list[dict]] = None) -> dict:
     """Shopping list for an arbitrary run of dates — the rolling print window.
 
@@ -562,10 +571,13 @@ def generate_shopping_list_for_dates(dates, pantry: Optional[list[dict]] = None)
     `generate_shopping_list`), otherwise its meal-plan markdown is read. Only
     demand that falls on a wanted date counts:
 
-    - ledger: cooks anchored on a wanted date, plus undated cooks of an
-      overlapping week (undated means "sometime this week", so buying for it
-      is the safe direction). A cook dated before the window was already
-      bought for; leftovers placed in the window cost nothing new.
+    - ledger: a cook with a date counts only if that date is wanted. An
+      undated cook counts if at least one of its slot placements falls on a
+      wanted date, or if it has no dated slot placements at all (nothing says
+      when it is eaten, so buying is the safe guess). An undated cook whose
+      dated slot placements all fall outside the window does not count. A cook
+      dated before the window was already bought for; leftovers placed in the
+      window cost nothing new.
     - markdown: the day sections whose date is wanted, meals expanded through
       `flatten_to_recipes` (and so `sub_multiplier`).
 
@@ -586,7 +598,7 @@ def generate_shopping_list_for_dates(dates, pantry: Optional[list[dict]] = None)
         if cooks or serving_ledger.placements_for_week(week):
             week_sources[week] = "ledger"
             pairs += [(c["recipe"], float(c["scale"])) for c in cooks
-                      if not c.get("date") or c["date"] in wanted]
+                      if _cook_counts_for_dates(c, wanted)]
             continue
         # Resolved per call, not via parse_week_string's import-time
         # MEAL_PLANS_PATH, so a vault override is honoured.

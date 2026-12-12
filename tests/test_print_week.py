@@ -481,6 +481,32 @@ class TestRollingWindowPacket:
         saturday = next(d for d in packet["days"] if d["date"] == "2026-08-01")
         assert saturday["slots"]["dinner"][0]["name"] == "Beef Bowl"
 
+    def _undated_cook_items(self, tmp_vault, placements):
+        """Shopping items for an undated Beef Bowl cook with the given slot placements."""
+        from lib import serving_ledger as sl
+        recipes = tmp_vault / "Recipes"
+        recipes.mkdir(parents=True, exist_ok=True)
+        self._full(recipes, "Beef Bowl", "ground beef")
+        cook = sl.create_cook(recipe="Beef Bowl", week="2026-W31", servings_produced=4.0)
+        for date_, meal in placements:
+            sl.add_placement(cook["id"], "slot", 1.0, date=date_, meal=meal)
+        packet = print_week.build_window_packet(self.START, tmp_vault, recipes, pantry=[])
+        return " ".join(packet["shopping"]["items"]).lower()
+
+    def test_undated_cook_eaten_in_window_is_bought(self, tmp_db, tmp_vault):
+        items = self._undated_cook_items(tmp_vault, [("2026-08-01", "dinner")])
+        assert "ground beef" in items
+
+    def test_undated_cook_eaten_only_outside_window_is_not_bought(self, tmp_db, tmp_vault):
+        # Same ISO week (W31), but Mon-Thu is before the window.
+        items = self._undated_cook_items(
+            tmp_vault, [("2026-07-27", "dinner"), ("2026-07-28", "dinner")])
+        assert "ground beef" not in items
+
+    def test_undated_cook_with_no_dated_placements_is_bought(self, tmp_db, tmp_vault):
+        items = self._undated_cook_items(tmp_vault, [])
+        assert "ground beef" in items
+
 
 def test_each_grid_row_carries_its_date():
     import re
