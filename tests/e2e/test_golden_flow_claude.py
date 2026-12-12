@@ -55,7 +55,7 @@ def test_claude_reads_the_goals_and_an_empty_week(live_server, page, page_errors
 def test_meals_claude_adds_show_on_the_planner(live_server, page, page_errors):
     week, wednesday = unique_week(41)
     friday = (date.fromisoformat(wednesday) + timedelta(days=2)).isoformat()
-    # servings_made is explicit (Tofu makes 4, Noodles 2) because the default is broken: see the xfail test below.
+    # servings_made is explicit here; the test below covers leaving it out.
     added = run_tools(live_server, [
         ("add_meal_to_plan", {"recipe": "Creamy Garlic Tofu", "date": wednesday,
                               "meal": "dinner", "servings_made": 4}),
@@ -91,7 +91,6 @@ def test_meals_claude_adds_show_on_the_planner(live_server, page, page_errors):
     assert page_errors == [], f"planner raised: {page_errors}"
 
 
-@pytest.mark.xfail(strict=True, reason="connector bug: add_meal_to_plan without servings_made is refused ('servings_produced is required'); lib/mcp_tools.plan_cook omits it and POST /api/cooks does not default it to the recipe's servings")
 @covers("/api/cooks")
 def test_claude_can_plan_a_meal_without_naming_servings(live_server):
     week, wednesday = unique_week(45)
