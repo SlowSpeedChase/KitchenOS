@@ -42,3 +42,36 @@ def test_parse_iso_week_returns_canonical_week():
 
 def test_shopping_list_path_is_constructed_from_validated_week(tmp_path):
     assert shopping_list_path(tmp_path, "2026-W35") == (tmp_path / "2026-W35.md").resolve()
+
+
+def test_parse_list_key_accepts_rolling_and_weeks():
+    from lib.safe_paths import parse_list_key, ROLLING
+
+    assert ROLLING == "rolling"
+    assert parse_list_key("rolling") == "rolling"
+    assert parse_list_key("2026-W41") == "2026-W41"
+
+
+@pytest.mark.parametrize(
+    "value", ["Rolling", "ROLLING", " rolling", "rolling ", "../x", "rolling/..", "2026-W54", "", None, 7]
+)
+def test_parse_list_key_rejects_everything_else(value):
+    from lib.safe_paths import parse_list_key
+
+    with pytest.raises(ValueError):
+        parse_list_key(value)
+
+
+def test_shopping_list_path_maps_rolling_to_living_file(tmp_path):
+    from lib.safe_paths import ROLLING_FILENAME
+
+    assert ROLLING_FILENAME == "Next 7 Days.md"
+    assert shopping_list_path(tmp_path, "rolling") == (tmp_path / "Next 7 Days.md").resolve()
+    assert shopping_list_path(tmp_path, "2026-W41") == (tmp_path / "2026-W41.md").resolve()
+    with pytest.raises(ValueError):
+        shopping_list_path(tmp_path, "../x")
+
+
+def test_parse_iso_week_still_rejects_rolling():
+    with pytest.raises(ValueError):
+        parse_iso_week("rolling")

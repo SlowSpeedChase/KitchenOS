@@ -57,7 +57,7 @@ from lib.seasonality import match_ingredients_to_seasonal, get_peak_months
 from lib.nutrition_engine import calculate_recipe_nutrition
 from lib import cook_sweep, meal_loader, pantry as pantry_module, paths, task_extractor
 from lib.browser_handoff import BrowserHandoffStore, CapacityExceeded, COOKIE_TTL
-from lib.safe_paths import contained_markdown, parse_iso_week, shopping_list_path
+from lib.safe_paths import contained_markdown, parse_iso_week, parse_list_key, shopping_list_path
 from lib.serving_ledger import MEALS as SLOT_VOCAB
 from recipe_sources import parse_recipe_from_text
 
@@ -3763,7 +3763,7 @@ def _saved_shopping_payload(week):
 def api_saved_shopping_get(week):
     from lib.apple_integration.models import RevisionConflict
     try:
-        return jsonify(_saved_shopping_payload(parse_iso_week(week)))
+        return jsonify(_saved_shopping_payload(parse_list_key(week)))
     except ValueError as exc:
         return jsonify(error=str(exc)), 400
     except FileNotFoundError:
@@ -3786,7 +3786,7 @@ def api_saved_shopping_completion(week):
     if not isinstance(data, dict) or set(data) != {'row_id', 'completed', 'expected_hash', 'operation_id'}:
         return jsonify(error="row_id, completed, expected_hash and operation_id required"), 400
     try:
-        week = parse_iso_week(week)
+        week = parse_list_key(week)
         if (type(data['completed']) is not bool or not isinstance(data['row_id'], str)
                 or not re.fullmatch(r'(gen|manual):[A-Za-z0-9_-]{1,64}', data['row_id'])
                 or not isinstance(data['expected_hash'], str)
@@ -3823,7 +3823,7 @@ def api_saved_shopping_add_item(week):
     if not isinstance(data, dict) or set(data) != {'text'} or not isinstance(data['text'], str):
         return jsonify(error="text required"), 400
     try:
-        week = parse_iso_week(week)
+        week = parse_list_key(week)
         row = add_manual_item(week, data['text'])
         payload = _saved_shopping_payload(week)
     except ValueError as exc:

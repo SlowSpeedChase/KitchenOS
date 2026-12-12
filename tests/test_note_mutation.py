@@ -252,3 +252,15 @@ def test_public_mutation_lock_rejects_unknown_path(note):
     with pytest.raises(ValueError):
         with mutation_lock(bad):
             pytest.fail("unknown path locked")
+
+
+def test_known_path_accepts_living_note_and_nothing_else_new(note):
+    from lib.note_mutation import _known_path
+
+    living = paths.shopping_lists_dir() / "Next 7 Days.md"
+    assert _known_path(living) == living.resolve()
+    for name in ["Next 7 days.md", "rolling.md", "Next 7 Days.tasks.json", "Stray.md"]:
+        with pytest.raises(ValueError):
+            _known_path(paths.shopping_lists_dir() / name)
+    with pytest.raises(ValueError):
+        _known_path(paths.vault_root() / "Meal Plans" / "Next 7 Days.md")

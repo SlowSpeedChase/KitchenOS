@@ -24,7 +24,7 @@ from lib.ingredient_aggregator import (
 from lib.ingredient_normalizer import normalize_name
 from lib.ingredient_parser import parse_ingredient_best
 from lib.note_mutation import content_hash, mutate_note
-from lib.safe_paths import shopping_list_path
+from lib.safe_paths import ROLLING, shopping_list_path
 
 _MARKER = re.compile(
     r"\s*<!-- kitchenos-item:((?:gen|manual):[A-Za-z0-9_-]{1,64}) -->\s*$"
@@ -480,6 +480,8 @@ def add_manual_item(week: str, text: str) -> ShoppingRow:
         raise ValueError("Item text may not start with list or heading markup")
     path = shopping_list_path(paths.shopping_lists_dir(), week)
     if not path.exists():
+        if week == ROLLING:
+            raise ValueError("The living list has no saved note yet")
         document = save_shopping_note(week, [], [], selected_items=[text])
         return next(r for r in document.rows if r.kind == "manual" and r.text == text)
 

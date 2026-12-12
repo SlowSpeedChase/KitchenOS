@@ -351,3 +351,66 @@ def test_stale_source_conflict_hides_values_that_cannot_be_accepted(client):
     detail = client.get("/api/apple-integration/conflicts/" + conflict)
     assert detail.status_code == 200
     assert detail.json["choices"] == ["keep_manual"]
+
+
+ROLLING_BASE = "/api/shopping-list/saved/rolling"
+
+
+def seed_living():
+    document = seed()
+    paths.shopping_lists_dir().mkdir(parents=True, exist_ok=True)
+    source = paths.shopping_lists_dir() / (WEEK + ".md")
+    (paths.shopping_lists_dir() / "Next 7 Days.md").write_bytes(source.read_bytes())
+    return document
+
+
+def test_saved_rolling_get_404_when_absent_then_rows_when_present(client):
+    assert client.get(ROLLING_BASE).status_code == 404
+    assert not (paths.shopping_lists_dir() / "Next 7 Days.md").exists()
+    document = seed_living()
+    result = client.get(ROLLING_BASE)
+    assert result.status_code == 200
+    assert result.json["week"] == "rolling"
+    assert [r["id"] for r in result.json["rows"]] == [r.id for r in document.rows]
+
+
+def test_saved_rolling_completion_and_items(client):
+    document = seed_living()
+    body = dict(
+        row_id=document.rows[0].id,
+        completed=True,
+        expected_hash=document.content_hash,
+        operation_id=str(uuid4()),
+    )
+    result = client.post(ROLLING_BASE + "/completion", json=body)
+    assert result.status_code == 200, result.json
+    assert result.json["rows"][0]["completed"] is True
+    # the weekly note is untouched
+    assert [r.completed for r in read_shopping_note(WEEK).rows] == [False, False]
+    added = client.post(ROLLING_BASE + "/items", json={"text": "paper towels"})
+    assert added.status_code == 200, added.json
+    assert added.json["added"]["text"] == "paper towels"
+    assert [r.text for r in read_shopping_note("rolling").rows][-1] == "paper towels"
+
+
+def test_saved_rolling_missing_note_completion_404_and_items_clear_error(client):
+    body = dict(
+        row_id="manual:abc",
+        completed=True,
+        expected_hash="a" * 64,
+        operation_id=str(uuid4()),
+    )
+    assert client.post(ROLLING_BASE + "/completion", json=body).status_code == 404
+    result = client.post(ROLLING_BASE + "/items", json={"text": "limes"})
+    assert result.status_code == 400
+    assert "living" in result.json["error"].lower()
+    assert not (paths.shopping_lists_dir() / "Next 7 Days.md").exists()
+
+
+@pytest.mark.parametrize("key", ["Rolling", "next", "2026-W54"])
+def test_saved_routes_still_reject_other_keys(client, key):
+    base = "/api/shopping-list/saved/" + key
+    assert client.get(base).status_code == 400
+    assert client.post(base + "/items", json={"text": "x"}).status_code == 400
+    body = dict(row_id="manual:a", completed=True, expected_hash="a" * 64, operation_id=str(uuid4()))
+    assert client.post(base + "/completion", json=body).status_code == 400
