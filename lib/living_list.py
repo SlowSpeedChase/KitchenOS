@@ -19,8 +19,11 @@ and, on each generated row's snapshot,
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 import json
+import os
+import re
+import tempfile
 from uuid import uuid4
 
 from lib import paths
@@ -35,12 +38,16 @@ from lib.ingredient_aggregator import (
     get_unit_family,
     parse_amount_to_float,
 )
-from lib.note_mutation import content_hash, mutate_note
+from lib.note_mutation import content_hash, mutate_note, mutation_lock
 from lib.safe_paths import ROLLING, shopping_list_path
 from lib.shopping_note import (
+    _CHECK,
+    _MARKER,
+    _METADATA,
     FALLBACK_TAG,
     ShoppingDocument,
     ShoppingRow,
+    _decode,
     _encode,
     _id,
     _reconcile_fallbacks,
@@ -226,10 +233,129 @@ def _merge_row(plan: dict, prior: ShoppingRow | None, snap: dict):
     return False, _ticked_earlier_text(full, bought_text), {**kept, "reopened": True}
 
 
+# --- Reading a damaged living note ---------------------------------------------
+
+_CHECKBOXISH = re.compile(r"^\s*[-*+] \[(.)\](?: (.*))?$")
+_BULLET = re.compile(r"^\s*[-*+] (.*)$")
+_COMMENT = re.compile(r"\s*<!--.*?(?:-->|$)")
+_PURCHASE = "## Need to purchase"
+
+
+def _salvage(content: str) -> ShoppingDocument:
+    """Read a living note the strict parser refuses, keeping every visible row.
+
+    A row keeps its own identity only when the strict parser would trust it
+    (a plain checkbox, a unique id, a matching snapshot). Anything else keeps
+    its visible text, and its tick when it has a plain [x], as a manual row:
+    a duplicated line, an indented row, a custom task status, a row whose
+    snapshot is missing or edited. Plain bullets count as rows only under
+    "Need to purchase" (or when the note has no sections at all); the other
+    sections are regenerated. The previous bytes stay in the note journal.
+    """
+    metadata = {}
+    for match in _METADATA.finditer(content):
+        try:
+            decoded = _decode(match[1])
+        except (ValueError, UnicodeError, TypeError):
+            continue
+        if isinstance(decoded, dict) and isinstance(decoded.get("rows"), dict):
+            metadata = decoded
+            break
+    snaps = metadata.get("rows", {})
+    has_sections = any(l.startswith("## ") for l in content.splitlines())
+    rows, seen, section = [], set(), None
+    for line in content.splitlines():
+        if line.strip().startswith("#"):
+            section = line.strip()
+            continue
+        check = _CHECKBOXISH.match(line)
+        bullet = _BULLET.match(line)
+        if check:
+            raw, completed = check[2] or "", check[1] in "xX"
+        elif "kitchenos-item:" in line:
+            raw, completed = (bullet[1] if bullet else line), False
+        elif bullet and (section == _PURCHASE or not has_sections):
+            raw, completed = bullet[1], False
+        else:
+            continue
+        text = _COMMENT.sub("", raw).strip()
+        if not text:
+            continue
+        marker = _MARKER.search(raw) if raw.count("kitchenos-item:") == 1 else None
+        ident = marker[1] if marker else ""
+        snap = snaps.get(ident)
+        trusted, identity, tag = False, None, None
+        if (
+            _CHECK.fullmatch(line)
+            and ident
+            and ident not in seen
+            and isinstance(snap, dict)
+            and "conflict" not in snap
+        ):
+            if ident.startswith("gen:"):
+                identity = snap.get("identity")
+                trusted = (
+                    isinstance(identity, str)
+                    and _id(identity) == ident
+                    and text == snap.get("text")
+                    and _text_identity(text) == snap.get("text_identity")
+                )
+            else:
+                tag = snap.get("tag")
+                trusted = tag in (None, FALLBACK_TAG)
+        if trusted:
+            seen.add(ident)
+            kind = ident.split(":", 1)[0]
+            rows.append(ShoppingRow(ident, kind, text, completed, identity, tag))
+        else:
+            rows.append(
+                ShoppingRow("manual:" + uuid4().hex, "manual", text, completed, None)
+            )
+    return ShoppingDocument(rows, content_hash(content), metadata, {})
+
+
+def _read_prior(content: str) -> ShoppingDocument:
+    try:
+        return parse_document(content)
+    except RevisionConflict:
+        return _salvage(content)
+
+
+def _set_aside_undecodable(path) -> None:
+    """A note that is not UTF-8 cannot be journaled; keep its bytes beside it.
+
+    The raw bytes go to a hidden ``.Next 7 Days.md.<time>.undecodable`` file
+    and the note becomes their lossy decoding, which the merge then salvages.
+    """
+    with mutation_lock(path):
+        try:
+            raw = path.read_bytes()
+        except FileNotFoundError:
+            return
+        try:
+            raw.decode("utf-8")
+            return
+        except UnicodeDecodeError:
+            pass
+        stamp = datetime.now().strftime("%Y%m%dT%H%M%S%f")
+        (path.parent / f".{path.name}.{stamp}.undecodable").write_bytes(raw)
+        with tempfile.NamedTemporaryFile(
+            prefix="." + path.name + ".", suffix=".tmp", dir=path.parent, delete=False
+        ) as handle:
+            handle.write(raw.decode("utf-8", "replace").encode("utf-8"))
+        os.replace(handle.name, path)
+
+
 def _merge(content: str, planned, inventory_texts, today: date | None, wanted, label):
-    old = parse_document(content)
+    old = _read_prior(content)
     rows_meta = old.metadata.get("rows", {})
-    same_day = today is not None and old.metadata.get("window_start") == today.isoformat()
+    # A note whose metadata is gone (damaged, hand-made) has no known window:
+    # removing nothing is the safe reading. An explicit None (a first manual
+    # add, no rebuild yet) is a rolled day like any other.
+    same_day = today is not None and (
+        "window_start" not in old.metadata
+        or old.metadata["window_start"] == today.isoformat()
+    )
 
     prior_gen, manual = {}, []
     for row in old.rows:
@@ -274,6 +400,14 @@ def _merge(content: str, planned, inventory_texts, today: date | None, wanted, l
         r.id: rows_meta.get(r.id, {}).get("staple") for r in manual if r.tag == FALLBACK_TAG
     }
     if wanted is not None:
+        # A list that never ends must not let an old tick block a staple: a
+        # ticked fallback row goes once its staple is back at par, so the next
+        # shortfall gets a fresh row. (Weekly notes keep it for the week.)
+        manual = [
+            r
+            for r in manual
+            if not (r.tag == FALLBACK_TAG and r.completed and staple_of.get(r.id) not in wanted)
+        ]
         manual, staple_of = _reconcile_fallbacks(manual, staple_of, wanted)
     for row in manual:
         result.append(row)
@@ -317,11 +451,20 @@ def _wanted(fallback_items):
     return wanted
 
 
-def _write(planned, inventory_texts, today: date | None, wanted, label) -> ShoppingDocument:
-    """One mutate_note per attempt; a tick that lands mid-rebuild gets one retry."""
+def _write(
+    planned, inventory_texts, today: date | None, wanted, label, *, only_if_missing=False
+) -> ShoppingDocument:
+    """One mutate_note per attempt; a tick that lands mid-rebuild gets one retry.
+
+    ``only_if_missing`` leaves a note that already has content exactly as it
+    is (a first manual add racing a first rebuild must not wipe the rebuild).
+    """
     path = shopping_list_path(paths.shopping_lists_dir(), ROLLING)
+    _set_aside_undecodable(path)
 
     def transform(content):
+        if only_if_missing and content.strip():
+            return content
         return _merge(content, planned, inventory_texts, today, wanted, label)
 
     for attempt in range(2):
@@ -372,4 +515,4 @@ def create_empty_living_note() -> ShoppingDocument:
     """
     from lib.today import today
 
-    return _write([], [], None, None, _window_label(today()))
+    return _write([], [], None, None, _window_label(today()), only_if_missing=True)

@@ -557,4 +557,28 @@ def set_completed(content: str, row_id: str, completed: bool) -> str:
         marker = _MARKER.search(line.rstrip("\r\n"))
         if marker and marker[1] == row_id:
             lines[index] = line[:3] + ("x" if completed else " ") + line[4:]
-    return "".join(lines)
+    out = "".join(lines)
+    # Living list only (weekly notes never carry window_start): an untick
+    # means nothing was bought, so a stale "bought" must not cover a later
+    # tick. A reopened row keeps it: its extra is computed from it.
+    snapshot = doc.metadata.get("rows", {}).get(row_id, {})
+    if (
+        not completed
+        and "window_start" in doc.metadata
+        and not snapshot.get("reopened")
+        and ("bought" in snapshot or "bought_text" in snapshot)
+    ):
+        cleared = {
+            k: v for k, v in snapshot.items() if k not in ("bought", "bought_text")
+        }
+        metadata = {
+            **doc.metadata,
+            "rows": {**doc.metadata["rows"], row_id: cleared},
+        }
+        match = _METADATA.search(out)
+        out = (
+            out[: match.start()]
+            + f"<!-- kitchenos-shopping-v3:{_encode(metadata)} -->"
+            + out[match.end() :]
+        )
+    return out

@@ -119,17 +119,23 @@ def test_rule2_ticked_row_that_grew_comes_back_unticked_with_extra_and_already_b
     assert snap["amount"]["value"] == pytest.approx(144, rel=1e-3)
 
 
-def test_rule2_uncomputable_amount_with_unchanged_text_stays_ticked(note):
-    # A no_amount row is the natural uncomputable case.
+def test_rule2_uncomputable_no_amount_row_with_unchanged_text_stays_ticked(note):
     salt = gen(save([line("salt", "", "")]), "salt")
     tick(note, salt.id)
     again = gen(save([line("salt", "", "")]), "salt")
     assert (again.text, again.completed) == ("salt", True)
-    # As is a count bucket whose unit changed back and forth to the same text.
+    snap = snapshots(note)[salt.id]
+    assert snap["amount"] is None and "bought" not in snap and not snap.get("reopened")
+
+
+def test_count_bucket_in_the_same_unit_is_computable(note):
     garlic = gen(save([line("garlic", "2", "cloves")]), "garlic")
     tick(note, garlic.id)
     same = gen(save([line("garlic", "2", "cloves")]), "garlic")
     assert (same.text, same.completed) == ("2 cloves garlic", True)
+    assert snapshots(note)[garlic.id]["bought"] == {"value": 2.0, "unit": "clove"}
+    more = gen(save([line("garlic", "3", "cloves")]), "garlic")
+    assert more.text == "1 cloves garlic (extra; 2 cloves garlic already bought)"
 
 
 def test_rule2_fallback_uncomputable_and_changed_text_comes_back_unticked_with_ticked_earlier_note(note):
@@ -298,24 +304,26 @@ def test_small_extra_is_shown_in_a_smaller_unit(note):
 
 
 def test_tolerance_conversion_noise_does_not_reopen_a_tick(note):
-    from lib import living_list
-
     row = gen(save([flour("2")]))
     tick(note, row.id)
-    inside = 2 * (1 + living_list.TOLERANCE / 2)
-    after = gen(save([flour(repr(inside))]))
-    assert after.completed is True
+    after = gen(save([flour("2.001")]))
+    assert (after.text, after.completed) == ("2.001 cups flour", True)
+    snap = snapshots(note)[row.id]
+    assert snap["amount"]["value"] == pytest.approx(96.048, rel=1e-4)
+    assert snap["bought"]["value"] == pytest.approx(96.0, rel=1e-4)
+    assert not snap.get("reopened")
 
 
 def test_tolerance_a_growth_just_beyond_it_reopens_the_tick(note):
-    from lib import living_list
-
     row = gen(save([flour("2")]))
     tick(note, row.id)
-    outside = 2 * (1 + living_list.TOLERANCE * 3)
-    after = gen(save([flour(repr(outside))]))
+    after = gen(save([flour("2.01")]))
     assert after.completed is False
-    assert "already bought" in after.text
+    assert after.text == "0.48 tsp flour (extra; 2 cups flour already bought)"
+    snap = snapshots(note)[row.id]
+    assert snap["reopened"] is True
+    assert snap["amount"]["value"] == pytest.approx(96.48, rel=1e-4)
+    assert snap["bought"]["value"] == pytest.approx(96.0, rel=1e-4)
 
 
 def test_no_amount_row_has_no_amount_and_survives_a_rebuild(note):
@@ -323,7 +331,10 @@ def test_no_amount_row_has_no_amount_and_survives_a_rebuild(note):
     assert row.text == "salt"
     assert snapshots(note)[row.id]["amount"] is None
     tick(note, row.id)
-    assert gen(save([line("salt", "", "")]), "salt").completed is True
+    again = gen(save([line("salt", "", "")]), "salt")
+    assert (again.text, again.completed) == ("salt", True)
+    snap = snapshots(note)[row.id]
+    assert snap["amount"] is None and "bought" not in snap and not snap.get("reopened")
 
 
 def test_other_unit_bucket_compares_numerically(note):
@@ -399,7 +410,11 @@ def test_concurrent_tick_between_read_and_write_is_not_lost(note, monkeypatch):
     monkeypatch.setattr(living_list, "mutate_note", racing)
     after = gen(save([flour("2")]))
     assert len(calls) == 2
-    assert after.completed is True
+    assert (after.text, after.completed) == ("2 cups flour", True)
+    snap = snapshots(note)[row.id]
+    assert snap["amount"]["value"] == pytest.approx(96.0, rel=1e-4)
+    assert snap["bought"]["value"] == pytest.approx(96.0, rel=1e-4)
+    assert not snap.get("reopened")
 
 
 def test_a_second_conflict_is_raised_not_swallowed(note, monkeypatch):
@@ -521,3 +536,286 @@ def test_parse_document_keeps_living_metadata(note):
     assert meta["window_start"] == "2026-12-11"
     snap = meta["rows"][row.id]
     assert {"amount", "bought", "reopened"} <= set(snap)
+
+
+# --- Review fixes --------------------------------------------------------------
+
+
+def test_unticked_row_drops_bought_at_the_next_rebuild(note):
+    row = gen(save([flour("3")]))
+    tick(note, row.id)
+    save([flour("2")])
+    assert "bought" in snapshots(note)[row.id]
+    # Untick by hand in the file, so the snapshot still carries bought.
+    note.write_text(content(note).replace("- [x] 2 cups flour", "- [ ] 2 cups flour"))
+    assert "bought" in snapshots(note)[row.id]
+    after = gen(save([flour("2")]))
+    assert (after.text, after.completed) == ("2 cups flour", False)
+    snap = snapshots(note)[row.id]
+    assert "bought" not in snap and "bought_text" not in snap
+
+
+def test_ticked_row_removed_and_readded_same_day_at_same_amount_stays_ticked(note):
+    row = gen(save([flour("2"), line("rice", "1", "cup")]))
+    tick(note, row.id)
+    save([line("rice", "1", "cup")])
+    doc = save([flour("2"), line("rice", "1", "cup")])
+    assert [r.text for r in doc.rows].count("2 cups flour") == 1
+    assert (gen(doc).text, gen(doc).completed) == ("2 cups flour", True)
+
+
+def test_ticked_row_removed_and_readded_same_day_larger_reopens_with_extra(note):
+    row = gen(save([flour("2")]))
+    tick(note, row.id)
+    save([])
+    doc = save([flour("3")])
+    assert len([r for r in doc.rows if "flour" in r.text]) == 1
+    after = gen(doc)
+    assert (after.text, after.completed) == (
+        "1 cup flour (extra; 2 cups flour already bought)", False)
+
+
+def test_bucket_change_volume_to_weight_keeps_old_tick_until_roll_and_adds_new_row(note):
+    old = gen(save([flour("2")]))
+    tick(note, old.id)
+    doc = save([flour("250", "g")])
+    assert texts(doc) == [("250 g flour", False), ("2 cups flour", True)]
+    new = next(r for r in doc.rows if r.text == "250 g flour")
+    assert new.id != old.id
+    assert texts(save([flour("250", "g")], today=TOMORROW)) == [("250 g flour", False)]
+
+
+def test_grams_and_kilograms_compare_in_one_weight_bucket(note):
+    row = gen(save([flour("500", "g")]))
+    tick(note, row.id)
+    same = gen(save([flour("0.5", "kg")]))
+    assert (same.text, same.completed) == ("0.5 kg flour", True)
+    more = gen(save([flour("0.6", "kg")]))
+    assert (more.text, more.completed) == (
+        "100 g flour (extra; 500 g flour already bought)", False)
+
+
+# F1: a ticked staple row never blocks the staple's next shortfall.
+
+
+def test_rule5_ticked_fallback_stays_while_below_par_then_goes_at_par_then_returns(note):
+    low = [{"key": "milk", "text": "0.5 gal milk"}]
+    row = save([], fallback=low).rows[0]
+    tick(note, row.id)
+    day2 = save([], fallback=low, today=TOMORROW)
+    assert texts(day2) == [("0.5 gal milk", True)]
+    day3 = save([], fallback=low, today=TOMORROW + timedelta(days=1))
+    assert texts(day3) == [("0.5 gal milk", True)]
+    assert day3.rows[0].id == row.id
+    at_par = save([], fallback=[], today=TOMORROW + timedelta(days=1))
+    assert at_par.rows == []
+    again = save([], fallback=low, today=TOMORROW + timedelta(days=1))
+    assert texts(again) == [("0.5 gal milk", False)]
+    assert again.rows[0].id != row.id
+
+
+def test_rule5_ticked_fallback_is_untouched_when_pantry_is_unavailable(note):
+    row = save([], fallback=[{"key": "milk", "text": "0.5 gal milk"}]).rows[0]
+    tick(note, row.id)
+    assert texts(save([], fallback=None, today=TOMORROW)) == [("0.5 gal milk", True)]
+
+
+def test_weekly_reconcile_still_keeps_a_ticked_fallback_back_at_par(tmp_vault, tmp_db):
+    from lib.shopping_note import save_shopping_note, set_completed
+
+    week = "2026-W50"
+    doc = save_shopping_note(week, [], [], fallback_items=[{"key": "milk", "text": "0.5 gal milk"}])
+    path = paths.shopping_lists_dir() / f"{week}.md"
+    path.write_text(set_completed(path.read_text(), doc.rows[0].id, True))
+    after = save_shopping_note(week, [], [], fallback_items=[])
+    assert [(r.text, r.completed) for r in after.rows] == [("0.5 gal milk", True)]
+
+
+# F2: unticking clears a stale bought amount at the tick itself.
+
+
+def test_untick_then_retick_between_rebuilds_does_not_keep_a_stale_bought(note):
+    row = gen(save([flour("3")]))
+    tick(note, row.id)  # ticked by mistake
+    save([flour("2")])  # still ticked, bought 3
+    tick(note, row.id, False)  # the user unticks...
+    snap = snapshots(note)[row.id]
+    assert "bought" not in snap and "bought_text" not in snap
+    tick(note, row.id)  # ...buys the 2 shown and ticks
+    after = gen(save([flour("3")]))
+    assert (after.text, after.completed) == (
+        "1 cup flour (extra; 2 cups flour already bought)", False)
+    snap = snapshots(note)[row.id]
+    assert snap["reopened"] is True
+    assert snap["bought"]["value"] == pytest.approx(96.0, rel=1e-4)
+
+
+def test_untick_of_a_reopened_row_keeps_bought(note):
+    row = gen(save([flour("2")]))
+    tick(note, row.id)
+    save([flour("3")])
+    tick(note, row.id)
+    before = snapshots(note)[row.id]
+    tick(note, row.id, False)
+    assert snapshots(note)[row.id] == before
+
+
+def test_weekly_set_completed_still_leaves_metadata_alone(tmp_vault, tmp_db):
+    from lib.shopping_note import _encode, _METADATA, parse_document, save_shopping_note, set_completed
+
+    week = "2026-W50"
+    doc = save_shopping_note(week, [flour("2")], [])
+    path = paths.shopping_lists_dir() / f"{week}.md"
+    text = path.read_text()
+    meta = parse_document(text).metadata
+    meta["rows"][doc.rows[0].id]["bought"] = {"value": 1.0, "unit": "tsp"}
+    text = _METADATA.sub(f"<!-- kitchenos-shopping-v3:{_encode(meta)} -->", text)
+    ticked = set_completed(text, doc.rows[0].id, True)
+    unticked = set_completed(ticked, doc.rows[0].id, False)
+    assert unticked == text
+
+
+# F3: a damaged living note never blocks a rebuild.
+
+
+def visible_lines(text):
+    import re
+
+    out = []
+    for raw in text.splitlines():
+        m = re.match(r"^\s*[-*+] \[(.)\] (.*)$", raw)
+        if m:
+            out.append(re.sub(r"\s*<!--.*?(-->|$)", "", m[2]).strip())
+    return [t for t in out if t]
+
+
+def damaged(note, mangle):
+    from lib.shopping_note import add_manual_item
+
+    row = gen(save([flour("2"), line("rice", "1", "cup")]))
+    tick(note, row.id)
+    add_manual_item("rolling", "foil")
+    note.write_text(mangle(content(note)))
+    return row
+
+
+def rebuild_survives(note, before_visible):
+    first = save([flour("2"), line("rice", "1", "cup")])
+    after_text = [r.text for r in first.rows]
+    for text in before_visible:
+        assert text in after_text, (text, after_text)
+    stable = note.read_bytes()
+    save([flour("2"), line("rice", "1", "cup")])
+    assert note.read_bytes() == stable
+    return first
+
+
+def test_damaged_duplicate_row_line_keeps_first_and_salvages_the_copy(note):
+    def mangle(text):
+        lines = text.split("\n")
+        i = next(i for i, l in enumerate(lines) if "2 cups flour" in l)
+        lines.insert(i + 1, lines[i])
+        return "\n".join(lines)
+
+    row = damaged(note, mangle)
+    visible = visible_lines(content(note))
+    doc = rebuild_survives(note, visible)
+    assert gen(doc, "2 cups flour").completed is True
+    assert gen(doc, "2 cups flour").id == row.id
+    assert ("2 cups flour", True) in [(r.text, r.completed) for r in doc.rows if r.kind == "manual"]
+
+
+def test_damaged_tab_indented_row_becomes_manual_with_its_tick(note):
+    damaged(note, lambda t: t.replace("- [x] 2 cups flour", "\t- [x] 2 cups flour"))
+    visible = visible_lines(content(note))
+    doc = rebuild_survives(note, visible)
+    manual = [(r.text, r.completed) for r in doc.rows if r.kind == "manual"]
+    assert ("2 cups flour", True) in manual
+    assert gen(doc, "2 cups flour").completed is False
+
+
+def test_damaged_custom_task_status_becomes_unticked_manual_row(note):
+    damaged(note, lambda t: t.replace("- [ ] 1 cup rice", "- [/] 1 cup rice"))
+    visible = visible_lines(content(note))
+    doc = rebuild_survives(note, visible)
+    assert ("1 cup rice", False) in [(r.text, r.completed) for r in doc.rows if r.kind == "manual"]
+
+
+def test_damaged_metadata_comment_deleted_keeps_every_row(note):
+    import re
+
+    damaged(note, lambda t: re.sub(r"<!-- kitchenos-shopping-v3:[^ ]+ -->", "", t))
+    visible = visible_lines(content(note))
+    doc = rebuild_survives(note, visible)
+    manual = [(r.text, r.completed) for r in doc.rows if r.kind == "manual"]
+    assert ("2 cups flour", True) in manual and ("foil", False) in manual
+
+
+def test_damaged_metadata_comment_edited_keeps_every_row(note):
+    import re
+
+    damaged(note, lambda t: re.sub(r"(kitchenos-shopping-v3:)[^ ]+", r"\1!!garbage!!", t))
+    visible = visible_lines(content(note))
+    rebuild_survives(note, visible)
+
+
+def test_damaged_unrecognisable_text_is_rebuilt_and_kept_in_the_journal(note):
+    import sqlite3
+    import os
+
+    save([flour("2")])
+    junk = "this is not a shopping list\nat all <!-- kitchenos-item:nope\n"
+    note.write_text(junk)
+    doc = save([flour("2")])
+    assert gen(doc).text == "2 cups flour"
+    conn = sqlite3.connect(os.environ["KITCHENOS_DB"])
+    befores = [r[0] for r in conn.execute("SELECT before_text FROM apple_file_edits")]
+    assert junk in befores
+    stable = note.read_bytes()
+    save([flour("2")])
+    assert note.read_bytes() == stable
+
+
+def test_damaged_undecodable_bytes_are_set_aside_and_rebuilt(note):
+    save([flour("2")])
+    raw = b"- [x] caf\xe9 beans\n\xff\xfe\n"
+    note.write_bytes(raw)
+    doc = save([flour("2")])
+    assert gen(doc).text == "2 cups flour"
+    assert any(r.kind == "manual" and r.completed and "beans" in r.text for r in doc.rows)
+    backups = [p for p in note.parent.iterdir() if p.name.endswith(".undecodable")]
+    assert [p.read_bytes() for p in backups] == [raw]
+
+
+def test_damaged_note_never_sets_a_conflict_and_strict_parser_is_unchanged(note):
+    from lib.shopping_note import parse_document
+
+    damaged(note, lambda t: t.replace("- [ ] 1 cup rice", "- [/] 1 cup rice"))
+    with pytest.raises(RevisionConflict):
+        parse_document(content(note))
+
+
+# F4: a first manual add racing a first rebuild never wipes the rebuild.
+
+
+def test_first_manual_add_racing_a_first_rebuild_keeps_the_rebuild(note, monkeypatch):
+    from lib import living_list, note_mutation
+    from lib.living_list import living_meta
+    from lib.shopping_note import add_manual_item, read_shopping_note
+
+    real = note_mutation.mutate_note
+    raced = []
+
+    def racing(path, expected_hash, transform, operation_id):
+        if not raced:
+            raced.append(True)
+            save([flour("2")])  # the rebuild lands after the missing-note check
+        return real(path, expected_hash, transform, operation_id)
+
+    monkeypatch.setattr(living_list, "mutate_note", racing)
+    row = add_manual_item("rolling", "foil")
+    monkeypatch.setattr(living_list, "mutate_note", real)
+    doc = read_shopping_note("rolling")
+    assert [(r.text, r.completed) for r in doc.rows] == [("2 cups flour", False), ("foil", False)]
+    assert row.text == "foil"
+    assert living_meta(doc) == {"window_start": "2026-12-11"}
