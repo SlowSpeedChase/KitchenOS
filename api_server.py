@@ -674,7 +674,11 @@ def get_video_info():
 @app.route('/health', methods=['GET'])
 def health():
     """Health check endpoint."""
-    response = jsonify({'status': 'ok'})
+    from lib import today as clock
+    body = {'status': 'ok'}
+    if clock.pinned():
+        body['pinned_today'] = clock.pinned()
+    response = jsonify(body)
     release = os.environ.get('KITCHENOS_RELEASE_SHA', '')
     if re.fullmatch(r'[0-9a-f]{40}', release):
         response.headers['X-KitchenOS-Release'] = release
@@ -1106,8 +1110,9 @@ def _print_window_start():
 
     Raises ValueError on a malformed start.
     """
+    from lib.today import today
     raw = request.args.get('start')
-    return date.fromisoformat(raw) if raw else date.today()
+    return date.fromisoformat(raw) if raw else today()
 
 
 @app.route('/print/week', methods=['GET'])

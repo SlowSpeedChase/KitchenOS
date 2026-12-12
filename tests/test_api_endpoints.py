@@ -1436,15 +1436,8 @@ def test_print_week_start_param_prints_seven_days_forward(client, tmp_vault):
 
 
 def test_print_week_defaults_to_today_forward(client, tmp_vault, monkeypatch):
-    import api_server as srv
     _rolling_plan(tmp_vault)
-
-    class FakeDate(srv.date):
-        @classmethod
-        def today(cls):
-            return cls(2026, 7, 31)
-
-    monkeypatch.setattr(srv, "date", FakeDate)
+    monkeypatch.setenv("KITCHENOS_TODAY", "2026-07-31")
     body = client.get('/print/week').get_data(as_text=True)
     assert "Jul 31 - Aug 6, 2026" in body
 
@@ -1456,3 +1449,27 @@ def test_print_week_bad_start_400(client):
 def test_print_week_no_plan_in_window_404(client, tmp_vault):
     (tmp_vault / "Recipes").mkdir(parents=True, exist_ok=True)
     assert client.get('/print/week?start=2099-01-05').status_code == 404
+
+
+def test_health_says_nothing_about_the_clock_normally(client, monkeypatch):
+    monkeypatch.delenv("KITCHENOS_TODAY", raising=False)
+    assert "pinned_today" not in client.get("/health").get_json()
+
+
+def test_health_reports_a_pinned_clock(client, monkeypatch):
+    monkeypatch.setenv("KITCHENOS_TODAY", "2026-12-11")
+    assert client.get("/health").get_json()["pinned_today"] == "2026-12-11"
+
+
+def test_print_pdf_default_start_follows_the_clock(client, monkeypatch):
+    monkeypatch.setenv("KITCHENOS_TODAY", "2026-12-11")
+    seen = {}
+
+    def fake(path, params, filename):
+        seen.update(params=params, filename=filename)
+        return "ok"
+
+    monkeypatch.setattr("api_server._print_pdf_response", fake)
+    client.get("/print/week.pdf")
+    assert seen["params"]["start"] == "2026-12-11"
+    assert seen["filename"] == "KitchenOS Dec 11 - Dec 17, 2026.pdf"
