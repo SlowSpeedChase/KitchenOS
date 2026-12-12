@@ -480,3 +480,19 @@ class TestRollingWindowPacket:
         assert "oats" not in items and "chicken" not in items
         saturday = next(d for d in packet["days"] if d["date"] == "2026-08-01")
         assert saturday["slots"]["dinner"][0]["name"] == "Beef Bowl"
+
+
+def test_each_grid_row_carries_its_date():
+    import re
+    from lib.print_week import render_packet_html
+    days = [{"day": name, "date": iso,
+             "slots": {"breakfast": [], "lunch": [], "snack": [], "dinner": []},
+             "macros": None, "incomplete": False, "excluded": []}
+            for name, iso in (("Friday", "2026-12-11"), ("Saturday", "2026-12-12"))]
+    packet = {"week": None, "week_label": "Dec 11 - Dec 17, 2026", "source": "ledger",
+              "targets": {"protein": 1, "calories": 1, "carbs": 1, "fat": 1},
+              "days": days, "shopping": {"items": [], "warnings": []},
+              "shopping_by_location": [], "do_ahead": [], "tasks_available": True,
+              "warnings": [], "recipes": []}
+    html = render_packet_html(packet)
+    assert re.findall(r"<tr data-date='([\d-]+)'>", html) == ["2026-12-11", "2026-12-12"]

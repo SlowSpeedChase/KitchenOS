@@ -563,7 +563,8 @@ def render_packet_html(packet: dict, base_url: str = "") -> str:
         cells = "".join(f"<td>{_slot_html(d['slots'][m], base_url)}</td>" for m in _MEALS)
         macro = _macro_cell(d["macros"], targets, d["incomplete"],
                             d.get("excluded"))
-        rows.append(f"<tr><td class='day'>{escape(d['day'])}</td>{cells}"
+        rows.append(f"<tr data-date='{escape(d.get('date') or '')}'>"
+                    f"<td class='day'>{escape(d['day'])}</td>{cells}"
                     f"<td class='macros'>{macro}</td></tr>")
     grid = (f"<table class='week-grid'><thead>{head}</thead>"
             f"<tbody>{''.join(rows)}</tbody></table>")
