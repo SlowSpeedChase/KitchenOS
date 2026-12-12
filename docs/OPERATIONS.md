@@ -635,6 +635,15 @@ Ensure API and scheduled receipt jobs use the same shared data paths when migrat
 those files; otherwise keep their existing locations until a coordinated move. Set the canonical `KITCHENOS_WEB_BASE_URL`.
 No deployment step initializes, migrates, copies, or restores the DB or vault.
 
+**Ship check first.** `stage` refuses a commit that has no passing ship check:
+
+    .venv/bin/python scripts/ship_check.py
+
+It runs the unit suite and the browser suite on the checked-out commit (the tree
+must be clean) and records a pass for that exact SHA. In an emergency, stage with
+`--skip-ship-check "<reason>"`; the reason is written into the release's
+`release.json`.
+
 Run from the reviewed checkout, substituting its full approved SHA and the private
 config path. `stage` creates a separate venv and installs the reviewed requirements;
 it does not start services. Existing requirements are version ranges, so retain the
