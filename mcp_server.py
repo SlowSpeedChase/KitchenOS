@@ -28,6 +28,7 @@ from lib.mcp_tools import (
     search_recipes as _search_recipes,
     get_recipe as _get_recipe,
     get_meal_plan as _get_meal_plan,
+    get_meal_window as _get_meal_window,
     update_meal_plan as _update_meal_plan,
     generate_shopping_list as _generate_shopping_list,
     send_to_reminders as _send_to_reminders,
@@ -205,14 +206,25 @@ def get_recipe(name: str) -> str:
     return json.dumps(result, indent=2)
 
 
-def get_meal_plan(week: str = None) -> str:
-    """View the meal plan for a given week.
+def get_meal_plan(week: str = None, start: str = None) -> str:
+    """View the meal plan for a whole ISO week, or for the next seven days.
+
+    Use start="today" for today plus the six days after it (it can span two
+    ISO weeks). Use week for one whole ISO week. Give one of them, not both.
 
     Args:
         week: ISO week, e.g. "2026-W49". Defaults to the current week.
+        start: First day of a seven-day window: "YYYY-MM-DD" or "today".
     """
+    if start and week:
+        return "Error: give either week or start, not both"
     if err := _require_api():
         return err
+    if start:
+        result = _get_meal_window(start.strip())
+        if "error" in result:
+            return f"Error: {result['error']}"
+        return json.dumps(result, indent=2)
     week = _week(week)
     result = _get_meal_plan(week)
     if "error" in result:
@@ -1173,6 +1185,7 @@ INSTRUCTIONS = (
     "before removing inventory or marking a recipe cooked. It also holds the user's daily "
     "nutrition targets, cooking schedule (time per day, gym and other commitments) and a food "
     "log; use them to plan meals that fit the day, and confirm before deleting a log entry. "
+    "get_meal_plan takes start=\"today\" for today plus the next six days instead of a whole week. "
     "Staples are items kept always stocked at a par level; below-par staples are added to "
     "the generated shopping list as rows tagged fallback."
 )

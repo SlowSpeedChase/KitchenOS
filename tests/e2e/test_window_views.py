@@ -220,3 +220,23 @@ def test_prep_tick_goes_to_the_week_that_owns_the_task(window_server, page, page
     chili = page.locator(".task[data-week='2026-W50']", has_text="Window Chili")
     assert "done" not in (chili.get_attribute("class") or "")
     assert page_errors == []
+
+
+def test_connector_get_meal_plan_start_today_returns_the_window(window_server):
+    from tests.e2e._connector import run_tools
+    (out,) = run_tools(window_server, [("get_meal_plan", {"start": "today"})])
+    assert not out.startswith("Error"), out
+    import json
+    payload = json.loads(out)
+
+    on_screen = payload["dates"]
+    by_date = {d["date"]: [m["name"] for m in d["meals"]] for d in payload["days"]}
+    assert on_screen == window_dates(WINDOW_TODAY)
+    assert "Window Chili" in by_date["2026-12-12"]
+    assert "Window Tacos" in by_date["2026-12-15"]
+    everything = {n for names in by_date.values() for n in names}
+    assert "Past Stew" not in everything and "Later Curry" not in everything
+
+    in_data = saved_dates_in_window(window_server, set(window_dates(WINDOW_TODAY)))
+    derived = [d for d, names in by_date.items() if names]
+    assert_same_window(WINDOW_TODAY, on_screen=on_screen, in_data=in_data, derived=derived)
