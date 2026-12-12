@@ -21,7 +21,10 @@ the previous call sites (``extract_recipe``, ``backfill_nutrition``) working.
 """
 from __future__ import annotations
 
+import json
 import re
+from functools import lru_cache
+from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -56,6 +59,79 @@ _CONTAINER_UNITS = {"can", "tin", "jar"}
 _CAN_SIZE = re.compile(r"(\d+(?:\.\d+)?)\s*-?\s*(?:ounce|oz)\b", re.I)
 _DRAINED = re.compile(r"\b(drained|rinsed)\b", re.I)
 DOMINANT_LINE_FRACTION = 0.5            # one line > 50% of recipe grams
+
+CONFIDENCE_SIZED_UNIT = 0.95            # the unit itself states a weight
+CONFIDENCE_CAN_DEFAULT = 0.5            # an assumed retail can size
+_CAN_UNITS = {"can", "tin"}             # a jar has no standard size
+_CONFIG_DIR = Path(__file__).resolve().parent.parent / "config"
+
+# A unit that *is* a weight: "6 oz fillet", "8-ounce", "200 g pack". The
+# extractor writes the whole phrase into the unit column, and units.to_grams
+# reads it as an unknown unit — which zeroed the salmon in a salmon dinner.
+_SIZED_UNIT = re.compile(
+    r"^\s*(\d+(?:\.\d+)?)\s*-?\s*"
+    r"(oz|ounces?|g|grams?|kg|lbs?|pounds?)\b(?!\s*\d)", re.I)
+_SIZED_UNIT_KEY = {"ounce": "oz", "ounces": "oz", "gram": "g", "grams": "g",
+                   "lbs": "lb", "pound": "lb", "pounds": "lb"}
+
+# Below this protein density a food is not a cut of meat, so a bone-in rule
+# has nothing to remove ("bone-in wing sauce").
+_MEAT_PROTEIN_100G = 10.0
+_BONELESS = re.compile(r"\bboneless\b", re.I)
+
+
+@lru_cache(maxsize=None)
+def _config(name: str) -> dict:
+    try:
+        return json.loads((_CONFIG_DIR / name).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _sized_unit_grams(amount, unit) -> Optional[units.GramResult]:
+    """Weight from a unit that states one: ``2 x "6 oz fillet"`` is 12 oz.
+
+    Declines on a bare mass unit ("oz" — units.to_grams already handles it) and
+    on anything that is not a leading number followed by a mass unit.
+    """
+    m = _SIZED_UNIT.match(unit or "")
+    if not m:
+        return None
+    key = m.group(2).lower()
+    key = _SIZED_UNIT_KEY.get(key, key)
+    per_unit = float(m.group(1)) * units.MASS_G[key]
+    qty = units.parse_amount_to_float(amount) or 1.0
+    return units.GramResult(qty * per_unit, "stated_weight", CONFIDENCE_SIZED_UNIT,
+                            False, note="weight stated in the unit")
+
+
+def _default_can_oz(item: str) -> float:
+    """Usual retail net ounces for a can of ``item`` (config/can_sizes.json)."""
+    table = _config("can_sizes.json")
+    text = (item or "").lower()
+    hits = [k for k in table if not k.startswith("_") and k != "default" and k in text]
+    if hits:
+        return float(table[max(hits, key=len)])
+    return float(table.get("default", 15))
+
+
+def edible_fraction(item: str, record: dict) -> Optional[tuple[float, str]]:
+    """Share of a bone-in cut that is eaten, or None when no rule applies.
+
+    A recipe weighs meat as bought; the FDC record is per 100 g of meat. Counting
+    3 lb of beef shank as 3 lb of beef put 77 g of protein in a serving of
+    birria. The table is an approximation (config/yield_factors.json), so the
+    caller marks the line for review rather than presenting it as measured.
+    """
+    if _BONELESS.search(item or ""):
+        return None
+    protein = float(((record or {}).get("per_100g") or {}).get("protein") or 0)
+    if protein < _MEAT_PROTEIN_100G:
+        return None
+    for rule in _config("yield_factors.json").get("rules", []):
+        if re.search(rule["pattern"], item or "", re.I):
+            return float(rule["edible"]), str(rule.get("why", "bone in"))
+    return None
 
 # A single ingredient line over this many grams (~24 lb) is almost certainly a
 # parse error (e.g. a stray oven temperature parsed as an ingredient). Treat it
@@ -331,9 +407,23 @@ def _can_size_grams(amount, unit, item) -> Optional[units.GramResult]:
     if units.normalize_unit(unit or "").lower() not in _CONTAINER_UNITS:
         return None
     sizes = {float(m) for m in _CAN_SIZE.findall(item or "")}
-    if len(sizes) != 1:
+    if len(sizes) > 1:
         return None
     qty = units.parse_amount_to_float(amount) or 1.0
+    if not sizes:
+        # "1 can enchilada sauce": no size stated. A can is a standard retail
+        # object, so assume the usual one rather than count the line as nothing
+        # (or as one *piece* of corn) — but say so, and flag it.
+        if units.normalize_unit(unit or "").lower() not in _CAN_UNITS:
+            return None
+        oz = _default_can_oz(item)
+        grams = qty * oz * units.MASS_G["oz"]
+        note = f"assumed {oz:g} oz can"
+        if _DRAINED.search(item or ""):
+            grams *= DRAINED_FRACTION
+            note += f", drained ~{DRAINED_FRACTION:.0%} of net"
+        return units.GramResult(grams, "can_default", CONFIDENCE_CAN_DEFAULT, True,
+                                note=note)
     grams = qty * sizes.pop() * units.MASS_G["oz"]
     if _DRAINED.search(item or ""):
         return units.GramResult(grams * DRAINED_FRACTION, "can_size", CONFIDENCE_DRAINED,
@@ -352,6 +442,10 @@ def _resolve_grams(amount, unit, item, record, *, use_cache: bool, portion_provi
     # A container size ("1 can chickpeas (15-ounce)") is checked before the
     # stated-weight path, which reads any aside as the weight of the whole line:
     # on "2 cans (15 oz)" that halves the line.
+    sized = _sized_unit_grams(amount, unit)
+    if sized is not None:
+        return sized
+
     can_g = _can_size_grams(amount, unit, item)
     if can_g is not None:
         return can_g
@@ -593,17 +687,24 @@ def calculate_recipe_nutrition(
             frying = _is_frying_medium(item, record, gr.grams)
             if frying:
                 eaten_g = gr.grams * FRYING_ABSORBED_FRACTION
+            edible = None if frying else edible_fraction(item, record)
+            if edible:
+                eaten_g = gr.grams * edible[0]
             factor = eaten_g / 100.0
             contribution = {k: float(per_100g.get(k, 0) or 0) * factor for k in _EMPTY_CONTRIB}
             for k in total:
                 total[k] += contribution[k]
             eaten_total += eaten_g
-            line_review = gr.needs_review or food_conf < REVIEW_CONFIDENCE or frying
+            line_review = (gr.needs_review or food_conf < REVIEW_CONFIDENCE
+                           or frying or bool(edible))
             line_conf = min(food_conf, gr.confidence)
             note = gr.note
             if frying:
                 note = (f"frying medium — {FRYING_ABSORBED_FRACTION:.0%} of "
                         f"{gr.grams:.0f} g counted as absorbed")
+            elif edible:
+                note = (f"{edible[1]} — {edible[0]:.0%} of {gr.grams:.0f} g "
+                        f"counted as edible")
             any_resolved = True
             sources.add(record["source"])
             if not is_negligible:

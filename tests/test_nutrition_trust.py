@@ -82,3 +82,88 @@ class TestServingGrams:
             [{"item": "salmon", "amount": 12, "unit": "oz"},
              {"item": "rice", "amount": 2, "unit": "cup"}], 2)
         assert r.serving_grams == 370.0
+
+
+OZ = units.MASS_G["oz"]
+CHICKEN = {"description": "Chicken, thigh, raw", "per_100g":
+           dict(calories=180, protein=18, carbs=0, fat=12)}
+
+
+class TestSizedUnit:
+    @pytest.mark.parametrize("amount,unit,want", [
+        (2, "6 oz fillet", 2 * 6 * OZ),
+        (1, "8-ounce", 8 * OZ),
+        (1, "200 g pack", 200.0),
+        (2, "1 lb package", 2 * units.MASS_G["lb"]),
+    ])
+    def test_a_unit_that_states_a_weight_is_that_weight(self, amount, unit, want):
+        gr = ne._sized_unit_grams(amount, unit)
+        assert gr.grams == pytest.approx(want)
+        assert gr.method == "stated_weight"
+        assert gr.needs_review is False
+
+    @pytest.mark.parametrize("unit", ["cup", "whole", "", "oz", "2 cups", "bag"])
+    def test_anything_else_is_declined(self, unit):
+        assert ne._sized_unit_grams(1, unit) is None
+
+
+class TestDefaultCan:
+    def test_can_without_size_assumes_standard_can_and_flags(self):
+        gr = ne._can_size_grams(1, "can", "enchilada sauce")
+        assert gr.grams == pytest.approx(15 * OZ)
+        assert gr.method == "can_default"
+        assert gr.needs_review is True
+
+    def test_drained_default_can(self):
+        gr = ne._can_size_grams(2, "can", "regular corn, drained")
+        assert gr.grams == pytest.approx(2 * 15 * OZ * ne.DRAINED_FRACTION)
+
+    def test_known_small_can(self):
+        gr = ne._can_size_grams(1, "can", "tomato paste")
+        assert gr.grams == pytest.approx(6 * OZ)
+
+    def test_stated_size_still_wins(self):
+        gr = ne._can_size_grams(1, "can", "chickpeas (28-ounce)")
+        assert gr.grams == pytest.approx(28 * OZ)
+        assert gr.method == "can_size"
+
+    def test_jar_has_no_standard_size(self):
+        assert ne._can_size_grams(1, "jar", "salsa") is None
+
+
+class TestEdibleFraction:
+    def test_bone_in_cut_counts_edible_share(self):
+        frac, why = ne.edible_fraction("raw bone-in, skin-on chicken thighs", CHICKEN)
+        assert 0.5 < frac < 1.0
+        assert why
+
+    def test_shank_is_bone_in_without_saying_so(self):
+        frac, _ = ne.edible_fraction("beef shanks", CHICKEN)
+        assert frac < 0.7
+
+    def test_boneless_is_untouched(self):
+        assert ne.edible_fraction("boneless beef shank meat", CHICKEN) is None
+
+    def test_plain_cut_is_untouched(self):
+        assert ne.edible_fraction("chicken thighs", CHICKEN) is None
+
+    def test_a_non_meat_food_is_untouched(self):
+        sauce = {"description": "Sauce, hot wing", "per_100g":
+                 dict(calories=30, protein=1, carbs=3, fat=2)}
+        assert ne.edible_fraction("bone-in wing sauce", sauce) is None
+
+    def test_engine_applies_it_and_flags_the_line(self, monkeypatch):
+        _fake(monkeypatch, {"beef shanks": SALMON}, {"beef shanks": _g(1000.0)})
+        r = ne.calculate_recipe_nutrition(
+            [{"item": "beef shanks", "amount": 1, "unit": "kg"}], 4)
+        frac, _ = ne.edible_fraction("beef shanks", {"per_100g": SALMON})
+        assert r.total.calories == round(208 * 10 * frac)
+        assert r.line_items[0].needs_review is True
+        assert "edible" in r.line_items[0].note
+
+
+class TestPieceWeights:
+    @pytest.mark.parametrize("item,grams", [("pita", 60), ("pitas, cut in half", 60),
+                                            ("naan", 90)])
+    def test_flatbreads_have_a_piece_weight(self, item, grams):
+        assert units.lookup_piece_weight(item) == grams
