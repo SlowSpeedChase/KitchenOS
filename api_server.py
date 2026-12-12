@@ -1082,7 +1082,38 @@ def plan_week_page():
     """
     from lib import plan_week, print_week
 
-    week = request.args.get('week')
+    from lib import window_view
+    base = web_origin()
+    raw_week = request.args.get('week')
+    raw_start = request.args.get('start')
+    if raw_week and raw_start is not None:
+        return error_page("Use either ?week= or ?start=, not both."), 400
+
+    if raw_start is not None:
+        try:
+            start = window_view.parse_start(raw_start)
+        except ValueError:
+            return error_page("Invalid start (expected YYYY-MM-DD or 'today')"), 400
+        try:
+            packet = print_week.build_window_packet(
+                start, paths.vault_root(), _resolve_recipes_dir(),
+                include_recipes=False)
+            targets = packet["targets"]
+        except FileNotFoundError:
+            packet = None
+            from lib.print_week import _targets_dict
+            targets, _ = _targets_dict(paths.vault_root())
+        label = print_week.format_window_label(print_week.window_dates(start))
+        iso = start.isocalendar()
+        week = f"{iso[0]}-W{iso[1]:02d}"
+        body = plan_week.render_plan_center_html(
+            week, packet, targets, base, '', '',
+            nav=plan_week.window_nav_html(start, base, label),
+            print_href=f"/print/week?start={start.isoformat()}", dated_rows=True)
+        html = _serve_page('plan_week.html', [('<!--CENTER-->', body)])
+        return html, 200, {'Content-Type': 'text/html'}
+
+    week = raw_week
     if not week:
         week = plan_week.default_week()
     if not re.match(r'^\d{4}-W\d{2}$', week):
@@ -1097,10 +1128,10 @@ def plan_week_page():
         from lib.print_week import _targets_dict
         targets, _ = _targets_dict(paths.vault_root())
 
-    base = web_origin()
     body = plan_week.render_plan_center_html(
         week, packet, targets, base,
-        plan_week.shift_week(week, -1), plan_week.shift_week(week, 1))
+        plan_week.shift_week(week, -1), plan_week.shift_week(week, 1),
+        window_link=True)
     html = _serve_page('plan_week.html', [('<!--CENTER-->', body)])
     return html, 200, {'Content-Type': 'text/html'}
 
@@ -4780,6 +4811,15 @@ def nutrition_page():
     """
     from flask import redirect
     from lib.plan_week import current_week
+    from lib.window_view import parse_start
+    raw_start = request.args.get('start')
+    if raw_start is not None and not request.args.get('week'):
+        try:
+            start = ('today' if raw_start.strip() == 'today'
+                     else parse_start(raw_start).isoformat())
+            return redirect(f'/plan-week?start={start}', code=302)
+        except ValueError:
+            pass
     week = request.args.get('week', '')
     if not re.match(r'^\d{4}-W\d{2}$', week):
         week = current_week()

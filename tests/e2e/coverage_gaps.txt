@@ -67,7 +67,6 @@
 /calendar.ics | no interface test at baseline 2026-12-11
 /cooking-packet | no interface test at baseline 2026-12-11
 /extract | no interface test at baseline 2026-12-11
-/nutrition | no interface test at baseline 2026-12-11
 /print/cooking-packet | no interface test at baseline 2026-12-11
 /print/cooking-packet.pdf | no interface test at baseline 2026-12-11
 /print/week.pdf | no interface test at baseline 2026-12-11

@@ -614,6 +614,65 @@ def test_plan_week_invalid_week_400(client):
     assert client.get('/plan-week?week=bogus').status_code == 400
 
 
+def _window_plan(tmp_vault):
+    (tmp_vault / "My Macros.md").write_text(
+        "---\ncalories: 2300\nprotein: 190\ncarbs: 228\nfat: 70\n---\n# My Macros\n")
+    recipes = tmp_vault / "Recipes"; recipes.mkdir(parents=True, exist_ok=True)
+    (recipes / "Beef Bowl.md").write_text(
+        '---\ntitle: "Beef Bowl"\nnutrition_calories: 650\nnutrition_protein: 48\n'
+        'nutrition_carbs: 30\nnutrition_fat: 12\nnutrition_coverage: 0.95\nservings: 2\n---\n# Beef Bowl\n')
+    plans = tmp_vault / "Meal Plans"; plans.mkdir(parents=True, exist_ok=True)
+    (plans / "2026-W31.md").write_text("## Friday (Jul 31)\n\n### dinner\n[[Beef Bowl]]\n\n")
+
+
+def test_plan_week_start_shows_seven_dated_rows(client, tmp_vault, tmp_db):
+    import re
+    _window_plan(tmp_vault)
+    response = client.get('/plan-week?start=2026-07-31')
+    assert response.status_code == 200
+    body = response.get_data(as_text=True)
+    assert re.findall(r"data-date='([\d-]+)'", body) == [
+        "2026-07-31", "2026-08-01", "2026-08-02", "2026-08-03",
+        "2026-08-04", "2026-08-05", "2026-08-06"]
+    assert "Jul 31 - Aug 6, 2026" in body
+    assert "plan-week?start=2026-07-24" in body and "plan-week?start=2026-08-07" in body
+    assert "plan-week?start=today" in body
+    assert "plan-week?week=2026-W31" in body
+    assert "/print/week?start=2026-07-31" in body
+    assert "48/190g protein" in body
+
+
+def test_plan_week_start_today_uses_the_clock(client, tmp_vault, tmp_db, monkeypatch):
+    _window_plan(tmp_vault)
+    monkeypatch.setenv("KITCHENOS_TODAY", "2026-07-31")
+    body = client.get('/plan-week?start=today').get_data(as_text=True)
+    assert "data-date='2026-07-31'" in body and "Jul 31 - Aug 6, 2026" in body
+
+
+def test_plan_week_week_view_links_to_the_window(client, tmp_vault, tmp_db):
+    _window_plan(tmp_vault)
+    body = client.get('/plan-week?week=2026-W31').get_data(as_text=True)
+    assert "plan-week?start=today" in body and "Next 7 days" in body
+    assert "data-date" not in body
+
+
+def test_plan_week_start_unplanned_is_empty_state_not_404(client, tmp_vault, tmp_db):
+    (tmp_vault / "Recipes").mkdir(parents=True, exist_ok=True)
+    response = client.get('/plan-week?start=2099-01-05')
+    assert response.status_code == 200
+    body = response.get_data(as_text=True)
+    assert "empty" in body.lower() and "Jan 5 - Jan 11, 2099" in body
+
+
+def test_plan_week_start_and_week_together_is_400(client):
+    assert client.get('/plan-week?start=today&week=2026-W31').status_code == 400
+
+
+@pytest.mark.parametrize("start", ["nope", "tomorrow", "9999-12-31"])
+def test_plan_week_bad_start_400(client, start):
+    assert client.get(f'/plan-week?start={start}').status_code == 400
+
+
 def test_add_records_the_resolved_placement(client, tmp_db, tmp_vault):
     """A resolved location carries its tier; an explicit one is the caller's call."""
     client.post('/api/inventory/add', json={'items': [

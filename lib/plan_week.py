@@ -45,7 +45,23 @@ def current_week(today: Optional[date] = None) -> str:
     return f"{iso[0]}-W{iso[1]:02d}"
 
 
-def _day_status_row(d: dict, targets: dict, base_url: str) -> str:
+def window_nav_html(start: date, base_url: str, label: str) -> str:
+    """Nav for the rolling window: seven days back/forward, plus Today and Whole week."""
+    base = base_url.rstrip("/")
+    prev_start = (start - timedelta(days=7)).isoformat()
+    next_start = (start + timedelta(days=7)).isoformat()
+    iso = start.isocalendar()
+    week = f"{iso[0]}-W{iso[1]:02d}"
+    return (f"<div class='weeknav'>"
+            f"<a href='{base}/plan-week?start={prev_start}'>← Previous 7 days</a>"
+            f"<span class='cur'>{escape(label)}</span>"
+            f"<a href='{base}/plan-week?start={next_start}'>Next 7 days →</a></div>"
+            f"<div class='weeknav'>"
+            f"<a href='{base}/plan-week?start=today'>Today</a>"
+            f"<a href='{base}/plan-week?week={week}'>Whole week</a></div>")
+
+
+def _day_status_row(d: dict, targets: dict, base_url: str, dated: bool = False) -> str:
     filled = sum(1 for m in _MEALS if d["slots"].get(m))
     dots = "".join("●" if d["slots"].get(m) else "○" for m in _MEALS)
     dot_cls = "full" if filled == len(_MEALS) else ("some" if filled else "empty")
@@ -55,29 +71,44 @@ def _day_status_row(d: dict, targets: dict, base_url: str) -> str:
         macro = (f"<span class='p {'ok' if ok else 'low'}'>{p}/{tp}g protein</span>")
     else:
         macro = "<span class='p empty'>—</span>"
-    return (f"<tr><td class='day'>{escape(d['day'])}</td>"
+    attr = f" data-date='{escape(d['date'])}'" if dated else ""
+    return (f"<tr{attr}><td class='day'>{escape(d['day'])}</td>"
             f"<td class='dots {dot_cls}' title='{filled}/4 slots filled'>{dots}</td>"
             f"<td class='macro'>{macro}</td></tr>")
 
 
 def render_plan_center_html(week: str, packet: Optional[dict], targets: dict,
-                            base_url: str, prev_week: str, next_week: str) -> str:
-    """Render the plan-week command center. Pure — no I/O."""
+                            base_url: str, prev_week: str, next_week: str, *,
+                            nav: Optional[str] = None,
+                            print_href: Optional[str] = None, dated_rows: bool = False,
+                            window_link: bool = False) -> str:
+    """Render the plan-week command center. Pure — no I/O.
+
+    The keyword-only arguments switch on the rolling window: ``nav`` replaces
+    the week nav (it carries the window label), ``print_href`` the print
+    link, ``dated_rows`` tags each row with its date, and ``window_link`` adds
+    a "Next 7 days" link to the week view. With none given the output is the
+    plain week page.
+    """
     base = base_url.rstrip("/")
     t = targets
 
     # Date ranges, not week ids: this page defaults to *next* week, so "2026-W32"
     # in the middle told you neither when it is nor that you'd been moved forward.
     # The ids stay in the hrefs, where they're the key.
-    nav = (f"<div class='weeknav'>"
-           f"<a href='{base}/plan-week?week={prev_week}'>"
-           f"← {escape(format_week_range(prev_week, with_year=False))}</a>"
-           f"<span class='cur'>{escape(format_week_heading(week))}</span>"
-           f"<a href='{base}/plan-week?week={next_week}'>"
-           f"{escape(format_week_range(next_week, with_year=False))} →</a></div>")
+    if nav is None:
+        nav = (f"<div class='weeknav'>"
+               f"<a href='{base}/plan-week?week={prev_week}'>"
+               f"← {escape(format_week_range(prev_week, with_year=False))}</a>"
+               f"<span class='cur'>{escape(format_week_heading(week))}</span>"
+               f"<a href='{base}/plan-week?week={next_week}'>"
+               f"{escape(format_week_range(next_week, with_year=False))} →</a></div>")
+        if window_link:
+            nav += (f"<div class='weeknav'>"
+                    f"<a href='{base}/plan-week?start=today'>Next 7 days</a></div>")
 
     if packet and any(d["macros"] for d in packet["days"]):
-        rows = "".join(_day_status_row(d, t, base) for d in packet["days"])
+        rows = "".join(_day_status_row(d, t, base, dated_rows) for d in packet["days"])
         status = (f"<table class='status'><tbody>{rows}</tbody></table>")
         planned_days = sum(1 for d in packet["days"] if any(d["slots"].get(m) for m in _MEALS))
         lead = f"<p class='lead'>{planned_days}/7 days have meals. Fill the gaps, then print.</p>"
@@ -87,6 +118,8 @@ def render_plan_center_html(week: str, packet: Optional[dict], targets: dict,
                   "hit your macros.</p>")
         lead = "<p class='lead'>Nothing planned yet — three steps below.</p>"
 
+    if print_href is None:
+        print_href = f"/print/week?week={week}"
     actions = (
         f"<div class='actions'>"
         f"<a class='action fill' href='{base}/meal-planner?week={week}'>"
@@ -95,7 +128,7 @@ def render_plan_center_html(week: str, packet: Optional[dict], targets: dict,
         f"<a class='action macros' href='{base}/nutrition-review'>"
         f"<span class='n'>2</span><span class='t'>🥗 Review nutrition</span>"
         f"<span class='d'>fix any weak recipe macros so the numbers are trustworthy</span></a>"
-        f"<a class='action print' href='{base}/print/week?week={week}'>"
+        f"<a class='action print' href='{base}{print_href}'>"
         f"<span class='n'>3</span><span class='t'>🖨️ Print the week</span>"
         f"<span class='d'>one page for the fridge: plan, macros, shopping, prep</span></a>"
         f"</div>")
