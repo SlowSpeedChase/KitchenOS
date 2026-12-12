@@ -70,3 +70,37 @@ def window_payload(start: date, vault_path: Path, recipes_dir: Path) -> dict:
         "days": days,
         "warnings": (packet or {}).get("warnings", []),
     }
+
+
+def _meal_line(meal: dict) -> str:
+    """One meal as a line the weekly note's own syntax would use."""
+    label = f"**{meal['meal'].capitalize()}:** "
+    name = " ".join(str(meal.get("name", "")).replace("[", "").replace("]", "").split())
+    kind = meal.get("kind", "recipe")
+    if kind == "recipe":
+        text = f"[[{name}]]"
+    elif kind == "meal":
+        text = f"[[Meal: {name}]]"  # a bundle: note_view renders it as plain text
+    else:
+        text = name
+    servings = meal.get("servings") or 1
+    if servings != 1:
+        text += f" x{servings:g}"
+    return label + text
+
+
+def window_day_markdown(day: dict) -> str:
+    """One day of the window: a heading, its meals, or a note that none are planned."""
+    d = date.fromisoformat(day["date"])
+    lines = [f"## {day['day']} {d.strftime('%b')} {d.day}", ""]
+    if day["meals"]:
+        for meal in day["meals"]:
+            lines += [_meal_line(meal), ""]
+    else:
+        lines += ["_Nothing planned_", ""]
+    return "\n".join(lines)
+
+
+def window_markdown(payload: dict) -> str:
+    """The window as the narrow markdown ``note_view.render`` understands."""
+    return "\n".join(window_day_markdown(d) for d in payload["days"])

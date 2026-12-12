@@ -1597,3 +1597,51 @@ def test_meal_calendar_without_start_has_no_window_blob(client):
 def test_meal_calendar_bad_start_and_start_with_week_are_400(client):
     assert client.get('/meal-calendar?start=bogus').status_code == 400
     assert client.get('/meal-calendar?start=today&week=2026-W31').status_code == 400
+
+
+def _meal_plan_window(tmp_vault):
+    _window_plan(tmp_vault)
+
+
+def test_current_meal_plan_start_renders_dated_days(client, tmp_vault, tmp_db):
+    import re
+    _meal_plan_window(tmp_vault)
+    response = client.get('/current/meal-plan?start=2026-07-31')
+    assert response.status_code == 200
+    body = response.get_data(as_text=True)
+    assert re.findall(r'<section[^>]*data-date="([\d-]+)"', body) == [
+        "2026-07-31", "2026-08-01", "2026-08-02", "2026-08-03",
+        "2026-08-04", "2026-08-05", "2026-08-06"]
+    assert 'href="/recipe/Beef%20Bowl"' in body
+    assert "Jul 31 - Aug 6, 2026" in body
+    assert "current/meal-plan?start=2026-07-24" in body
+    assert "current/meal-plan?start=2026-08-07" in body
+    assert "current/meal-plan?start=today" in body
+    assert "current/meal-plan?week=2026-W31" in body
+    sections = body[body.index('<section'):body.rindex('</section>')]
+    assert "kitchenos://" not in sections and "W31" not in sections
+
+
+def test_current_meal_plan_start_today_uses_the_clock(client, tmp_vault, tmp_db, monkeypatch):
+    _meal_plan_window(tmp_vault)
+    monkeypatch.setenv("KITCHENOS_TODAY", "2026-07-31")
+    body = client.get('/current/meal-plan?start=today').get_data(as_text=True)
+    assert 'data-date="2026-07-31"' in body
+
+
+def test_current_meal_plan_bad_start_and_both_params_are_400(client):
+    assert client.get('/current/meal-plan?start=bogus').status_code == 400
+    assert client.get('/current/meal-plan?start=today&week=2026-W31').status_code == 400
+
+
+def test_current_meal_plan_without_start_is_the_week_page(client, tmp_vault, tmp_db):
+    _meal_plan_window(tmp_vault)
+    body = client.get('/current/meal-plan?week=2026-W31').get_data(as_text=True)
+    assert "data-date" not in body
+    assert "Next 7 days" not in body
+
+
+def test_current_week_follows_the_pinned_clock(monkeypatch):
+    import api_server
+    monkeypatch.setenv("KITCHENOS_TODAY", "2026-12-11")
+    assert api_server._current_week() == "2026-W50"

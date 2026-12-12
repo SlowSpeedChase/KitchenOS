@@ -3419,7 +3419,8 @@ def _current_week(explicit: str | None = None) -> str | None:
             return parse_iso_week(explicit)
         except ValueError:
             return None
-    iso = date.today().isocalendar()
+    from lib.today import today
+    iso = today().isocalendar()
     return f"{iso[0]}-W{iso[1]:02d}"
 
 
@@ -3464,9 +3465,39 @@ def _render_note_page(subdir: str, week: str, title: str, empty_html: str,
     ])
 
 
+def _current_meal_plan_window(raw_start: str):
+    """The meal plan for the seven days from ``raw_start``, one dated section a day."""
+    from lib import note_view, plan_week, window_view
+    try:
+        start = window_view.parse_start(raw_start)
+    except ValueError:
+        return error_page("Invalid start (expected YYYY-MM-DD or 'today')"), 400
+    payload = window_view.window_payload(start, paths.vault_root(), _resolve_recipes_dir())
+    sections = "".join(
+        f'<section data-date="{escape(day["date"])}">'
+        f'{note_view.render(window_view.window_day_markdown(day))}</section>'
+        for day in payload["days"])
+    nav = plan_week.window_nav_html(start, '', payload["label"], path='/current/meal-plan')
+    html = _serve_page('note_view.html', [
+        ('<!--TITLE-->', 'Meal plan'),
+        ('<!--SUB-->', str(escape(payload["label"]))),
+        ('<!--BODY-->', nav + sections),
+        ('<!--OBSIDIAN-->', ''),
+    ])
+    return html, 200, {'Content-Type': 'text/html'}
+
+
 @app.route('/current/meal-plan', methods=['GET'])
 def current_meal_plan_page():
-    """This week's meal plan, rendered for a phone."""
+    """This week's meal plan, rendered for a phone.
+
+    ``?start=`` (YYYY-MM-DD or ``today``) shows the seven-day window instead.
+    """
+    raw_start = request.args.get('start')
+    if raw_start is not None:
+        if request.args.get('week'):
+            return error_page("Use either ?week= or ?start=, not both."), 400
+        return _current_meal_plan_window(raw_start)
     week = _current_week(request.args.get('week'))
     if not week:
         return error_page("Invalid week format (expected YYYY-WNN)"), 400

@@ -105,3 +105,41 @@ def test_meal_calendar_week_view_links_to_the_window(window_server, page, page_e
     link = page.get_by_text("Next 7 days")
     link.wait_for(timeout=10_000)
     assert link.get_attribute("href") == "/meal-calendar?start=today"
+
+
+@covers("/current/meal-plan")
+def test_current_meal_plan_start_shows_the_window(window_server, page, page_errors):
+    page.goto(window_server.url("/current/meal-plan?start=today"), wait_until="networkidle")
+    days = page.locator("[data-date]")
+    days.first.wait_for(timeout=10_000)
+
+    on_screen = [days.nth(i).get_attribute("data-date") for i in range(days.count())]
+    meal_dates: dict[str, str] = {}
+    for i in range(days.count()):
+        day = days.nth(i)
+        for a in day.locator("a.wl").all():
+            meal_dates[a.inner_text().strip()] = day.get_attribute("data-date")
+
+    window = set(window_dates(WINDOW_TODAY))
+    in_data = saved_dates_in_window(window_server, window)
+    assert in_data, "the fixture saved nothing inside the window"
+    derived = sorted(set(meal_dates.values()))
+    assert_same_window(WINDOW_TODAY, on_screen=on_screen, in_data=in_data, derived=derived)
+    assert set(derived) == in_data
+
+    assert meal_dates.get("Window Chili") == "2026-12-12"
+    assert meal_dates.get("Window Tacos") == "2026-12-15"
+    assert "Past Stew" not in meal_dates and "Later Curry" not in meal_dates
+
+    assert page.locator(".sub").inner_text().strip() == "Dec 11 - Dec 17, 2026"
+    assert not re.search(r"\d{4}-W\d{2}", page.locator("body").inner_text())
+    assert page.get_by_text("Next 7 days →").get_attribute("href") == \
+        "/current/meal-plan?start=2026-12-18"
+    assert page.get_by_text("Whole week").get_attribute("href") == \
+        "/current/meal-plan?week=2026-W50"
+    assert page.get_by_text("Today", exact=True).get_attribute("href") == \
+        "/current/meal-plan?start=today"
+
+    # No button posts to the shopping-list generator from the window page.
+    assert page.locator("button.gen, [data-week], a[href*='generate-shopping-list']").count() == 0
+    assert page_errors == [], f"meal plan raised: {page_errors}"

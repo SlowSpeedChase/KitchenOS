@@ -115,3 +115,53 @@ def test_nothing_planned_is_seven_empty_days(tmp_vault, tmp_db):
 def test_payload_is_json_safe(kitchen):
     vault, recipes = kitchen
     json.dumps(window_view.window_payload(START, vault, recipes))
+
+
+def _payload(days):
+    return {"dates": [d["date"] for d in days], "days": days}
+
+
+def _day(date_, day, meals=()):
+    return {"date": date_, "day": day, "week": "2026-W50", "meals": list(meals), "totals": None}
+
+
+class TestWindowMarkdown:
+    def test_one_heading_per_day_in_window_order(self):
+        days = [_day("2026-12-11", "Friday"), _day("2026-12-12", "Saturday"),
+                _day("2026-12-13", "Sunday")]
+        md = window_view.window_markdown(_payload(days))
+        assert [l for l in md.splitlines() if l.startswith("## ")] == [
+            "## Friday Dec 11", "## Saturday Dec 12", "## Sunday Dec 13"]
+
+    def test_meals_are_wikilinked_recipes_in_meal_order(self):
+        day = _day("2026-12-12", "Saturday", [
+            {"meal": "lunch", "name": "Soup", "servings": 1.0, "kind": "recipe"},
+            {"meal": "dinner", "name": "Window Chili", "servings": 1.0, "kind": "recipe"}])
+        md = window_view.window_markdown(_payload([day]))
+        assert "**Lunch:** [[Soup]]" in md
+        assert "**Dinner:** [[Window Chili]]" in md
+
+    def test_servings_shown_when_not_one(self):
+        day = _day("2026-12-15", "Tuesday", [
+            {"meal": "dinner", "name": "Window Tacos", "servings": 2.0, "kind": "recipe"}])
+        assert "**Dinner:** [[Window Tacos]] x2" in window_view.window_markdown(_payload([day]))
+
+    def test_bundle_uses_the_meal_form_and_plain_text_is_not_linked(self):
+        day = _day("2026-12-12", "Saturday", [
+            {"meal": "dinner", "name": "Taco Night", "servings": 1.0, "kind": "meal"},
+            {"meal": "snack", "name": "Fruit [[x]]", "servings": 1.0, "kind": "text"}])
+        md = window_view.window_markdown(_payload([day]))
+        assert "**Dinner:** [[Meal: Taco Night]]" in md
+        assert "**Snack:** Fruit x" in md and "[[x]]" not in md
+
+    def test_empty_day(self):
+        md = window_view.window_markdown(_payload([_day("2026-12-11", "Friday")]))
+        assert "_Nothing planned_" in md
+
+    def test_no_action_links_or_week_id(self):
+        day = _day("2026-12-14", "Monday", [
+            {"meal": "dinner", "name": "A", "servings": 1.0, "kind": "recipe"}])
+        md = window_view.window_markdown(_payload([day]))
+        assert "kitchenos://" not in md and "```" not in md
+        import re
+        assert not re.search(r"\d{4}-W\d{2}", md)

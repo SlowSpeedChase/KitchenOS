@@ -45,20 +45,21 @@ def current_week(today: Optional[date] = None) -> str:
     return f"{iso[0]}-W{iso[1]:02d}"
 
 
-def window_nav_html(start: date, base_url: str, label: str) -> str:
+def window_nav_html(start: date, base_url: str, label: str,
+                    path: str = "/plan-week") -> str:
     """Nav for the rolling window: seven days back/forward, plus Today and Whole week."""
-    base = base_url.rstrip("/")
+    base = base_url.rstrip("/") + path
     prev_start = (start - timedelta(days=7)).isoformat()
     next_start = (start + timedelta(days=7)).isoformat()
     iso = start.isocalendar()
     week = f"{iso[0]}-W{iso[1]:02d}"
     return (f"<div class='weeknav'>"
-            f"<a href='{base}/plan-week?start={prev_start}'>← Previous 7 days</a>"
+            f"<a href='{base}?start={prev_start}'>← Previous 7 days</a>"
             f"<span class='cur'>{escape(label)}</span>"
-            f"<a href='{base}/plan-week?start={next_start}'>Next 7 days →</a></div>"
+            f"<a href='{base}?start={next_start}'>Next 7 days →</a></div>"
             f"<div class='weeknav'>"
-            f"<a href='{base}/plan-week?start=today'>Today</a>"
-            f"<a href='{base}/plan-week?week={week}'>Whole week</a></div>")
+            f"<a href='{base}?start=today'>Today</a>"
+            f"<a href='{base}?week={week}'>Whole week</a></div>")
 
 
 def _day_status_row(d: dict, targets: dict, base_url: str, dated: bool = False) -> str:
