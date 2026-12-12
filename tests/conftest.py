@@ -22,6 +22,15 @@ def _isolate_alias_override(monkeypatch):
     monkeypatch.delenv("KITCHENOS_ITEM_ALIASES", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _isolate_clock(monkeypatch):
+    """No unit test inherits a clock pinned by the developer's shell.
+
+    Tests that need a fixed day set KITCHENOS_TODAY themselves, after this.
+    """
+    monkeypatch.delenv("KITCHENOS_TODAY", raising=False)
+
+
 @pytest.fixture
 def tmp_vault(monkeypatch):
     """Point the vault at a temp dir for the duration of a test."""

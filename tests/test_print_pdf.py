@@ -141,3 +141,14 @@ def test_render_pdf_really_produces_a_pdf(tmp_path):
     except print_pdf.PdfError as exc:
         pytest.skip(f"no headless chromium here: {exc}")
     assert data.startswith(b"%PDF")
+
+
+def test_week_pdf_without_week_pins_today_as_start(client, tmp_vault, captured, monkeypatch):
+    """The PDF renders the print page in a second request; pinning the start
+    keeps both on the same day even across midnight."""
+    monkeypatch.setenv("KITCHENOS_TODAY", "2026-07-31")
+    resp = client.get("/print/week.pdf?recipes=0")
+    assert resp.status_code == 200
+    [url] = captured
+    assert "start=2026-07-31" in url and "week=" not in url
+    assert "recipes=0" in url

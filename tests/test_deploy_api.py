@@ -56,7 +56,8 @@ def deployment(tmp_path, monkeypatch):
                 if state["fail"] == "bootstrap" and str(root) in plist.read_text():
                     return subprocess.CompletedProcess(args, 1, "", "secret")
         if args[0] == "curl":
-            output = 'HTTP/1.1 200 OK\nX-KitchenOS-Release: ' + sha + '\n\n{"status":"ok"}\n200' if args[-1].endswith('/health') else '{"error":"Unauthorized"}\n401'
+            health = '{"status":"ok","pinned_today":"2026-12-11"}' if state["fail"] == "pinned" else '{"status":"ok"}'
+            output = 'HTTP/1.1 200 OK\nX-KitchenOS-Release: ' + sha + '\n\n' + health + '\n200' if args[-1].endswith('/health') else '{"error":"Unauthorized"}\n401'
             if state["fail"] == "auth":
                 output = '[]\n200'
             return subprocess.CompletedProcess(args, 0, output, "")
@@ -331,3 +332,12 @@ def test_the_missing_ship_check_message_names_the_sha_and_directory(tmp_path, ca
     assert deploy.main() == 1
     out = capsys.readouterr().out
     assert sha in out and str(checks) in out
+
+
+def test_a_release_running_on_a_pinned_clock_is_rolled_back(deployment):
+    source, sha, config, root, agents, plist, old, state, runner = deployment
+    release = deploy.stage(source, sha, root, Path('/test/python'), config, runner)
+    state['fail'] = 'pinned'
+    with pytest.raises(RuntimeError, match='restored'):
+        deploy.activate(root, release, agents, 501, runner)
+    assert plist.read_bytes() == old

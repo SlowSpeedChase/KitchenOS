@@ -1415,3 +1415,67 @@ def test_save_shopping_note_summarises_on_hand_dicts_once(tmp_path, monkeypatch)
     save_shopping_note("2026-W31", [], [oh("pepper"), oh("salt")])
     written = (paths.shopping_lists_dir() / "2026-W31.md").read_text()
     assert written.count("Assumed on hand — ") == 1
+
+
+# ---- Print this week: rolling today + 6 ----
+
+def _rolling_plan(tmp_vault):
+    recipes = tmp_vault / "Recipes"; recipes.mkdir(parents=True, exist_ok=True)
+    (recipes / "Beef Bowl.md").write_text('---\ntitle: "Beef Bowl"\nservings: 2\n---\n# Beef Bowl\n')
+    plans = tmp_vault / "Meal Plans"; plans.mkdir(parents=True, exist_ok=True)
+    (plans / "2026-W31.md").write_text("## Friday (Jul 31)\n\n### dinner\n[[Beef Bowl]]\n\n")
+
+
+def test_print_week_start_param_prints_seven_days_forward(client, tmp_vault):
+    _rolling_plan(tmp_vault)
+    response = client.get('/print/week?start=2026-07-31')
+    assert response.status_code == 200
+    body = response.get_data(as_text=True)
+    assert "Jul 31 - Aug 6, 2026" in body
+    assert "Beef%20Bowl" in body
+
+
+def test_print_week_defaults_to_today_forward(client, tmp_vault, monkeypatch):
+    _rolling_plan(tmp_vault)
+    monkeypatch.setenv("KITCHENOS_TODAY", "2026-07-31")
+    body = client.get('/print/week').get_data(as_text=True)
+    assert "Jul 31 - Aug 6, 2026" in body
+
+
+def test_print_week_bad_start_400(client):
+    assert client.get('/print/week?start=nope').status_code == 400
+
+
+def test_print_week_start_at_the_last_date_is_400_not_500(client):
+    # 9999-12-31 parses, but its window would run past the calendar.
+    assert client.get('/print/week?start=9999-12-31').status_code == 400
+    assert client.get('/print/week.pdf?start=9999-12-31').status_code == 400
+
+
+def test_print_week_no_plan_in_window_404(client, tmp_vault):
+    (tmp_vault / "Recipes").mkdir(parents=True, exist_ok=True)
+    assert client.get('/print/week?start=2099-01-05').status_code == 404
+
+
+def test_health_says_nothing_about_the_clock_normally(client, monkeypatch):
+    monkeypatch.delenv("KITCHENOS_TODAY", raising=False)
+    assert "pinned_today" not in client.get("/health").get_json()
+
+
+def test_health_reports_a_pinned_clock(client, monkeypatch):
+    monkeypatch.setenv("KITCHENOS_TODAY", "2026-12-11")
+    assert client.get("/health").get_json()["pinned_today"] == "2026-12-11"
+
+
+def test_print_pdf_default_start_follows_the_clock(client, monkeypatch):
+    monkeypatch.setenv("KITCHENOS_TODAY", "2026-07-31")
+    seen = {}
+
+    def fake(path, params, filename):
+        seen.update(params=params, filename=filename)
+        return "ok"
+
+    monkeypatch.setattr("api_server._print_pdf_response", fake)
+    client.get("/print/week.pdf")
+    assert seen["params"]["start"] == "2026-07-31"
+    assert seen["filename"] == "KitchenOS Jul 31 - Aug 6, 2026.pdf"

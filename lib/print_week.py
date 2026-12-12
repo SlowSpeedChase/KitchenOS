@@ -1,6 +1,8 @@
 """Assemble and render a printable "week packet".
 
-One print-ready page for an ISO week: the plan grid, each day's macros against
+One print-ready page for an ISO week (``build_week_packet``) or for a
+rolling run of days starting today (``build_window_packet``, the default
+"Print this week"): the plan grid, each day's macros against
 the user's targets, the consolidated shopping list, and the do-ahead prep. It is
 pure composition of existing readers — it writes nothing.
 
@@ -20,7 +22,7 @@ from __future__ import annotations
 
 import re
 
-from datetime import timedelta
+from datetime import date, timedelta
 from html import escape
 from pathlib import Path
 from typing import Optional
@@ -161,10 +163,19 @@ def build_week_packet(week: str, vault_path: Path, recipes_dir: Path, *,
     do_ahead = [t for t in all_tasks if t.get("can_do_ahead") and not t.get("done")]
 
     # The printed page goes on the fridge — "2026-W31" on it helps nobody.
-    week_label = format_week_heading(week)
+    return _assemble(week=week, label=format_week_heading(week), source=source,
+                     targets=targets, days=days, shop=shop, do_ahead=do_ahead,
+                     tasks_available=tasks_payload is not None,
+                     warnings=warnings, recipes_dir=recipes_dir,
+                     include_recipes=include_recipes)
+
+
+def _assemble(*, week, label, source, targets, days, shop, do_ahead,
+              tasks_available, warnings, recipes_dir, include_recipes) -> dict:
+    """The packet dict both builders return — one shape for one renderer."""
     return {
         "week": week,
-        "week_label": week_label,
+        "week_label": label,
         "source": source,
         "targets": targets,
         "days": days,
@@ -177,10 +188,104 @@ def build_week_packet(week: str, vault_path: Path, recipes_dir: Path, *,
             shop.get("lines", []), _recipe_ingredients(shop.get("recipes", [])),
             _inventory_rows()),
         "do_ahead": do_ahead,
-        "tasks_available": tasks_payload is not None,
+        "tasks_available": tasks_available,
         "warnings": warnings,
         "recipes": _recipe_pages(days, recipes_dir) if include_recipes else [],
     }
+
+
+_DAY_NAMES = ("Monday", "Tuesday", "Wednesday", "Thursday",
+              "Friday", "Saturday", "Sunday")
+
+
+def window_dates(start: date, length: int = 7) -> list[date]:
+    """``start`` and the ``length - 1`` days after it."""
+    return [start + timedelta(days=i) for i in range(length)]
+
+
+def format_window_label(dates: list[date]) -> str:
+    """'Jul 31 - Aug 6, 2026' — the year of the last day, as a calendar would."""
+    from templates.meal_plan_template import format_date_short
+    return (f"{format_date_short(dates[0])} - {format_date_short(dates[-1])}, "
+            f"{dates[-1].year}")
+
+
+def build_window_packet(start: date, vault_path: Path, recipes_dir: Path, *,
+                        length: int = 7,
+                        pantry: Optional[list[dict]] = None,
+                        include_tasks: bool = False,
+                        include_recipes: bool = True) -> dict:
+    """The packet for ``start`` and the six days after it — "Print this week".
+
+    An ISO week printed on a Friday is mostly the past, so the default print
+    looks forward instead. The window usually spans two planned weeks; each
+    keeps its own model (ledger or markdown), and every part of the packet —
+    grid, macros, shopping, prep, recipe pages — is cut to the same dates, so
+    the shopping list never buys for a day the grid doesn't show.
+
+    Raises FileNotFoundError when no week touching the window has a plan.
+    """
+    from lib import shopping_list_generator, task_extractor
+
+    dates = window_dates(start, length)
+    wanted = {d.isoformat() for d in dates}
+
+    if pantry is None:
+        from lib.pantry import load_pantry
+        pantry = load_pantry()
+
+    shop = shopping_list_generator.generate_shopping_list_for_dates(dates, pantry=pantry)
+    week_sources = shop.get("week_sources") or {}
+    if not week_sources:
+        raise FileNotFoundError(
+            f"No meal plan covers {format_window_label(dates)}")
+
+    targets, warnings = _targets_dict(vault_path)
+    by_date: dict[str, dict] = {}
+    for week, src in week_sources.items():
+        if src == "ledger":
+            days, week_warnings = _ledger_week(week, recipes_dir, targets)
+        else:
+            days, _targets, week_warnings = _markdown_week(week, vault_path)
+        warnings += week_warnings
+        for d in days:
+            if d["date"] in wanted:
+                by_date[d["date"]] = d
+
+    # A week with no plan still gets its days on paper, just empty.
+    days = [by_date.get(d.isoformat()) or {
+                "day": _DAY_NAMES[d.weekday()], "date": d.isoformat(),
+                "slots": {m: [] for m in _MEALS}, "macros": None,
+                "incomplete": False, "excluded": []}
+            for d in dates]
+
+    do_ahead: list[dict] = []
+    tasks_available = True
+    for week in week_sources:
+        payload = task_extractor.load_cached_tasks(week)
+        if payload is None and include_tasks:
+            try:
+                payload = task_extractor.extract_tasks(week)
+            except Exception:
+                payload = None
+        if payload is None:
+            tasks_available = False  # one uncovered week still earns the hint
+            continue
+        year, num = int(week[:4]), int(week.split("-W")[1])
+        for t in payload.get("tasks", []):
+            if (t.get("day") not in _DAY_NAMES or not t.get("can_do_ahead")
+                    or t.get("done")):
+                continue
+            on = date.fromisocalendar(year, num, _DAY_NAMES.index(t["day"]) + 1)
+            if on.isoformat() in wanted:
+                do_ahead.append(t)
+
+    return _assemble(week=None, label=format_window_label(dates),
+                     source=shop.get("source", "links"), targets=targets,
+                     days=days, shop=shop, do_ahead=do_ahead,
+                     tasks_available=tasks_available,
+                     warnings=list(dict.fromkeys(warnings)),
+                     recipes_dir=recipes_dir, include_recipes=include_recipes)
 
 
 def _recipe_pages(days: list[dict], recipes_dir: Path) -> list[dict]:
@@ -458,7 +563,8 @@ def render_packet_html(packet: dict, base_url: str = "") -> str:
         cells = "".join(f"<td>{_slot_html(d['slots'][m], base_url)}</td>" for m in _MEALS)
         macro = _macro_cell(d["macros"], targets, d["incomplete"],
                             d.get("excluded"))
-        rows.append(f"<tr><td class='day'>{escape(d['day'])}</td>{cells}"
+        rows.append(f"<tr data-date='{escape(d.get('date') or '')}'>"
+                    f"<td class='day'>{escape(d['day'])}</td>{cells}"
                     f"<td class='macros'>{macro}</td></tr>")
     grid = (f"<table class='week-grid'><thead>{head}</thead>"
             f"<tbody>{''.join(rows)}</tbody></table>")

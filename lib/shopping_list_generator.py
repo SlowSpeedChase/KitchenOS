@@ -554,6 +554,77 @@ def generate_shopping_list(week: str, pantry: Optional[list[dict]] = None) -> di
     return result
 
 
+def _cook_counts_for_dates(cook: dict, wanted: set) -> bool:
+    """Whether a ledger cook is bought for the wanted ISO dates (see caller)."""
+    if cook.get("date"):
+        return cook["date"] in wanted
+    slot_dates = [p["date"] for p in cook.get("placements", [])
+                  if p.get("destination") == "slot" and p.get("date")]
+    return not slot_dates or any(d in wanted for d in slot_dates)
+
+
+def generate_shopping_list_for_dates(dates, pantry: Optional[list[dict]] = None) -> dict:
+    """Shopping list for an arbitrary run of dates — the rolling print window.
+
+    "Today + 6" usually spans two ISO weeks, and each week keeps its own model:
+    a week with any ledger cooks or placements is ledger-owned (same rule as
+    `generate_shopping_list`), otherwise its meal-plan markdown is read. Only
+    demand that falls on a wanted date counts:
+
+    - ledger: a cook with a date counts only if that date is wanted. An
+      undated cook counts if at least one of its slot placements falls on a
+      wanted date, or if it has no dated slot placements at all (nothing says
+      when it is eaten, so buying is the safe guess). An undated cook whose
+      dated slot placements all fall outside the window does not count. A cook
+      dated before the window was already bought for; leftovers placed in the
+      window cost nothing new.
+    - markdown: the day sections whose date is wanted, meals expanded through
+      `flatten_to_recipes` (and so `sub_multiplier`).
+
+    Returns the usual list dict plus ``week_sources`` ({week: "ledger"|"links"},
+    planned weeks only) and ``source`` ("ledger", "links" or "mixed").
+    """
+    from lib import serving_ledger
+    from lib.meal_plan_parser import parse_meal_plan, flatten_to_recipes
+
+    wanted = {d.isoformat() for d in dates}
+    weeks = list(dict.fromkeys(
+        f"{y}-W{w:02d}" for y, w, _ in (d.isocalendar() for d in dates)))
+
+    pairs: list[tuple[str, float]] = []
+    week_sources: dict[str, str] = {}
+    for week in weeks:
+        cooks = serving_ledger.cooks_for_week(week)
+        if cooks or serving_ledger.placements_for_week(week):
+            week_sources[week] = "ledger"
+            pairs += [(c["recipe"], float(c["scale"])) for c in cooks
+                      if _cook_counts_for_dates(c, wanted)]
+            continue
+        # Resolved per call, not via parse_week_string's import-time
+        # MEAL_PLANS_PATH, so a vault override is honoured.
+        path = paths.meal_plans_dir() / f"{week}.md"
+        if not path.exists():
+            continue  # no plan for this week: it contributes nothing
+        week_sources[week] = "links"
+        year, num = int(week[:4]), int(week.split("-W")[1])
+        for day in parse_meal_plan(path.read_text(encoding="utf-8"), year, num,
+                                   all_entries=True):
+            if day["date"].isoformat() not in wanted:
+                continue
+            for slot in ("breakfast", "lunch", "snack", "dinner"):
+                pairs += [(e.name, float(e.servings))
+                          for e in flatten_to_recipes(day[slot])]
+
+    if not week_sources:
+        return {"success": False, "error": "No meal plan covers these dates",
+                "week_sources": {}}
+    result = _build_from_recipe_multipliers(pairs, pantry=pantry)
+    kinds = set(week_sources.values())
+    result["source"] = kinds.pop() if len(kinds) == 1 else "mixed"
+    result["week_sources"] = week_sources
+    return result
+
+
 def parse_shopping_list_file(week: str) -> dict:
     """Parse shopping list file and extract unchecked items.
 
