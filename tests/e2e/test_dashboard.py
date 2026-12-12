@@ -1,4 +1,5 @@
 """The `/` dashboard, driven in a real browser against a throwaway vault and DB."""
+import time
 from datetime import date, timedelta
 
 import pytest
@@ -114,8 +115,20 @@ def test_tapping_a_month_day_opens_that_week(live_server, page, page_errors):
     assert page_errors == []
 
 def test_empty_week_offers_to_build_the_list(live_server, page, page_errors):
+    """A planned week with no saved list offers to build one.
+
+    Planning a meal builds the week's list by itself (auto-sync), so the button
+    is the fallback for when that was skipped or held. Recreate that state: let
+    the auto-built list land, then remove it.
+    """
     week, wednesday = unique_week(25)
     _cook(live_server, week, wednesday)
+    note = live_server.vault / "Shopping Lists" / f"{week}.md"
+    deadline = time.monotonic() + 60
+    while not note.exists():
+        assert time.monotonic() < deadline, f"the list for {week} never built itself"
+        time.sleep(0.25)
+    note.unlink()
     _open(page, live_server, week)
     page.locator("#buy-label").click()
     build = page.locator("#buy-body button.act")
