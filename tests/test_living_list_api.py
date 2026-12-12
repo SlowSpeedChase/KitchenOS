@@ -1,0 +1,462 @@
+"""Building the living list (Shopping Lists/Next 7 Days.md): routes and plan-change trigger."""
+
+import json
+import threading
+from uuid import uuid4
+
+import pytest
+
+import api_server
+import lib.shopping_list_generator as slg
+from api_server import app
+from api_server import _sync_shopping_list_async as _REAL_SYNC
+from lib import paths
+from lib import serving_ledger as sl
+from lib.safe_paths import shopping_list_path
+
+TODAY = "2026-07-07"  # a Tuesday: the window is Jul 7-13, ISO weeks W28 and W29
+W28, W29, W30 = "2026-W28", "2026-W29", "2026-W30"
+LIVING = "Next 7 Days.md"
+
+
+def recipe(title, *ingredients):
+    rows = "\n".join(f"| {a} | {u} | {i} |" for a, u, i in ingredients)
+    return (f"---\ntitle: {title}\nservings: 4\n---\n\n## Ingredients\n\n"
+            f"| Amount | Unit | Ingredient |\n|--------|------|------------|\n{rows}\n")
+
+
+RECIPES = {
+    "Chili": recipe("Chili", ("2", "cup", "dried beans"), ("1", "lb", "ground beef")),
+    "Salmon Bowl": recipe("Salmon Bowl", ("2", "fillet", "atlantic salmon")),
+    "Tofu Stir Fry": recipe("Tofu Stir Fry", ("1", "block", "firm tofu")),
+}
+
+
+@pytest.fixture
+def vault(tmp_db, tmp_vault, monkeypatch):
+    recipes = tmp_vault / "Recipes"
+    plans = tmp_vault / "Meal Plans"
+    recipes.mkdir(parents=True)
+    plans.mkdir(parents=True)
+    for name, text in RECIPES.items():
+        (recipes / f"{name}.md").write_text(text, encoding="utf-8")
+    monkeypatch.setattr(slg, "RECIPES_PATH", recipes)
+    monkeypatch.setattr(slg, "MEAL_PLANS_PATH", plans)
+    monkeypatch.setattr("lib.pantry.load_pantry", lambda: [])
+    monkeypatch.setattr("lib.par_staples.fallback_items",
+                        lambda pantry: [{"key": "milk", "text": "1 gal milk"}] if pantry is not None else None)
+    monkeypatch.setattr("lib.par_staples.below_par", lambda pantry: [
+        {"name": "milk", "text": "1 gal milk", "on_hand": 0, "quantity": 1, "unit": "gal"}])
+    monkeypatch.setenv("KITCHENOS_TODAY", TODAY)
+    monkeypatch.delenv("KITCHENOS_API_TOKEN", raising=False)
+    return tmp_vault
+
+
+@pytest.fixture
+def client(vault):
+    app.config["TESTING"] = True
+    with app.test_client() as c:
+        yield c
+
+
+def cook(recipe_name, week, date):
+    return sl.create_cook(recipe=recipe_name, week=week, scale=1.0,
+                          servings_produced=4.0, date=date, meal="dinner")
+
+
+def living_path():
+    return shopping_list_path(paths.shopping_lists_dir(), "rolling")
+
+
+def living_text():
+    return living_path().read_text(encoding="utf-8") if living_path().exists() else ""
+
+
+def generate(client, week="rolling", **extra):
+    return client.post("/generate-shopping-list", json={"week": week, **extra})
+
+
+def plan_window():
+    """Two-week mixed window: Chili (W28, in), Salmon (W29, in), Tofu (W29, out)."""
+    cook("Chili", W28, "2026-07-08")
+    cook("Salmon Bowl", W29, "2026-07-13")
+    cook("Tofu Stir Fry", W29, "2026-07-15")
+
+
+# ---- weekly behaviour is unchanged -------------------------------------------
+
+def test_weekly_generate_and_preview_responses_unchanged(client):
+    cook("Chili", W28, "2026-07-07")
+    cook("Salmon Bowl", W28, "2026-07-08")
+    generated = generate(client, W28)
+    assert generated.status_code == 200
+    assert generated.get_json() == WEEKLY_GENERATE
+    assert (paths.shopping_lists_dir() / f"{W28}.md").exists()
+    preview = client.post("/api/shopping-list/preview", json={"week": W28})
+    assert preview.status_code == 200
+    assert preview.get_json() == WEEKLY_PREVIEW
+    for bad in ("../outside", "2026-W54", "rolling-ish"):
+        assert generate(client, bad).get_json() == {
+            "success": False, "error": "week required (YYYY-WNN)"}
+        assert client.post("/api/shopping-list/preview", json={"week": bad}
+                           ).get_json() == {"error": "week required (YYYY-WNN)"}
+
+
+WEEKLY_GENERATE = {
+    "fallback_count": 1, "file": "Shopping Lists/2026-W28.md", "generated_count": 3,
+    "inventory_credited_count": 0, "inventory_match_count": 0, "inventory_review_count": 0,
+    "item_count": 4, "manual_count": 0, "recipes": ["Chili", "Salmon Bowl"],
+    "success": True, "warnings": [],
+}
+
+def _line(item, amount, unit, display):
+    return {"display": display, "from_pantry": None, "inventory_match_note": None,
+            "item": item, "matched_inventory": None,
+            "needed": {"amount": amount, "unit": unit}, "needed_display": display,
+            "status": "buy", "to_buy": {"amount": amount, "unit": unit},
+            "to_buy_display": display, "warning": None}
+
+
+WEEKLY_PREVIEW = {
+    "fallback_items": [{"name": "milk", "on_hand": 0, "par": 1, "text": "1 gal milk", "unit": "gal"}],
+    "inventory_matches": [],
+    "items": ["1 lb ground beef", "2 cups dried beans", "2 fillets atlantic salmon"],
+    "lines": [_line("atlantic salmon", "2", "fillet", "2 fillets atlantic salmon"),
+              _line("dried beans", "2", "cup", "2 cups dried beans"),
+              _line("ground beef", "1", "lb", "1 lb ground beef")],
+    "purchase_items": ["1 lb ground beef", "2 cups dried beans", "2 fillets atlantic salmon"],
+    "recipes": ["Chili", "Salmon Bowl"], "source": "ledger", "success": True, "warnings": [],
+}
+
+
+# ---- generate / preview for the living list ----------------------------------
+
+def test_generate_builds_note_from_in_window_demand_only(client):
+    plan_window()
+    result = generate(client)
+    assert result.status_code == 200, result.get_json()
+    body = result.get_json()
+    assert body["success"] is True
+    assert body["file"] == "Shopping Lists/Next 7 Days.md"
+    assert body["window_start"] == TODAY
+    assert body["label"] == "Jul 7 - Jul 13, 2026"
+    text = living_text()
+    assert "dried beans" in text and "atlantic salmon" in text
+    assert "tofu" not in text
+    assert body["generated_count"] == 3
+    # no weekly note was written
+    assert not (paths.shopping_lists_dir() / f"{W28}.md").exists()
+    assert not (paths.shopping_lists_dir() / f"{W29}.md").exists()
+
+
+def test_generate_on_the_next_day_rolls_the_note(client, monkeypatch):
+    cook("Chili", W28, TODAY)           # bought for before tomorrow's window
+    cook("Salmon Bowl", W29, "2026-07-13")
+    assert generate(client).status_code == 200
+    saved = client.get("/api/shopping-list/saved/rolling").get_json()
+    by_text = {r["text"]: r for r in saved["rows"]}
+    beans = next(r for t, r in by_text.items() if "dried beans" in t)
+    added = client.post("/api/shopping-list/saved/rolling/items", json={"text": "paper towels"})
+    assert added.status_code == 200
+    manual_id = added.get_json()["added"]["id"]
+    saved = client.get("/api/shopping-list/saved/rolling").get_json()
+    for row_id in (beans["id"], manual_id):
+        done = client.post("/api/shopping-list/saved/rolling/completion", json=dict(
+            row_id=row_id, completed=True, expected_hash=saved["content_hash"],
+            operation_id=str(uuid4())))
+        assert done.status_code == 200, done.get_json()
+        saved = done.get_json()
+    # same day: rules 3 and 4 keep both ticked rows
+    assert generate(client).status_code == 200
+    text = living_text()
+    assert "dried beans" in text and "paper towels" in text
+
+    monkeypatch.setenv("KITCHENOS_TODAY", "2026-07-08")
+    body = generate(client).get_json()
+    assert body["window_start"] == "2026-07-08"
+    text = living_text()
+    assert "dried beans" not in text and "paper towels" not in text
+    assert "atlantic salmon" in text
+    assert client.get("/api/shopping-list/saved/rolling").get_json()["window_start"] == "2026-07-08"
+
+
+def test_generator_failure_writes_nothing(client, monkeypatch):
+    plan_window()
+    assert generate(client).status_code == 200
+    before = living_path().read_bytes()
+    monkeypatch.setattr(slg, "generate_shopping_list_for_dates",
+                        lambda dates, pantry=None: {"success": False, "error": "model exploded",
+                                                    "week_sources": {"2026-W28": "ledger"}})
+    result = generate(client)
+    assert result.status_code == 400
+    assert result.get_json()["success"] is False
+    assert "model exploded" in result.get_json()["error"]
+    assert living_path().read_bytes() == before
+
+
+def test_generator_failure_without_a_note_creates_none(client, monkeypatch):
+    monkeypatch.setattr(slg, "generate_shopping_list_for_dates",
+                        lambda dates, pantry=None: {"success": False, "error": "model exploded",
+                                                    "week_sources": {}})
+    assert generate(client).status_code == 400
+    assert not living_path().exists()
+
+
+def test_no_plan_in_window_with_a_note_keeps_ticked_rows_and_is_not_an_error(client, monkeypatch):
+    cook("Chili", W28, "2026-07-08")
+    assert generate(client).status_code == 200
+    saved = client.get("/api/shopping-list/saved/rolling").get_json()
+    beans = next(r for r in saved["rows"] if "dried beans" in r["text"])
+    client.post("/api/shopping-list/saved/rolling/completion", json=dict(
+        row_id=beans["id"], completed=True, expected_hash=saved["content_hash"],
+        operation_id=str(uuid4())))
+    # Plans for the window vanish entirely (no ledger rows, no plan files).
+    for c in sl.cooks_for_week(W28):
+        sl.delete_cook(c["id"])
+    result = generate(client)
+    assert result.status_code == 200, result.get_json()
+    body = result.get_json()
+    assert body["success"] is True and body["window_start"] == TODAY
+    text = living_text()
+    assert "dried beans" in text  # ticked row waits for the roll
+    assert "- [x]" in text
+    # unticked generated rows are gone: no "ground beef"
+    assert "ground beef" not in text
+
+
+def test_no_plan_in_window_and_no_note_is_an_error_and_creates_none(client):
+    result = generate(client)
+    assert result.status_code == 400
+    assert result.get_json()["success"] is False
+    assert not living_path().exists()
+
+
+def test_preview_rolling_adds_window_fields_and_writes_nothing(client):
+    plan_window()
+    result = client.post("/api/shopping-list/preview", json={"week": "rolling"})
+    assert result.status_code == 200
+    body = result.get_json()
+    assert body["success"] is True
+    assert body["window_start"] == TODAY
+    assert body["label"] == "Jul 7 - Jul 13, 2026"
+    assert sorted(body["items"]) == ["1 lb ground beef", "2 cups dried beans", "2 fillets atlantic salmon"]
+    assert body["fallback_items"][0]["text"] == "1 gal milk"
+    assert not living_path().exists()
+
+
+def test_preview_rolling_failure_is_reported_as_failure(client):
+    body = client.post("/api/shopping-list/preview", json={"week": "rolling"}).get_json()
+    assert body["success"] is False and body["error"]
+    assert "items" not in body
+
+
+# ---- confirm and reminders refuse the living list ----------------------------
+
+def test_confirm_and_reminders_reject_rolling_and_change_nothing(client, monkeypatch):
+    plan_window()
+    assert generate(client).status_code == 200
+    before = living_path().read_bytes()
+    from lib import pantry as pantry_module
+    from lib.apple_integration import service as apple_service
+    for name in ("apply_decisions", "save_pantry"):
+        monkeypatch.setattr(api_server.pantry_module, name,
+                            lambda *a, **k: pytest.fail("inventory touched"))
+    monkeypatch.setattr(apple_service, "enqueue", lambda *a, **k: pytest.fail("reminders touched"))
+    monkeypatch.setattr(api_server, "generate_shopping_list",
+                        lambda *a, **k: pytest.fail("generator ran"))
+
+    confirm = client.post("/api/shopping-list/confirm", json={
+        "week": "rolling", "items_to_buy": ["1 lb ground beef"],
+        "decisions": [{"item": "x", "action": "decrement"}]})
+    assert confirm.status_code == 400
+    assert "later" in confirm.get_json()["error"].lower()
+
+    reminders = client.post("/send-to-reminders", json={"week": "rolling"})
+    assert reminders.status_code == 400
+    assert reminders.get_json()["success"] is False
+    assert "later" in reminders.get_json()["error"].lower()
+    assert living_path().read_bytes() == before
+
+
+# ---- saved payload -----------------------------------------------------------
+
+def test_saved_payload_for_rolling_has_window_label_and_stale(client, monkeypatch):
+    plan_window()
+    generate(client)
+    body = client.get("/api/shopping-list/saved/rolling").get_json()
+    assert body["week"] == "rolling"
+    assert body["window_start"] == TODAY
+    assert body["label"] == "Jul 7 - Jul 13, 2026"
+    assert body["stale"] is False
+    monkeypatch.setenv("KITCHENOS_TODAY", "2026-07-08")
+    body = client.get("/api/shopping-list/saved/rolling").get_json()
+    assert body["stale"] is True
+    assert body["window_start"] == TODAY
+    assert body["label"] == "Jul 7 - Jul 13, 2026"
+
+
+def test_saved_payload_for_a_manually_created_note_is_stale(client):
+    assert client.post("/api/shopping-list/saved/rolling/items", json={"text": "limes"}).status_code == 200
+    body = client.get("/api/shopping-list/saved/rolling").get_json()
+    assert body["window_start"] is None
+    assert body["stale"] is True
+
+
+def test_saved_payload_for_a_week_has_no_window_fields(client):
+    cook("Chili", W28, "2026-07-08")
+    generate(client, W28)
+    body = client.get(f"/api/shopping-list/saved/{W28}").get_json()
+    assert set(body) == {"week", "content_hash", "rows"}
+
+
+# ---- plan-change trigger -----------------------------------------------------
+
+@pytest.fixture
+def scheduled(monkeypatch):
+    seen = []
+    monkeypatch.setattr(api_server, "_sync_shopping_list_async", seen.append)
+    return seen
+
+
+def test_overlapping_week_schedules_rolling_sync_only_when_the_note_exists(client, scheduled):
+    plan_window()
+    api_server._regen_weeks(W28)
+    assert scheduled == [W28]          # no note: weekly only, nothing created
+    assert not living_path().exists()
+
+    generate(client)
+    scheduled.clear()
+    api_server._regen_weeks(W29)
+    assert sorted(scheduled) == sorted(["rolling", W29])
+
+
+def test_week_outside_the_window_does_not_schedule_rolling(client, scheduled):
+    plan_window()
+    generate(client)
+    api_server._regen_weeks(W30, "2026-W27")
+    assert sorted(scheduled) == ["2026-W27", W30]
+
+
+def test_two_overlapping_weeks_schedule_rolling_once(client, scheduled):
+    plan_window()
+    generate(client)
+    api_server._regen_weeks(W28, W29, None)
+    assert scheduled.count("rolling") == 1
+
+
+def test_cook_route_in_overlapping_week_triggers_rolling(client, scheduled):
+    plan_window()
+    generate(client)
+    scheduled.clear()
+    resp = client.post("/api/cooks", json=dict(
+        recipe="Chili", week=W28, scale=1.0, servings_produced=4.0,
+        date="2026-07-09", meal="dinner"))
+    assert resp.status_code == 201
+    assert "rolling" in scheduled
+    scheduled.clear()
+    resp = client.post("/api/cooks", json=dict(
+        recipe="Chili", week=W30, scale=1.0, servings_produced=4.0,
+        date="2026-07-22", meal="dinner"))
+    assert resp.status_code == 201
+    assert "rolling" not in scheduled
+
+
+def test_trigger_never_raises_into_the_request(client, scheduled, monkeypatch):
+    plan_window()
+    generate(client)
+    monkeypatch.setenv("KITCHENOS_TODAY", "not-a-date")
+    api_server._regen_weeks(W28)  # must not raise
+    assert scheduled == [W28]
+
+
+def _join_sync(key):
+    for t in threading.enumerate():
+        if t.name == f"shopping-sync-{key}":
+            t.join(timeout=10)
+
+
+def _sync_now(key):
+    _REAL_SYNC(key)
+    _join_sync(key)
+
+
+def test_real_sync_rebuilds_the_living_note_after_a_plan_change(client):
+    plan_window()
+    generate(client)
+    cook("Tofu Stir Fry", W29, "2026-07-12")
+    _sync_now("rolling")
+    assert "firm tofu" in living_text()
+
+
+def test_real_sync_never_creates_the_note(client):
+    plan_window()
+    _sync_now("rolling")
+    assert not living_path().exists()
+
+
+def test_real_sync_never_clears_rows_on_a_generator_failure(client, monkeypatch):
+    plan_window()
+    generate(client)
+    before = living_path().read_bytes()
+    monkeypatch.setattr(slg, "generate_shopping_list_for_dates",
+                        lambda dates, pantry=None: {"success": False, "error": "boom",
+                                                    "week_sources": {"2026-W28": "ledger"}})
+    _sync_now("rolling")
+    assert living_path().read_bytes() == before
+
+
+def test_held_revision_conflict_is_retried_once_then_given_up_quietly(client, monkeypatch):
+    from lib.apple_integration.models import RevisionConflict
+    calls = []
+
+    def conflict(week, use_pantry=True):
+        calls.append(week)
+        raise RevisionConflict("held")
+
+    plan_window()
+    generate(client)
+    monkeypatch.setattr(api_server, "_rebuild_shopping_list", conflict)
+    _sync_now("rolling")  # never raises
+    assert calls == ["rolling", "rolling"]
+
+
+def test_conflict_that_clears_on_retry_completes(client, monkeypatch):
+    from lib.apple_integration.models import RevisionConflict
+    real = api_server._rebuild_shopping_list
+    calls = []
+
+    def flaky(week, use_pantry=True):
+        calls.append(week)
+        if len(calls) == 1:
+            raise RevisionConflict("held")
+        return real(week, use_pantry=use_pantry)
+
+    plan_window()
+    generate(client)
+    cook("Tofu Stir Fry", W29, "2026-07-12")
+    monkeypatch.setattr(api_server, "_rebuild_shopping_list", flaky)
+    _sync_now("rolling")
+    assert len(calls) == 2 and "firm tofu" in living_text()
+
+
+def test_rolling_and_week_coalesce_independently(client, monkeypatch):
+    runs, gate = [], threading.Event()
+
+    def slow_once(key):
+        runs.append(key)
+        gate.wait(timeout=5)
+
+    monkeypatch.setattr(api_server, "_sync_shopping_list_once", slow_once)
+    _REAL_SYNC(W28)
+    _REAL_SYNC("rolling")      # a different key must start its own run
+    _REAL_SYNC("rolling")      # but repeats of the same key coalesce
+    deadline = threading.Event()
+    for _ in range(100):
+        if sorted(runs) == sorted(["rolling", W28]):
+            break
+        deadline.wait(0.05)
+    assert sorted(runs) == sorted(["rolling", W28])
+    gate.set()
+    _join_sync(W28)
+    _join_sync("rolling")
+    assert sorted(runs) == sorted(["rolling", "rolling", W28])
