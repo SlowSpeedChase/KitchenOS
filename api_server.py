@@ -3758,6 +3758,12 @@ def _saved_shopping_payload(week):
                      for row in document.rows]}
 
 
+def _no_saved_list_message(key):
+    if key == "rolling":
+        return "the next-7-days list has not been built yet"
+    return "No saved shopping list for this week"
+
+
 @app.route('/api/shopping-list/saved/<week>', methods=['GET'])
 @require_token
 def api_saved_shopping_get(week):
@@ -3767,7 +3773,7 @@ def api_saved_shopping_get(week):
     except ValueError as exc:
         return jsonify(error=str(exc)), 400
     except FileNotFoundError:
-        return jsonify(error="No saved shopping list for this week"), 404
+        return jsonify(error=_no_saved_list_message(week)), 404
     except RevisionConflict as exc:
         return jsonify(error=str(exc)), 409
     except (OSError, UnicodeError):
@@ -3796,7 +3802,7 @@ def api_saved_shopping_completion(week):
         operation = str(UUID(data['operation_id']))
         path = shopping_list_path(paths.shopping_lists_dir(), week)
         if not path.is_file():
-            return jsonify(error="No saved shopping list for this week"), 404
+            return jsonify(error=_no_saved_list_message(week)), 404
         mutate_note(path, data['expected_hash'],
                     lambda text: set_completed(text, data['row_id'], data['completed']), operation)
         return jsonify(_saved_shopping_payload(week))

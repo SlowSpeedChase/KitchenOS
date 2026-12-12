@@ -264,3 +264,22 @@ def test_known_path_accepts_living_note_and_nothing_else_new(note):
             _known_path(paths.shopping_lists_dir() / name)
     with pytest.raises(ValueError):
         _known_path(paths.vault_root() / "Meal Plans" / "Next 7 Days.md")
+
+
+def test_known_path_rejects_symlinked_living_note(note, tmp_path):
+    from lib.note_mutation import _known_path
+
+    target = tmp_path / "elsewhere.md"
+    target.write_text("x", encoding="utf-8")
+    living = paths.shopping_lists_dir() / "Next 7 Days.md"
+    living.parent.mkdir(parents=True, exist_ok=True)
+    living.symlink_to(target)
+    with pytest.raises(ValueError):
+        _known_path(living)
+
+
+def test_known_path_rejects_living_note_backup(note):
+    from lib.note_mutation import _known_path
+
+    with pytest.raises(ValueError):
+        _known_path(paths.shopping_lists_dir() / "Next 7 Days.md.bak")

@@ -444,6 +444,19 @@ def test_parse_shopping_list_rejects_invalid_week_before_reading(week, tmp_path)
     assert outside.read_text(encoding="utf-8") == original
 
 
+def test_parse_shopping_list_rejects_rolling_key(tmp_path):
+    """The living list is not a week: the week-only parser never opens it."""
+    import lib.shopping_list_generator as generator
+
+    living = tmp_path / "Next 7 Days.md"
+    living.write_text("- [ ] sentinel\n", encoding="utf-8")
+    with patch.object(generator, "SHOPPING_LISTS_PATH", tmp_path):
+        result = generator.parse_shopping_list_file("rolling")
+
+    assert result["success"] is False
+    assert "week required" in result["error"]
+
+
 def test_parse_shopping_list_case_insensitive_check():
     """Handles uppercase X in checked items."""
     content = """# Shopping List

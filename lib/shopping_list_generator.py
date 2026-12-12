@@ -20,7 +20,7 @@ from lib.ingredient_parser import parse_ingredient_best
 from lib.shopping_identity import shopping_identity
 from lib import meal_loader, paths
 from lib.meal_plan_parser import sub_multiplier
-from lib.safe_paths import shopping_list_path
+from lib.safe_paths import parse_iso_week, shopping_list_path
 
 # Configuration
 OBSIDIAN_VAULT = paths.vault_root()
@@ -639,7 +639,8 @@ def parse_shopping_list_file(week: str) -> dict:
             - error: error message (if success=False)
     """
     try:
-        filepath = shopping_list_path(SHOPPING_LISTS_PATH, week)
+        # Week-only: the living list ("rolling") has its own readers.
+        filepath = shopping_list_path(SHOPPING_LISTS_PATH, parse_iso_week(week))
     except ValueError as exc:
         return {"success": False, "error": str(exc)}
 

@@ -365,7 +365,9 @@ def seed_living():
 
 
 def test_saved_rolling_get_404_when_absent_then_rows_when_present(client):
-    assert client.get(ROLLING_BASE).status_code == 404
+    absent = client.get(ROLLING_BASE)
+    assert absent.status_code == 404
+    assert absent.json["error"] == "the next-7-days list has not been built yet"
     assert not (paths.shopping_lists_dir() / "Next 7 Days.md").exists()
     document = seed_living()
     result = client.get(ROLLING_BASE)
@@ -400,7 +402,9 @@ def test_saved_rolling_missing_note_completion_404_and_items_creates_the_note(cl
         expected_hash="a" * 64,
         operation_id=str(uuid4()),
     )
-    assert client.post(ROLLING_BASE + "/completion", json=body).status_code == 404
+    missing = client.post(ROLLING_BASE + "/completion", json=body)
+    assert missing.status_code == 404
+    assert missing.json["error"] == "the next-7-days list has not been built yet"
     assert not (paths.shopping_lists_dir() / "Next 7 Days.md").exists()
     result = client.post(ROLLING_BASE + "/items", json={"text": "limes"})
     assert result.status_code == 200
