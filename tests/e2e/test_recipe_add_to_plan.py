@@ -20,6 +20,7 @@ import pytest
 import requests
 
 from tests.e2e._weeks import unique_week
+from tests.e2e.coverage import covers
 
 pytestmark = pytest.mark.e2e
 
@@ -35,6 +36,7 @@ def _iso_week(d: date) -> str:
     return f"{y}-W{w:02d}"
 
 
+@covers("/recipe/<name>", "/api/cooks")
 def test_add_from_recipe_page_places_the_cook(live_server, page, page_errors):
     name = _a_recipe(live_server)
     page.goto(live_server.url(f"/recipe/{name}"), wait_until="networkidle")
@@ -58,6 +60,7 @@ def test_add_from_recipe_page_places_the_cook(live_server, page, page_errors):
     assert page_errors == []
 
 
+@covers("/meal-planner")
 def test_unscheduled_cook_is_visible_on_the_default_tab(live_server, page, page_errors):
     """The API no longer creates unplaced cooks (see the dinner default), but
     legacy rows exist; force one in the DB and check the tray still shows it."""
@@ -80,6 +83,7 @@ def test_unscheduled_cook_is_visible_on_the_default_tab(live_server, page, page_
     assert page_errors == []
 
 
+@covers("/meal-calendar")
 def test_meal_calendar_lists_the_week(live_server, page, page_errors):
     week, wed = unique_week(18)
     name = _a_recipe(live_server)
@@ -99,12 +103,14 @@ def test_meal_calendar_lists_the_week(live_server, page, page_errors):
     assert page_errors == []
 
 
+@covers("/")
 def test_home_links_to_meal_calendar(live_server, page, page_errors):
     page.goto(live_server.url("/"), wait_until="networkidle")
     assert page.locator('a[href="/meal-calendar"]').count() >= 1
     assert page_errors == []
 
 
+@covers("/api/cooks", "/meal-calendar")
 def test_a_cook_posted_without_a_slot_lands_on_a_dinner(live_server, page, page_errors):
     week, _wed = unique_week(19)
     name = _a_recipe(live_server)

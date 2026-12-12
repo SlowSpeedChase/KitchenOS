@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 
 import pytest
 from playwright.sync_api import expect
+from tests.e2e.coverage import covers
 
 pytestmark = pytest.mark.e2e
 
@@ -20,6 +21,7 @@ def seed(live_server):
     return identity
 
 
+@covers("/meal-planner", "/api/planning-calendar/<week>", "/api/cooks/<int:cook_id>/schedule")
 def test_manual_schedule_keyboard_and_reload(page, live_server):
     identity = seed(live_server)
     page.request.post(
@@ -57,6 +59,7 @@ def test_manual_schedule_keyboard_and_reload(page, live_server):
     page.screenshot(path="/tmp/kitchen-planning-mobile.png", full_page=True)
 
 
+@covers("/meal-planner", "/api/planning-calendar/<week>")
 def test_real_all_day_choice_and_hostile_title(page, live_server):
     seed(live_server)
     snapshot = dict(
@@ -105,6 +108,7 @@ def test_real_all_day_choice_and_hostile_title(page, live_server):
     page.screenshot(path="/tmp/kitchen-planning-desktop.png", full_page=True)
 
 
+@covers("/meal-planner")
 def test_recipe_timing_and_failed_refresh_clears_calendar_details(page, live_server):
     seed(live_server)
     page.route(
@@ -169,6 +173,7 @@ def test_native_fetch_bridge_scopes_credentials_and_preserves_requests(
     assert "authorization" not in seen[-1]
 
 
+@covers("/meal-planner", "/api/planning-calendar/<week>")
 def test_switching_meals_reloads_openings_for_their_duration(page, live_server):
     seed(live_server)
     conn = sqlite3.connect(live_server.db)

@@ -7,10 +7,12 @@ what happened, which is exactly the case the old duplicated code discarded.
 from __future__ import annotations
 
 import pytest
+from tests.e2e.coverage import covers
 
 pytestmark = pytest.mark.e2e
 
 
+@covers("/meal-planner")
 def test_toast_names_used_and_untracked_items(live_server, page, page_errors):
     page.goto(live_server.url("/meal-planner"), wait_until="domcontentloaded")
     page.evaluate("""renderCookToast({
@@ -28,6 +30,7 @@ def test_toast_names_used_and_untracked_items(live_server, page, page_errors):
     assert page_errors == []
 
 
+@covers("/meal-planner")
 def test_toast_marks_a_depleted_row_as_used_up(live_server, page, page_errors):
     page.goto(live_server.url("/meal-planner"), wait_until="domcontentloaded")
     page.evaluate("""renderCookToast({
@@ -39,6 +42,7 @@ def test_toast_marks_a_depleted_row_as_used_up(live_server, page, page_errors):
     assert page_errors == []
 
 
+@covers("/meal-planner")
 def test_toast_says_nothing_tracked_only_when_all_lists_are_empty(
         live_server, page, page_errors):
     page.goto(live_server.url("/meal-planner"), wait_until="domcontentloaded")

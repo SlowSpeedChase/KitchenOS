@@ -22,6 +22,24 @@ import uuid
 LABEL = 'com.kitchenos.api'
 UNLOAD_WAIT_ATTEMPTS = 50
 UNLOAD_WAIT_SECONDS = 0.2
+#: Where scripts/ship_check.py records a commit whose full suite passed.
+DEFAULT_SHIP_CHECKS = Path.home() / 'Library/Application Support/KitchenOS API/ship-checks'
+
+
+class ShipCheckMissing(ValueError):
+    """The commit has no record of passing the unit and browser suites."""
+
+
+def record_path(directory, sha):
+    return Path(directory) / (sha + '.json')
+
+
+def has_passed(directory, sha):
+    try:
+        record = json.loads(record_path(directory, sha).read_text())
+    except (OSError, ValueError):
+        return False
+    return isinstance(record, dict) and record.get('sha') == sha and record.get('result') == 'passed'
 
 
 def run(args):
@@ -49,10 +67,18 @@ def save(root, state):
     atomic(root / 'activation-state.json', json.dumps(state, indent=2).encode())
 
 
-def stage(source, sha, root, python, env_file, runner=run):
+def stage(source, sha, root, python, env_file, runner=run, ship_checks=None, skip_reason=None):
     source, root, env_file = source.resolve(), root.resolve(), env_file.resolve()
     if not re.fullmatch('[0-9a-f]{40}', sha):
         raise ValueError('use the exact reviewed 40-character commit SHA')
+    if skip_reason is not None:
+        if not skip_reason.strip():
+            raise ValueError('skipping the ship check needs a written reason')
+        ship_check = 'skipped: ' + skip_reason.strip()
+    elif has_passed(ship_checks or DEFAULT_SHIP_CHECKS, sha):
+        ship_check = 'passed'
+    else:
+        raise ShipCheckMissing('no passing ship check for this commit')
     common = Path(checked(runner, ['git', '-C', source, 'rev-parse', '--path-format=absolute', '--git-common-dir']).strip())
     if root.is_relative_to(common.parent) or source.is_relative_to(root):
         raise ValueError('runtime must be outside the primary and feature checkouts')
@@ -92,7 +118,7 @@ def stage(source, sha, root, python, env_file, runner=run):
         }
         atomic(release / 'api.plist', plistlib.dumps(candidate))
         checked(runner, ['plutil', '-lint', release / 'api.plist'])
-        atomic(release / 'release.json', json.dumps({'sha': sha}).encode())
+        atomic(release / 'release.json', json.dumps({'sha': sha, 'ship_check': ship_check}).encode())
         return release
     except Exception:
         shutil.rmtree(release)
@@ -224,6 +250,9 @@ def main():
     parser.add_argument('--sha')
     parser.add_argument('--python', type=Path)
     parser.add_argument('--env-file', type=Path)
+    parser.add_argument('--ship-check-dir', type=Path, default=None)
+    parser.add_argument('--skip-ship-check', metavar='REASON', default=None,
+                        help='stage without a passing ship check; the reason is recorded in release.json')
     args = parser.parse_args()
     try:
         if args.command == 'stage' and not (args.sha and args.python and args.env_file):
@@ -235,12 +264,18 @@ def main():
             raise ValueError('runtime must be outside all checkouts')
         with lock(args.runtime_root):
             if args.command == 'stage':
-                stage(args.source, args.sha, args.runtime_root, args.python, args.env_file)
+                stage(args.source, args.sha, args.runtime_root, args.python, args.env_file,
+                      ship_checks=args.ship_check_dir, skip_reason=args.skip_ship_check)
             elif args.command == 'activate':
                 activate(args.runtime_root, args.runtime_root / 'releases' / args.sha,
                          Path.home() / 'Library/LaunchAgents', os.getuid())
             else:
                 rollback(args.runtime_root)
+    except ShipCheckMissing:
+        print('FAIL: no passing ship check for ' + str(args.sha) + ' in '
+              + str(args.ship_check_dir or DEFAULT_SHIP_CHECKS)
+              + '. Run scripts/ship_check.py on it, or pass --skip-ship-check "<reason>"')
+        return 1
     except (OSError, ValueError, RuntimeError, KeyError):
         print('FAIL: API deployment incomplete; retained release and activation-state.json support recovery')
         return 1

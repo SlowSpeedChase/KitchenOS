@@ -10,7 +10,7 @@ from scripts import deploy_api as deploy
 
 
 @pytest.fixture
-def deployment(tmp_path):
+def deployment(tmp_path, monkeypatch):
     source = tmp_path / "checkout"
     source.mkdir()
     for args in (["init", "-q"], ["config", "user.email", "test@example.invalid"],
@@ -21,6 +21,10 @@ def deployment(tmp_path):
     subprocess.run(["git", "-C", str(source), "add", "."], check=True)
     subprocess.run(["git", "-C", str(source), "commit", "-qm", "fixture"], check=True)
     sha = subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip()
+    checks = tmp_path / "ship-checks"
+    checks.mkdir()
+    monkeypatch.setattr(deploy, "DEFAULT_SHIP_CHECKS", checks)
+    deploy.record_path(checks, sha).write_text(json.dumps({"sha": sha, "result": "passed"}))
     (source / "api_server.py").write_text("dirty = True\n")
     (source / "untracked").write_text("keep me")
     config = tmp_path / "private.env"
@@ -256,3 +260,74 @@ def test_open_mode_activation_requires_successful_unauthenticated_data(deploymen
         return runner(args)
     deploy.activate(root, release, agents, 501, open_runner)
     assert json.loads((root / 'activation-state.json').read_text())["status"] == "active"
+
+
+def test_staging_refuses_a_commit_with_no_passing_ship_check(deployment, tmp_path):
+    source, sha, config, root, agents, plist, old, state, runner = deployment
+    empty = tmp_path / "no-checks"
+    empty.mkdir()
+    with pytest.raises(deploy.ShipCheckMissing):
+        deploy.stage(source, sha, root, Path('/test/python'), config, runner, ship_checks=empty)
+    assert not (root / 'releases' / sha).exists()
+
+
+def test_a_record_for_another_commit_does_not_count(deployment, tmp_path):
+    source, sha, config, root, agents, plist, old, state, runner = deployment
+    other = tmp_path / "other-checks"
+    other.mkdir()
+    deploy.record_path(other, "0" * 40).write_text(json.dumps({"sha": "0" * 40, "result": "passed"}))
+    with pytest.raises(deploy.ShipCheckMissing):
+        deploy.stage(source, sha, root, Path('/test/python'), config, runner, ship_checks=other)
+
+
+def test_a_failed_record_does_not_count(deployment, tmp_path):
+    source, sha, config, root, agents, plist, old, state, runner = deployment
+    bad = tmp_path / "bad-checks"
+    bad.mkdir()
+    deploy.record_path(bad, sha).write_text(json.dumps({"sha": sha, "result": "failed"}))
+    with pytest.raises(deploy.ShipCheckMissing):
+        deploy.stage(source, sha, root, Path('/test/python'), config, runner, ship_checks=bad)
+
+
+def test_a_passing_ship_check_is_written_into_the_release(deployment):
+    source, sha, config, root, agents, plist, old, state, runner = deployment
+    release = deploy.stage(source, sha, root, Path('/test/python'), config, runner)
+    assert json.loads((release / 'release.json').read_text()) == {'sha': sha, 'ship_check': 'passed'}
+
+
+def test_a_skip_needs_a_reason_and_the_reason_is_recorded(deployment, tmp_path):
+    source, sha, config, root, agents, plist, old, state, runner = deployment
+    empty = tmp_path / "no-checks"
+    empty.mkdir()
+    with pytest.raises(ValueError):
+        deploy.stage(source, sha, root, Path('/test/python'), config, runner,
+                     ship_checks=empty, skip_reason="   ")
+    release = deploy.stage(source, sha, root, Path('/test/python'), config, runner,
+                           ship_checks=empty, skip_reason="hotfix: planner down")
+    assert json.loads((release / 'release.json').read_text())['ship_check'] == \
+        'skipped: hotfix: planner down'
+
+
+@pytest.mark.parametrize("text", ["[]", '"x"', "null", "3"])
+def test_a_record_that_is_not_a_json_object_is_no_pass(tmp_path, text):
+    sha = "c" * 40
+    deploy.record_path(tmp_path, sha).write_text(text)
+    assert deploy.has_passed(tmp_path, sha) is False
+
+
+def test_the_missing_ship_check_message_names_the_sha_and_directory(tmp_path, capsys, monkeypatch):
+    sha = "d" * 40
+    checks = tmp_path / "checks"
+    monkeypatch.setattr(deploy, "checked", lambda runner, args: str(tmp_path / ".git"))
+
+    def refuse(*a, **k):
+        raise deploy.ShipCheckMissing("x")
+    monkeypatch.setattr(deploy, "stage", refuse)
+    monkeypatch.setattr(deploy, "lock", lambda root: __import__("contextlib").nullcontext())
+    monkeypatch.setattr("sys.argv", [
+        "deploy_api.py", "stage", "--source", str(tmp_path), "--sha", sha,
+        "--python", "/py", "--env-file", str(tmp_path / "e"),
+        "--runtime-root", str(tmp_path.parent / "rt"), "--ship-check-dir", str(checks)])
+    assert deploy.main() == 1
+    out = capsys.readouterr().out
+    assert sha in out and str(checks) in out

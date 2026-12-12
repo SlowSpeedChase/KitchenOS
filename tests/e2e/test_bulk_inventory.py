@@ -22,6 +22,7 @@ from datetime import date, timedelta
 
 import pytest
 import requests
+from tests.e2e.coverage import covers
 
 pytestmark = pytest.mark.e2e
 
@@ -87,6 +88,7 @@ def _select(page, name: str) -> int:
     return count
 
 
+@covers("/review", "/api/inventory/bulk")
 def test_bulk_extend_advances_every_selected_row(live_server, page, page_errors):
     """Plan step 1: select three, tap +7d, every row advances a week.
 
@@ -118,6 +120,7 @@ def test_bulk_extend_advances_every_selected_row(live_server, page, page_errors)
     assert page_errors == [], page_errors
 
 
+@covers("/review", "/api/inventory/bulk")
 def test_bulk_move_merges_rows_that_collide_at_the_destination(
     live_server, page, page_errors
 ):
@@ -151,6 +154,7 @@ def test_bulk_move_merges_rows_that_collide_at_the_destination(
     assert page_errors == [], page_errors
 
 
+@covers("/review", "/api/inventory/bulk", "/api/inventory/add")
 def test_bulk_remove_then_undo_restores_every_row(live_server, page, page_errors):
     """Plan step 3: remove five, tap Undo, all five come back intact."""
     seeds = [
@@ -206,6 +210,7 @@ def _row_index(page, name: str):
     )
 
 
+@covers("/review", "/api/inventory/extend")
 def test_repeated_extend_taps_accumulate(live_server, page, page_errors):
     """Tapping +7d twice adds two weeks, and says so on screen.
 
@@ -241,6 +246,7 @@ def test_repeated_extend_taps_accumulate(live_server, page, page_errors):
     assert page_errors == [], page_errors
 
 
+@covers("/review", "/api/inventory/extend")
 def test_extending_a_lapsed_row_moves_it_out_of_the_expired_block(
     live_server, page, page_errors
 ):
@@ -286,6 +292,7 @@ def test_extending_a_lapsed_row_moves_it_out_of_the_expired_block(
     assert page_errors == [], page_errors
 
 
+@covers("/review", "/api/inventory")
 def test_sorting_by_added_orders_newest_first(live_server, page, page_errors):
     """The Added order is newest-first and shows the date it sorted on."""
     names = {
@@ -313,6 +320,7 @@ def test_sorting_by_added_orders_newest_first(live_server, page, page_errors):
     assert page_errors == [], page_errors
 
 
+@covers("/review", "/api/inventory")
 def test_rows_without_an_added_date_sink_to_the_bottom(
     live_server, page, page_errors
 ):
@@ -383,6 +391,7 @@ def test_undo_restores_a_deliberately_cleared_expiry(live_server, page, page_err
     )
 
 
+@covers("/review", "/api/inventory")
 def test_heterogeneous_selection_offers_every_category(
     live_server, page, page_errors
 ):
@@ -410,6 +419,7 @@ def test_heterogeneous_selection_offers_every_category(
     assert page_errors == [], page_errors
 
 
+@covers("/review", "/api/inventory")
 def test_select_all_then_unchecking_one_row_goes_indeterminate(
     live_server, page, page_errors
 ):

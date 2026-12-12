@@ -6,6 +6,7 @@ import requests
 from playwright.sync_api import expect
 
 from tests.e2e._weeks import unique_week
+from tests.e2e.coverage import covers
 
 pytestmark = pytest.mark.e2e
 
@@ -48,6 +49,7 @@ def _open(page, server, week=None):
     page.goto(server.url(f"/?week={week}" if week else "/"), wait_until="networkidle")
 
 
+@covers("/", "/api/week-board/<week>")
 def test_week_lists_seven_days_with_the_planned_dinner(live_server, page, page_errors):
     week, wednesday = unique_week(20)
     _cook(live_server, week, wednesday)
@@ -60,6 +62,7 @@ def test_week_lists_seven_days_with_the_planned_dinner(live_server, page, page_e
     assert page_errors == []
 
 
+@covers("/", "/api/cooks/<int:cook_id>/move")
 def test_moving_a_meal_keeps_its_scale_and_never_uses_the_legacy_put(live_server, page, page_errors):
     week, wednesday = unique_week(21)
     cook = _cook(live_server, week, wednesday)
@@ -79,6 +82,7 @@ def test_moving_a_meal_keeps_its_scale_and_never_uses_the_legacy_put(live_server
     assert page_errors == []
 
 
+@covers("/")
 def test_a_failed_meals_fetch_leaves_the_other_columns_alone(live_server, page):
     week, _ = unique_week(22)
     page.route("**/api/week-board/**", lambda route: route.fulfill(status=500, body="{}"))
@@ -86,6 +90,7 @@ def test_a_failed_meals_fetch_leaves_the_other_columns_alone(live_server, page):
     expect(page.locator("#meals-body .note.bad")).to_be_visible()
     expect(page.locator("#meals-body button.act")).to_have_text("Try again")
 
+@covers("/")
 def test_month_toggle_swaps_only_the_meals_column(live_server, page, page_errors):
     _open(page, live_server)
     page.locator("#view-month").click()
@@ -98,6 +103,7 @@ def test_month_toggle_swaps_only_the_meals_column(live_server, page, page_errors
     assert page_errors == []
 
 
+@covers("/")
 def test_tapping_a_month_day_opens_that_week(live_server, page, page_errors):
     _open(page, live_server)
     page.locator("#view-month").click()
@@ -119,6 +125,7 @@ def test_empty_week_offers_to_build_the_list(live_server, page, page_errors):
     assert page_errors == []
 
 
+@covers("/", "/api/shopping-list/saved/<week>", "/api/shopping-list/saved/<week>/completion")
 def test_ticking_an_item_persists_across_reload(live_server, page, page_errors):
     week, wednesday = unique_week(26)
     _cook(live_server, week, wednesday)
@@ -158,6 +165,7 @@ def _inventory_fixture():
     ]
 
 
+@covers("/")
 def test_on_hand_leads_with_what_expires_and_folds_staples(live_server, page, page_errors):
     week, _ = unique_week(27)
     page.route("**/api/inventory", lambda route: route.fulfill(json=_inventory_fixture()))
@@ -177,6 +185,7 @@ def test_on_hand_leads_with_what_expires_and_folds_staples(live_server, page, pa
     expect(page.locator("#hand-body .item", has_text="eggs")).to_contain_text("12")
     assert page_errors == []
 
+@covers("/")
 def test_a_command_refreshes_in_place_without_a_reload(live_server, page, page_errors):
     week, wednesday = unique_week(28)
     _open(page, live_server, week)
@@ -190,6 +199,7 @@ def test_a_command_refreshes_in_place_without_a_reload(live_server, page, page_e
     assert page_errors == []
 
 
+@covers("/")
 def test_landscape_ipad_is_one_full_page_calendar(live_server, page):
     week, _ = unique_week(29)
     _open(page, live_server, week)
@@ -202,6 +212,7 @@ def test_landscape_ipad_is_one_full_page_calendar(live_server, page):
     assert page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth + 1")
 
 
+@covers("/")
 @pytest.mark.parametrize("viewport", [{"width": 820, "height": 1180}, {"width": 390, "height": 844}])
 def test_narrow_screens_stack_the_days(live_server, page, viewport):
     page.set_viewport_size(viewport)
@@ -211,6 +222,7 @@ def test_narrow_screens_stack_the_days(live_server, page, viewport):
     assert page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth + 1")
 
 
+@covers("/")
 def test_controls_are_thumb_sized(live_server, page):
     week, _ = unique_week(30)
     _open(page, live_server, week)
@@ -220,6 +232,7 @@ def test_controls_are_thumb_sized(live_server, page):
     assert heights and min(heights) >= 44
 
 
+@covers("/")
 def test_all_pages_popover_opens_and_light_dismisses(live_server, page, page_errors):
     week, _ = unique_week(31)
     _open(page, live_server, week)
@@ -231,6 +244,7 @@ def test_all_pages_popover_opens_and_light_dismisses(live_server, page, page_err
     assert page_errors == []
 
 
+@covers("/", "/api/cooks/<int:cook_id>/move")
 def test_dragging_a_meal_to_another_day_moves_the_cook(live_server, page, page_errors):
     week, wednesday = unique_week(32)
     cook = _cook(live_server, week, wednesday)
@@ -253,6 +267,7 @@ def test_dragging_a_meal_to_another_day_moves_the_cook(live_server, page, page_e
     assert page_errors == []
 
 
+@covers("/", "/api/cooks")
 def test_add_meal_on_an_empty_day_plans_from_could_make(live_server, page, page_errors):
     week, wednesday = unique_week(33)
     page.route("**/api/cook-now**", lambda route: route.fulfill(json={"recipes": [
@@ -305,6 +320,7 @@ def _use_soon_routes(page, state):
                                         "have": 9, "total": 10, "missing": ["ricotta"]}]}]}))
 
 
+@covers("/")
 def test_use_soon_strip_opens_the_panel_on_that_item(live_server, page, page_errors):
     week, _ = unique_week(34)
     _use_soon_routes(page, {})
@@ -322,6 +338,7 @@ def test_use_soon_strip_opens_the_panel_on_that_item(live_server, page, page_err
     assert page_errors == []
 
 
+@covers("/")
 def test_used_it_up_removes_the_item_and_clears_the_strip(live_server, page, page_errors):
     week, _ = unique_week(35)
     state = {}
@@ -335,6 +352,7 @@ def test_used_it_up_removes_the_item_and_clears_the_strip(live_server, page, pag
     assert page_errors == []
 
 
+@covers("/")
 def test_freeze_it_moves_the_item_out_of_use_soon(live_server, page, page_errors):
     week, _ = unique_week(36)
     state = {}
@@ -348,6 +366,7 @@ def test_freeze_it_moves_the_item_out_of_use_soon(live_server, page, page_errors
     assert page_errors == []
 
 
+@covers("/", "/api/cooks")
 def test_cook_today_plans_the_recipe_for_tonight(live_server, page, page_errors):
     _use_soon_routes(page, {})
     _open(page, live_server)
@@ -358,6 +377,7 @@ def test_cook_today_plans_the_recipe_for_tonight(live_server, page, page_errors)
     assert page_errors == []
 
 
+@covers("/", "/api/cooks/<int:cook_id>")
 def test_meal_panel_removes_a_meal_from_the_plan(live_server, page, page_errors):
     week, wednesday = unique_week(37)
     cook = _cook(live_server, week, wednesday)
@@ -373,6 +393,7 @@ def test_meal_panel_removes_a_meal_from_the_plan(live_server, page, page_errors)
     assert page_errors == []
 
 
+@covers("/", "/api/cooks/<int:cook_id>")
 def test_meal_panel_marks_a_meal_cooked(live_server, page, page_errors):
     week, wednesday = unique_week(38)
     cook = _cook(live_server, week, wednesday)
@@ -384,6 +405,7 @@ def test_meal_panel_marks_a_meal_cooked(live_server, page, page_errors):
     assert page_errors == []
 
 
+@covers("/")
 def test_meal_panel_previews_ingredients_by_whether_they_are_on_hand(live_server, page, page_errors):
     week, wednesday = unique_week(39)
     _cook(live_server, week, wednesday)

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import pytest
 import requests
+from tests.e2e.coverage import covers
 
 pytestmark = pytest.mark.e2e
 
@@ -28,6 +29,7 @@ def _a_recipe_with_a_button_block(live_server):
     return None
 
 
+@covers("/recipe/<name>", "/api/recipes/<name>")
 def test_button_block_is_not_rendered_as_content(live_server, page, page_errors):
     name = _a_recipe_with_a_button_block(live_server)
     assert name, "no recipe with a button block to test against"
@@ -43,6 +45,7 @@ def test_button_block_is_not_rendered_as_content(live_server, page, page_errors)
     assert page_errors == []
 
 
+@covers("/recipe/<name>", "/api/recipes/<name>")
 def test_real_body_content_survives_the_strip(live_server, page, page_errors):
     """The strip must not eat the recipe: notes/equipment still render."""
     name = _a_recipe_with_a_button_block(live_server)
@@ -62,6 +65,7 @@ def test_real_body_content_survives_the_strip(live_server, page, page_errors):
     assert page_errors == []
 
 
+@covers("/recipe/<name>", "/api/recipes/<name>")
 def test_blockquote_markers_are_not_shown_verbatim(live_server, page):
     name = _a_recipe_with_a_button_block(live_server)
     page.goto(live_server.url(f"/recipe/{name}"), wait_until="networkidle")
@@ -71,6 +75,7 @@ def test_blockquote_markers_are_not_shown_verbatim(live_server, page):
         f"raw blockquote markers in rendered body:\n{body[:400]}")
 
 
+@covers("/recipe/<name>", "/api/recipes/<name>")
 def test_template_html_comment_is_not_shown(live_server, page):
     """"My Notes" is seeded with an authoring prompt in an HTML comment."""
     name = _a_recipe_with_a_button_block(live_server)

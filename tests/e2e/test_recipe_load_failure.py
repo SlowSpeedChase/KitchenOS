@@ -3,6 +3,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 import pytest
 from playwright.sync_api import expect
+from tests.e2e.coverage import covers
 
 pytestmark = pytest.mark.e2e
 
@@ -30,6 +31,7 @@ servings: 4
     note.unlink(missing_ok=True)
 
 
+@covers("/recipe/<name>")
 @pytest.mark.parametrize("status,title", [
     (401, "Browser access required"),
     (403, "Browser access required"),
@@ -49,6 +51,7 @@ def test_failed_load_keeps_obsidian_link(page, recipe_url, status, title):
     expect(page.get_by_role("button", name="Add to meal plan")).to_be_disabled()
 
 
+@covers("/recipe/<name>")
 def test_network_failure_keeps_recovery_available(page, recipe_url):
     page.route("**/api/recipes/**", lambda route: route.abort())
     page.goto(recipe_url)
@@ -58,6 +61,7 @@ def test_network_failure_keeps_recovery_available(page, recipe_url):
     expect(page.locator("#scale-select")).not_to_be_visible()
 
 
+@covers("/recipe/<name>", "/api/recipes/<name>")
 def test_successful_load_reveals_scaling_and_plan_action(page, recipe_url, page_errors):
     page.goto(recipe_url)
     expect(page.locator("#recipe-title")).to_have_text("Browser Access Test")

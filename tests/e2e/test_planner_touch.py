@@ -14,6 +14,7 @@ from __future__ import annotations
 import pytest
 
 from tests.e2e._weeks import unique_week
+from tests.e2e.coverage import covers
 
 pytestmark = pytest.mark.e2e
 
@@ -98,6 +99,7 @@ def _open(page, live_server, viewport, week=None):
 class TestTapTargets:
     """Before this suite: 526 of 607 visible controls were under 44 pt, 477 under 30."""
 
+    @covers("/meal-planner")
     @pytest.mark.parametrize("viewport,name", [
         *((v, f"{n}-portrait") for v, n in IPADS_PORTRAIT),
         *((v, f"{n}-landscape") for v, n in IPADS_LANDSCAPE),
@@ -134,6 +136,7 @@ class TestTapTargets:
 
 
 class TestShelf:
+    @covers("/meal-planner")
     def test_the_library_is_on_screen_without_a_tap(self, live_server, page, page_errors):
         """It used to sit off-canvas behind a FAB while ~700px of screen was empty."""
         _open(page, live_server, IPAD_PORTRAIT)
@@ -153,6 +156,7 @@ class TestShelf:
         assert state["cards"] > 0, "and it actually has recipes in it"
         assert page_errors == []
 
+    @covers("/meal-planner")
     @pytest.mark.parametrize("viewport,name", IPADS_PORTRAIT)
     def test_the_whole_week_fits_above_the_shelf(self, live_server, page,
                                                  viewport, name):
@@ -233,6 +237,7 @@ class TestShelf:
 class TestTapToAssign:
     """WCAG 2.2 SC 2.5.7: dragging needs a single-pointer alternative."""
 
+    @covers("/meal-planner", "/api/cooks")
     def test_tap_a_recipe_then_a_slot_assigns_it(self, live_server, page, page_errors):
         """Also pins display-vs-identity: cards render `short_title` when a recipe
         has one, but the cook is created under the real `name` — that is what
@@ -267,6 +272,7 @@ class TestTapToAssign:
         assert placed.get_attribute("data-name") == name
         assert page_errors == []
 
+    @covers("/meal-planner")
     def test_the_armed_state_says_where_it_can_go(self, live_server, page):
         # Asserts on an empty cell's label, so it needs a week with empty cells.
         _open(page, live_server, IPAD_PORTRAIT, week=unique_week(15)[0])
@@ -276,6 +282,7 @@ class TestTapToAssign:
         assert page.locator(".grid-cell .empty-label").first.inner_text().strip() == "+ here"
         assert page.locator(".app.placing").count() == 1
 
+    @covers("/meal-planner")
     def test_tapping_the_armed_card_again_cancels(self, live_server, page):
         _open(page, live_server, IPAD_PORTRAIT)
         card = page.locator("#recipe-list .recipe-card").first
@@ -285,6 +292,7 @@ class TestTapToAssign:
         page.wait_for_selector("#assign-bar", state="hidden")
         assert page.locator(".recipe-card.armed").count() == 0
 
+    @covers("/meal-planner")
     def test_escape_and_cancel_both_disarm(self, live_server, page):
         _open(page, live_server, IPAD_PORTRAIT, week=unique_week(16)[0])
         card = page.locator("#recipe-list .recipe-card").first

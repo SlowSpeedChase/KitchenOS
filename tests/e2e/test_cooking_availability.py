@@ -1,9 +1,11 @@
 import pytest
 from playwright.sync_api import expect
+from tests.e2e.coverage import covers
 
 pytestmark = pytest.mark.e2e
 
 
+@covers("/meal-planner")
 def test_planner_shows_calendar_statuses_and_unknown(page, live_server):
     statuses = ["good", "possible", "busy", "unknown", "good", "possible", "busy"]
     page.route(

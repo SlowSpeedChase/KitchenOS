@@ -22,6 +22,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from tests.e2e.coverage import covers
 
 pytestmark = pytest.mark.e2e
 
@@ -83,6 +84,7 @@ def _open(context, live_server, path):
     return page, errors
 
 
+@covers("/meal-planner", "/current/shopping-list", "/review", "/cook-now")
 @pytest.mark.parametrize("path,tab,name", TAB_PAGES, ids=[n for _, _, n in TAB_PAGES])
 def test_page_meets_the_phone_contract(iphone, live_server, path, tab, name):
     page, errors = _open(iphone, live_server, path)
@@ -109,6 +111,7 @@ def test_page_meets_the_phone_contract(iphone, live_server, path, tab, name):
     assert errors == []
 
 
+@covers("/meal-planner")
 def test_planner_week_is_a_vertical_day_list(iphone, live_server):
     page, _ = _open(iphone, live_server, "/meal-planner")
     columns = page.evaluate(
@@ -141,6 +144,7 @@ def test_planner_week_is_a_vertical_day_list(iphone, live_server):
     page.screenshot(path=str(SHOTS / "plan-monday.png"))
 
 
+@covers("/current/shopping-list", "/api/shopping-list/saved/<week>/completion")
 def test_shopping_list_has_large_checkboxes_that_write_to_the_note(iphone, live_server):
     page, _ = _open(iphone, live_server, "/current/shopping-list")
     boxes = page.locator(".note li[data-row-id] input.tick-box")
@@ -174,12 +178,14 @@ def test_shopping_list_has_large_checkboxes_that_write_to_the_note(iphone, live_
     assert ("- [x]" in note_line()) is was
 
 
+@covers("/meal-planner", "/current/shopping-list", "/review", "/cook-now")
 @pytest.mark.parametrize("path", [p for p, _, _ in TAB_PAGES])
 def test_desktop_has_no_tab_bar(desktop, live_server, path):
     page, _ = _open(desktop, live_server, path)
     assert not page.locator("nav.ko-tabbar").is_visible()
 
 
+@covers("/meal-planner")
 def test_desktop_planner_is_still_a_week_grid(desktop, live_server):
     page, _ = _open(desktop, live_server, "/meal-planner")
     columns = page.evaluate(

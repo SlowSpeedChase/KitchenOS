@@ -8,6 +8,7 @@ divides by 1), so a naive calorie filter silently mixes the two.
 from __future__ import annotations
 
 import pytest
+from tests.e2e.coverage import covers
 
 pytestmark = pytest.mark.e2e
 
@@ -58,6 +59,7 @@ class TestParseServings:
 
 
 class TestSort:
+    @covers("/meal-planner", "/api/recipes")
     def test_sort_control_offers_the_orderings(self, live_server, page, page_errors):
         _open(page, live_server)
         values = page.eval_on_selector_all(
@@ -65,6 +67,7 @@ class TestSort:
         assert values == ["name", "added", "cal-asc", "cal-desc", "protein-desc"]
         assert page_errors == []
 
+    @covers("/meal-planner", "/api/recipes")
     def test_most_calories_excludes_implausible_figures(self, live_server, page,
                                                         page_errors):
         """42 recipes store a per-serving figure above the engine's 2500 ceiling,
@@ -82,6 +85,7 @@ class TestSort:
             assert cal is None or cal <= 2500, f"implausible {cal} kcal sorted to the top"
         assert page_errors == []
 
+    @covers("/meal-planner", "/api/recipes")
     def test_recently_added_is_newest_first(self, live_server, page, page_errors):
         _open(page, live_server)
         page.select_option("#sort-select", "added")
@@ -96,6 +100,7 @@ class TestSort:
 
 
 class TestFilters:
+    @covers("/meal-planner", "/api/recipes")
     def test_meal_type_chips_cover_the_taxonomy(self, live_server, page, page_errors):
         _open(page, live_server)
         labels = page.eval_on_selector_all(
@@ -103,6 +108,7 @@ class TestFilters:
         assert labels == ["Mains", "Breakfast", "Sides", "Snacks", "Desserts", "Drinks"]
         assert page_errors == []
 
+    @covers("/meal-planner", "/api/recipes")
     def test_a_meal_type_chip_narrows_the_list(self, live_server, page, page_errors):
         _open(page, live_server)
         before = _visible(page)
@@ -112,6 +118,7 @@ class TestFilters:
         assert 0 < after < before
         assert page_errors == []
 
+    @covers("/meal-planner", "/api/recipes")
     def test_macro_chips_compose_as_AND(self, live_server, page, page_errors):
         _open(page, live_server)
         page.locator(".chip.macro", has_text="kcal ≤ 400").click()
@@ -123,6 +130,7 @@ class TestFilters:
         assert two <= one, "adding a second macro chip widened the results"
         assert page_errors == []
 
+    @covers("/meal-planner", "/api/recipes")
     def test_macro_filter_never_compares_batch_totals(self, live_server, page,
                                                       page_errors):
         """The whole point: a recipe with no servings carries whole-batch macros,
@@ -141,6 +149,7 @@ class TestFilters:
             assert cal is not None and cal <= 400, f"{name} at {cal} kcal passed 'kcal <= 400'"
         assert page_errors == []
 
+    @covers("/meal-planner", "/api/recipes")
     def test_excluded_recipes_are_reported_not_silently_dropped(
             self, live_server, page, page_errors):
         """"0 results" must never be an unexplained mystery."""
@@ -153,6 +162,7 @@ class TestFilters:
         assert "hidden" in note and "servings" in note
         assert page_errors == []
 
+    @covers("/meal-planner", "/api/recipes")
     def test_clearing_a_chip_restores_the_full_list(self, live_server, page,
                                                     page_errors):
         _open(page, live_server)
@@ -181,6 +191,7 @@ class TestPreview:
         assert page.locator("#preview-backdrop").is_hidden()
         assert page_errors == []
 
+    @covers("/meal-planner", "/api/recipes/<name>")
     def test_info_button_opens_the_preview_without_navigating(
             self, live_server, page, page_errors):
         _open(page, live_server)
@@ -192,6 +203,7 @@ class TestPreview:
         assert page.locator(".recipe-card").count() > 0, "planner unmounted"
         assert page_errors == []
 
+    @covers("/meal-planner", "/api/recipes/<name>")
     def test_preview_shows_ingredients_and_a_way_to_the_full_recipe(
             self, live_server, page, page_errors):
         _open(page, live_server)
@@ -204,6 +216,7 @@ class TestPreview:
         assert href.startswith("/recipe/")
         assert page_errors == []
 
+    @covers("/meal-planner", "/api/recipes/<name>")
     def test_a_recipe_with_servings_reads_per_serving(self, live_server, page,
                                                       page_errors):
         _open(page, live_server)
@@ -250,6 +263,7 @@ class TestPreview:
         assert "looks wrong" in basis
         assert page_errors == []
 
+    @covers("/meal-planner", "/api/recipes/<name>")
     def test_escape_closes(self, live_server, page, page_errors):
         _open(page, live_server)
         page.locator(".recipe-card:not(.hidden) .recipe-info-link").first.click()
@@ -260,6 +274,7 @@ class TestPreview:
         assert page.locator("#preview-backdrop").is_hidden()
         assert page_errors == []
 
+    @covers("/meal-planner", "/api/recipes/<name>")
     def test_backdrop_closes_but_the_card_itself_does_not(self, live_server, page,
                                                           page_errors):
         _open(page, live_server)
@@ -276,6 +291,7 @@ class TestPreview:
         assert page.locator("#preview-backdrop").is_hidden()
         assert page_errors == []
 
+    @covers("/meal-planner", "/api/recipes/<name>")
     def test_closing_restores_page_scrolling(self, live_server, page, page_errors):
         """The overlay locks body scroll; failing to release it strands the page."""
         _open(page, live_server)
@@ -315,6 +331,7 @@ class TestDragStillWorks:
 
 
 class TestCardMacros:
+    @covers("/meal-planner", "/api/recipes")
     def test_every_real_card_states_its_basis(self, live_server, page, page_errors):
         """Whatever the library holds, no card may misstate what its number is."""
         _open(page, live_server)

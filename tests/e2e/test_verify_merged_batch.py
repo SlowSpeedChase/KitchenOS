@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 
 import pytest
+from tests.e2e.coverage import covers
 
 pytestmark = pytest.mark.e2e
 
@@ -34,6 +35,7 @@ def _eligible_recipe(page):
 
 
 class TestFractionalSubRecipe:
+    @covers("/meal-planner", "/api/macro-targets")
     def test_live_readout_scales_by_1_5_and_shows_a_slot_target(
             self, live_server, page, page_errors):
         _open_planner(page, live_server)
@@ -67,6 +69,7 @@ class TestFractionalSubRecipe:
         assert reference == round(lunch_share), (reference, lunch_share)
         assert page_errors == []
 
+    @covers("/meal-planner", "/api/meals")
     def test_1_5_survives_save_and_reopen(self, live_server, page, page_errors):
         _open_planner(page, live_server)
         recipe = _eligible_recipe(page)
@@ -115,6 +118,7 @@ class TestLegacyWeekCountsAPlannedMeal:
 
     LEGACY_WEEK = "2026-W26"  # header still reads "Week 26 (Jun 22 - Jun 28, 2026)"
 
+    @covers("/api/suggest-meal")
     def test_macro_context_current_counts_a_meal_on_a_legacy_week(
             self, live_server, page):
         import requests
@@ -168,6 +172,7 @@ class TestLegacyWeekCountsAPlannedMeal:
 
 
 class TestShoppingListCreditsInventory:
+    @covers("/generate-shopping-list", "/current/shopping-list")
     def test_already_have_section_names_what_it_credited(self, live_server):
         import requests
 
@@ -194,6 +199,7 @@ class TestShoppingListCreditsInventory:
 class TestWeekSurfacesReadAsDateRanges:
     """#64: a week id is a key, never a label."""
 
+    @covers("/meal-planner")
     def test_planner_header_shows_a_range_not_an_id(
             self, live_server, page, page_errors):
         _open_planner(page, live_server)
@@ -202,6 +208,7 @@ class TestWeekSurfacesReadAsDateRanges:
         assert not WEEK_NUM_RE.search(header), f"'Week N' on planner header: {header!r}"
         assert page_errors == []
 
+    @covers("/plan-week")
     def test_plan_week_nav_shows_ranges(self, live_server, page, page_errors):
         page.goto(live_server.url("/plan-week"), wait_until="domcontentloaded")
         body = page.locator("body").inner_text()
