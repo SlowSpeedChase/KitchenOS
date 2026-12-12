@@ -83,21 +83,39 @@ def _found(match: Match) -> bool:
     return bool(match.name or match.options)
 
 
+def _names(match: Match) -> set:
+    return ({match.name} if match.name else set()) | set(match.options)
+
+
+def _planned_found(f: Facts) -> bool:
+    """The phrase names a planned recipe, not just shares a word with one.
+
+    The plan is searched on its own, so with no caldo planned "chicken caldo"
+    still hits every planned chicken dish on the word "chicken". When the whole
+    corpus reads the phrase as recipes none of which is among those hits, the
+    hits are a different dish: nothing named is on the plan.
+    """
+    if not _found(f.planned):
+        return False
+    named = _names(f.any)
+    return not named or bool(named & _names(f.planned))
+
+
 def feasible(name: str, f: Facts) -> bool:
     s, low = f.slots, f.phrase.lower()
     if name == "plan_cook":
         return _found(f.any) and bool(s.dates)
     if name == "move_cook":
-        return _found(f.planned) and bool(s.dates)
+        return _planned_found(f) and bool(s.dates)
     if name == "inventory_add":
         named = f.any.how in ("exact", "pointer")
         return bool(f.item) and bool(_ADD_VERB.search(low)) and not s.dates and not named
     if name == "place_leftovers":
-        return bool(s.dates) and (f.has_prior_cook or _found(f.planned))
+        return bool(s.dates) and (f.has_prior_cook or _planned_found(f))
     if name == "freeze_rest":
-        return f.has_prior_cook or _found(f.planned)
+        return f.has_prior_cook or _planned_found(f)
     if name == "remove_cook":
-        return _found(f.planned)
+        return _planned_found(f)
     if name == "mark_cooked":
         return _found(f.any)
     if name == "thaw":
@@ -130,7 +148,7 @@ def why_not(name: str, f: Facts) -> str:
     if name == "plan_cook":
         return "Which recipe? Say its name, or open the recipe first."
     if name in ("move_cook", "remove_cook"):
-        if not _found(f.planned):
+        if not _planned_found(f):
             return "That isn't on the meal plan."
         return "Which day should it move to?"
     if name in ("place_leftovers", "freeze_rest"):
