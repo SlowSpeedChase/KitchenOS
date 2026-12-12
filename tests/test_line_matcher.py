@@ -211,3 +211,21 @@ def test_a_record_with_macros_but_no_energy_is_never_offered(store):
     conn.close()
     assert "Oil, olive, salad or cooking" in descs
     assert "Oil, olive, extra virgin" not in descs
+
+
+def test_a_record_with_no_nutrient_data_is_never_resolved(store):
+    # FDC Foundation ships some foods (oils, peanut butter, pasta) with no
+    # nutrient rows at all; they outrank SR Legacy and resolved to 0 kcal.
+    conn = inventory_db.connect()
+    conn.execute(
+        "INSERT INTO fdc_foods (fdc_id,data_type,description,name_norm,kcal_100g,"
+        "kcal_source,protein_100g,carb_100g,fat_100g,brand_owner,dataset_rank,loaded_at)"
+        " VALUES (998,?,?,?,NULL,'none',NULL,NULL,NULL,NULL,0,'now')",
+        ("foundation_food", "Oil, olive, extra virgin",
+         fdc_local.normalize_food_name("Oil, olive, extra virgin")))
+    conn.execute("INSERT INTO fdc_foods_fts(fdc_foods_fts) VALUES('rebuild')")
+    conn.commit()
+    rec = fdc_local.resolve_local(conn, "extra-virgin olive oil")
+    conn.close()
+    assert rec["source_id"] != "998"
+    assert rec["per_100g"]["calories"] > 800

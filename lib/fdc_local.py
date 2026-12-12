@@ -295,7 +295,12 @@ def search_candidates(conn, item: str, limit: int = 40):
                   f.protein_100g, f.carb_100g, f.fat_100g, f.dataset_rank,
                   bm25(fdc_foods_fts) AS bm
            FROM fdc_foods_fts fts JOIN fdc_foods f ON f.fdc_id = fts.rowid
-           WHERE fdc_foods_fts MATCH ? AND fts.rowid IN ({marks}) ORDER BY bm""",
+           WHERE fdc_foods_fts MATCH ? AND fts.rowid IN ({marks})
+             -- Foundation lists some foods (oils, peanut butter, pasta) with no
+             -- nutrient rows at all. No data is not zero: never a candidate.
+             AND NOT (f.kcal_100g IS NULL AND f.protein_100g IS NULL
+                      AND f.carb_100g IS NULL AND f.fat_100g IS NULL)
+           ORDER BY bm""",
         (match, *ids),
     ).fetchall()
     return qn, [dict(r) for r in rows]
