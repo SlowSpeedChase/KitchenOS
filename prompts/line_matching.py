@@ -9,7 +9,7 @@ Bump ``PROMPT_VERSION`` whenever the wording or schema changes; it is stored
 with every saved match so answers from different prompts can be told apart.
 """
 
-PROMPT_VERSION = "1"
+PROMPT_VERSION = "2"
 
 #: The cheapest current Claude model: this is constrained picking from a list,
 #: run once per recipe, and every answer is validated by code.
@@ -37,6 +37,10 @@ For EACH numbered line below, answer three things.
    the line says cooked, dried, canned or drained. If no candidate is the same
    kind of food, answer "none". If the line adds nothing worth counting (water,
    salt, a bay leaf, a garnish, cooking spray), answer "negligible".
+   If the line is not an ingredient at all (a cooking time, a heading), or it
+   names a component made from other lines in this same list ("dilly slaw
+   (recipe follows)", "the sauce from above"), answer "negligible" too — its
+   ingredients are already counted and counting it again would double them.
 
 2. grams — the weight in grams of the WHOLE line (amount times unit), as it ends
    up eaten in the finished recipe:

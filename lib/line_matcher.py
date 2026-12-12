@@ -80,6 +80,11 @@ def _candidates(conn, item: str, k: int) -> list[dict]:
     for c in ranked:
         if c["description"] in seen:      # Foundation and SR often share a name
             continue
+        macros_g = (c["protein_100g"] or 0) + (c["carb_100g"] or 0) + (c["fat_100g"] or 0)
+        if not c["kcal_100g"] and macros_g > 1:
+            # The record has macros but no energy value (some Foundation rows):
+            # offering it would let "olive oil" be matched to 0 kcal.
+            continue
         seen.add(c["description"])
         top.append({"fdc_id": c["fdc_id"], "description": c["description"],
                     "per_100g": {"calories": c["kcal_100g"] or 0,

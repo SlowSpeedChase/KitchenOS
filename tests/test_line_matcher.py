@@ -195,3 +195,19 @@ class TestMatchRecipe:
     def test_the_default_ask_is_refused_when_llms_are_off(self, store, monkeypatch):
         monkeypatch.setenv("KITCHENOS_NO_LLM", "1")
         assert line_matcher.ask_claude("anything") is None
+
+
+def test_a_record_with_macros_but_no_energy_is_never_offered(store):
+    conn = inventory_db.connect()
+    conn.execute(
+        "INSERT INTO fdc_foods (fdc_id,data_type,description,name_norm,kcal_100g,"
+        "kcal_source,protein_100g,carb_100g,fat_100g,brand_owner,dataset_rank,loaded_at)"
+        " VALUES (999,?,?,?,NULL,'',0,0,100,NULL,0,'now')",
+        ("foundation_food", "Oil, olive, extra virgin",
+         fdc_local.normalize_food_name("Oil, olive, extra virgin")))
+    conn.execute("INSERT INTO fdc_foods_fts(fdc_foods_fts) VALUES('rebuild')")
+    conn.commit()
+    descs = [c["description"] for c in line_matcher._candidates(conn, "olive oil", 8)]
+    conn.close()
+    assert "Oil, olive, salad or cooking" in descs
+    assert "Oil, olive, extra virgin" not in descs
