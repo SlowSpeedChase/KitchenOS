@@ -1,7 +1,9 @@
 """Slice 1 of the rolling window: "print the next 7 days" obeys the window rule."""
 from __future__ import annotations
 
+import re
 import sqlite3
+from datetime import datetime
 
 import pytest
 import requests
@@ -18,6 +20,28 @@ OUTSIDE = {r: f[1] for r, f in WINDOW_FACTS.items() if r not in IN_WINDOW}
 INGREDIENT_DATE = {ing: when for when, ing in WINDOW_FACTS.values()}
 
 
+def _saved_dates_in_window(server, window: set[str]) -> set[str]:
+    """Dates with a meal in saved data: DB slot placements + markdown dinners."""
+    conn = sqlite3.connect(server.db)
+    try:
+        rows = conn.execute(
+            "SELECT DISTINCT date FROM placements WHERE destination = 'slot'").fetchall()
+    finally:
+        conn.close()
+    dates = {r[0] for r in rows if r[0] in window}
+
+    # "## Monday (Dec 14)" heading followed by a non-empty "### Dinner" section.
+    plan = (server.vault / "Meal Plans" / "2026-W51.md").read_text()
+    for section in re.split(r"^## ", plan, flags=re.M)[1:]:
+        heading = re.match(r"\w+ \(([A-Za-z]+) (\d+)\)", section)
+        dinner = re.search(r"^### Dinner\n(.*?)(?=^### |\Z)", section, re.M | re.S)
+        if heading and dinner and dinner.group(1).strip():
+            day = datetime.strptime(f"{heading[1]} {heading[2]} 2026", "%b %d %Y").date()
+            if day.isoformat() in window:
+                dates.add(day.isoformat())
+    return dates
+
+
 def test_the_fixture_clock_is_pinned(window_server):
     health = requests.get(window_server.url("/health"), timeout=10).json()
     assert health.get("pinned_today") == WINDOW_TODAY
@@ -32,17 +56,24 @@ def test_print_covers_today_and_the_next_six_days(window_server, page, page_erro
     rows = page.locator("table.week-grid tbody tr")
     on_screen = [rows.nth(i).get_attribute("data-date") for i in range(rows.count())]
 
-    # Saved data, read from the page: each meal link and the row (date) it sits in.
+    # What the page shows: each meal link and the row (date) it sits in.
     links = page.locator("table.week-grid a")
     placed = [(links.nth(i).inner_text().strip(),
                links.nth(i).locator("xpath=ancestor::tr").get_attribute("data-date"))
               for i in range(links.count())]
     assert dict(placed) == {r: when for r, (when, _) in IN_WINDOW.items()}
     assert len(placed) == len(IN_WINDOW), f"a meal is printed twice: {placed}"
-    in_data = [when for _, when in placed]
     grid = page.locator("table.week-grid").inner_text()
     for recipe in OUTSIDE:
         assert recipe not in grid, f"{recipe} is outside the window but printed"
+
+    # Saved data, read from storage: the ledger (SQLite) for W50 plus the
+    # markdown plan file for W51, restricted to the window.
+    window = set(window_dates(WINDOW_TODAY))
+    in_data = _saved_dates_in_window(window_server, window)
+    assert in_data, "the fixture saved nothing inside the window"
+    assert {when for _, when in placed} == in_data, \
+        f"the page shows meals on {sorted({w for _, w in placed})}, saved data has {sorted(in_data)}"
 
     # Derived: every fixture ingredient on the shopping list, mapped to its recipe's date.
     shopping = page.locator("section.shopping-page").inner_text().lower()
@@ -55,11 +86,6 @@ def test_print_covers_today_and_the_next_six_days(window_server, page, page_erro
 
     assert_same_window(WINDOW_TODAY, on_screen=on_screen, in_data=in_data, derived=derived)
 
-    # The ledger agrees with what was printed for its week.
-    conn = sqlite3.connect(window_server.db)
-    cooks = dict(conn.execute("SELECT recipe, date FROM cooks WHERE week = '2026-W50'").fetchall())
-    conn.close()
-    assert cooks == {"Window Chili": "2026-12-12", "Past Stew": "2026-12-09"}
     assert page_errors == [], f"print page raised: {page_errors}"
 
 

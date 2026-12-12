@@ -507,6 +507,28 @@ class TestRollingWindowPacket:
         items = self._undated_cook_items(tmp_vault, [])
         assert "ground beef" in items
 
+    def test_window_across_a_year_change(self, tmp_vault):
+        recipes = tmp_vault / "Recipes"
+        recipes.mkdir(parents=True, exist_ok=True)
+        self._full(recipes, "Beef Bowl", "ground beef")
+        self._full(recipes, "Chicken Rice", "chicken thighs")
+        plans = tmp_vault / "Meal Plans"
+        plans.mkdir(parents=True, exist_ok=True)
+        # 2026 has 53 ISO weeks: Dec 31 is a Thursday of W53, Jan 1 2027 a Friday of W53,
+        # and Monday Jan 4 2027 opens 2027-W01.
+        (plans / "2026-W53.md").write_text(
+            "## Thursday (Dec 31)\n\n### dinner\n[[Beef Bowl]]\n\n")
+        (plans / "2027-W01.md").write_text(
+            "## Tuesday (Jan 5)\n\n### dinner\n[[Chicken Rice]]\n\n")
+        packet = print_week.build_window_packet(
+            __import__("datetime").date(2026, 12, 31), tmp_vault, recipes, pantry=[])
+        assert [d["date"] for d in packet["days"]] == [
+            "2026-12-31", "2027-01-01", "2027-01-02", "2027-01-03",
+            "2027-01-04", "2027-01-05", "2027-01-06"]
+        assert packet["week_label"] == "Dec 31 - Jan 6, 2027"
+        assert packet["days"][0]["slots"]["dinner"][0]["name"] == "Beef Bowl"
+        assert packet["days"][5]["slots"]["dinner"][0]["name"] == "Chicken Rice"
+
 
 def test_each_grid_row_carries_its_date():
     import re

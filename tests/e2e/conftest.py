@@ -46,6 +46,16 @@ class LiveServer:
         return f"{self.base_url}{path}"
 
 
+def _stop(proc: subprocess.Popen) -> None:
+    """Terminate a server process, killing it if it will not exit."""
+    proc.terminate()
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+
+
 def _free_port() -> int:
     """Ask the OS for an unused port, then release it for the child to bind."""
     with socket.socket() as s:
@@ -248,18 +258,37 @@ def window_server(tmp_path_factory) -> LiveServer:
     storage = root / "storage_locations.json"
     shutil.copy2(REPO / "config" / "storage_locations.json", storage)
     db = root / "kitchenos.db"
-    port = _free_port()
     log = root / "server.log"
-    env = {**os.environ, "KITCHENOS_VAULT": str(vault), "KITCHENOS_DB": str(db),
-           "KITCHENOS_STORAGE_TABLE": str(storage), "PORT": str(port),
-           "KITCHENOS_TODAY": WINDOW_TODAY, "KITCHENOS_NO_LLM": "1",
-           "ANTHROPIC_API_KEY": "", "OPENAI_API_KEY": ""}
-    with log.open("w") as logfile:
-        proc = subprocess.Popen([sys.executable, str(REPO / "api_server.py")],
-                                env=env, cwd=REPO, stdout=logfile, stderr=subprocess.STDOUT)
-    base_url = f"http://127.0.0.1:{port}"
+    proc = None
+    base_url = None
+    # _free_port() releases the port before the child binds it, so another
+    # process can take it in between ("Address already in use"): retry on a
+    # fresh port if the server dies before answering /health.
+    last_error: Exception | None = None
+    for attempt in range(3):
+        port = _free_port()
+        env = {**os.environ, "KITCHENOS_VAULT": str(vault), "KITCHENOS_DB": str(db),
+               "KITCHENOS_STORAGE_TABLE": str(storage), "PORT": str(port),
+               "KITCHENOS_TODAY": WINDOW_TODAY, "KITCHENOS_NO_LLM": "1",
+               "ANTHROPIC_API_KEY": "", "OPENAI_API_KEY": ""}
+        with log.open("w") as logfile:
+            proc = subprocess.Popen([sys.executable, str(REPO / "api_server.py")],
+                                    env=env, cwd=REPO, stdout=logfile,
+                                    stderr=subprocess.STDOUT)
+        base_url = f"http://127.0.0.1:{port}"
+        try:
+            _await_health(proc, base_url, log)
+            last_error = None
+            break
+        except RuntimeError as exc:
+            last_error = exc
+            exited = proc.poll() is not None
+            _stop(proc)
+            if not exited:  # a slow boot is not a port clash: do not retry it
+                raise
+    if last_error is not None:
+        raise last_error
     try:
-        _await_health(proc, base_url, log)
         for recipe in ("Window Chili", "Past Stew"):
             when = WINDOW_FACTS[recipe][0]
             made = requests.post(f"{base_url}/api/cooks", timeout=30, json={
@@ -268,8 +297,4 @@ def window_server(tmp_path_factory) -> LiveServer:
             assert made.status_code == 201, made.text
         yield LiveServer(base_url, vault, db, log)
     finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+        _stop(proc)

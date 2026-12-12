@@ -1108,11 +1108,18 @@ def plan_week_page():
 def _print_window_start():
     """The rolling print window's first day: ?start=YYYY-MM-DD, else today.
 
-    Raises ValueError on a malformed start.
+    Raises ValueError on a malformed start, or one whose seven-day window runs
+    past the last representable date (9999-12-31 would otherwise be an
+    OverflowError, a 500, once the window is built).
     """
     from lib.today import today
     raw = request.args.get('start')
-    return date.fromisoformat(raw) if raw else today()
+    start = date.fromisoformat(raw) if raw else today()
+    try:
+        start + timedelta(days=6)
+    except OverflowError as exc:
+        raise ValueError("start date too late") from exc
+    return start
 
 
 @app.route('/print/week', methods=['GET'])

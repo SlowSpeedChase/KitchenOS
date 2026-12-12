@@ -1446,6 +1446,12 @@ def test_print_week_bad_start_400(client):
     assert client.get('/print/week?start=nope').status_code == 400
 
 
+def test_print_week_start_at_the_last_date_is_400_not_500(client):
+    # 9999-12-31 parses, but its window would run past the calendar.
+    assert client.get('/print/week?start=9999-12-31').status_code == 400
+    assert client.get('/print/week.pdf?start=9999-12-31').status_code == 400
+
+
 def test_print_week_no_plan_in_window_404(client, tmp_vault):
     (tmp_vault / "Recipes").mkdir(parents=True, exist_ok=True)
     assert client.get('/print/week?start=2099-01-05').status_code == 404
