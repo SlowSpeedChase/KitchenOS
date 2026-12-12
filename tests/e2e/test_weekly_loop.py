@@ -126,6 +126,8 @@ def test_logged_cook_appears_on_the_week_board(live_server, page, page_errors):
     assert page_errors == [], f"planner raised: {page_errors}"
 
 
+@golden_step("GF-T5")
+@covers("/meal-planner", "/api/cooks/<int:cook_id>")
 def test_verdict_can_be_recorded_from_the_planner(live_server, page, page_errors):
     """One tap on the cook card records "make again" — the whole point.
 
