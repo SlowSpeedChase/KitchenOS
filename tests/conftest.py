@@ -157,3 +157,15 @@ def gold_kitchen(tmp_vault, tmp_db):
     """The fixed fake kitchen, built into this test's temp vault and DB."""
     from tests.gold import kitchen
     return kitchen.build()
+
+
+@pytest.fixture(autouse=True)
+def _apple_weeks_not_ended(monkeypatch):
+    """Fixture weeks (2026-W41 and later) stay current unless a test says so.
+
+    The ended-week auto-archive reads the real date; without this, fixed test
+    weeks would silently archive once the calendar passes them.
+    """
+    from datetime import date
+    from lib.apple_integration import service
+    monkeypatch.setattr(service, "_today", lambda: date(2026, 1, 1))

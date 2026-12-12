@@ -7,7 +7,7 @@ writer verifies per-object ownership and the exact title/fields hash at apply.
 from __future__ import annotations
 
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import json
 from threading import RLock
 from uuid import uuid4, uuid5, NAMESPACE_URL
@@ -26,6 +26,7 @@ from .models import (
     OwnedRemovalItem,
     OwnershipConflict,
     RevisionConflict,
+    ScopeRequest,
     SourceUnavailable,
     SyncReport,
     canonical_hash,
@@ -259,6 +260,30 @@ def _conflict(item, field, observation=None, *, conn=None):
         return ident
 
 
+def _today():
+    return date.today()
+
+
+def _week_ended(week):
+    year, number = (int(part) for part in week.split("-W"))
+    return _today() > date.fromisocalendar(year, number, 7)
+
+
+def _archive_ended(scope):
+    try:
+        return store.update_scope(
+            ScopeRequest(
+                domain=scope["domain"],
+                week=scope["week"],
+                destination_id=scope["destination_id"],
+                state="archived",
+                expected_revision=scope["revision"],
+            )
+        )
+    except (RevisionConflict, OwnershipConflict):
+        return None  # Changed concurrently; stays unavailable this pass.
+
+
 def _refresh():
     """Collect complete scopes before writing their journal snapshots."""
     sources = []
@@ -269,6 +294,12 @@ def _refresh():
         try:
             collected = ADAPTERS[scope["domain"]].collect(scope["week"])
         except SourceUnavailable:
+            if _week_ended(scope["week"]):
+                # A finished week whose source is gone can never sync again;
+                # left active it would block every completion indefinitely.
+                # Archive keeps its Apple items, exactly as a manual archive.
+                if _archive_ended(scope):
+                    continue
             unavailable.append((scope["domain"], scope["week"]))
             continue
         sources.extend(collected)

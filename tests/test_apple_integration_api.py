@@ -1420,3 +1420,40 @@ def test_remote_socket_cannot_spoof_loopback_bridge_owner(client, monkeypatch):
     )
     assert response.status_code == 403
     assert not client.get(BASE + "/status").json["connected"]
+
+
+def test_ended_week_with_unreadable_source_is_archived_not_unavailable(
+    client, monkeypatch
+):
+    from datetime import date
+    from lib.apple_integration import service
+
+    context = activate(client)
+    batch = work(client, context)
+    assert batch["operations"], "the week queued its export first"
+    (paths.shopping_lists_dir() / (WEEK + ".md")).unlink()
+    # WEEK (2026-W41) ended Sunday 2026-10-11.
+    monkeypatch.setattr(service, "_today", lambda: date(2026, 10, 12))
+    batch = work(client, context)
+    assert batch["report"]["unavailable"] == 0
+    assert batch["operations"] == []
+    scope = next(s for s in batch["scopes"] if s["week"] == WEEK)
+    assert scope["status"] == "archived" and scope["revision"] == 2
+    # Archiving keeps the exported identities; nothing is retired or deleted.
+    assert all(i.state == "active" for i in store.list_items(week=WEEK))
+
+
+def test_current_week_with_unreadable_source_stays_active_and_unavailable(
+    client, monkeypatch
+):
+    from datetime import date
+    from lib.apple_integration import service
+
+    context = activate(client)
+    (paths.shopping_lists_dir() / (WEEK + ".md")).unlink()
+    # Sunday of WEEK: the week has not ended yet.
+    monkeypatch.setattr(service, "_today", lambda: date(2026, 10, 11))
+    batch = work(client, context)
+    assert batch["report"]["unavailable"] == 1
+    scope = next(s for s in batch["scopes"] if s["week"] == WEEK)
+    assert scope["status"] == "active"
