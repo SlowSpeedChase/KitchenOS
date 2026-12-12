@@ -113,3 +113,18 @@ def test_start_moves_the_window_and_week_still_prints_a_whole_week(window_server
         == window_dates("2026-12-14")
 
     assert page.goto(window_server.url("/print/week?start=tomorrow")).status == 400
+
+
+@covers("/api/window")
+def test_api_window_matches_saved_data(window_server):
+    body = requests.get(window_server.url("/api/window?start=today"), timeout=10).json()
+    on_screen = [d["date"] for d in body["days"]]
+    window = set(window_dates(WINDOW_TODAY))
+    in_data = _saved_dates_in_window(window_server, window)
+    derived = [d["date"] for d in body["days"] if d["meals"]]
+    assert_same_window(WINDOW_TODAY, on_screen=on_screen, in_data=in_data, derived=derived)
+
+    placed = {m["name"]: d["date"] for d in body["days"] for m in d["meals"]}
+    assert placed == {"Window Chili": "2026-12-12", "Window Tacos": "2026-12-15"}
+    assert body["planned"] is True
+    assert body["week_sources"] == {"2026-W50": "ledger", "2026-W51": "links"}

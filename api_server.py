@@ -1106,20 +1106,13 @@ def plan_week_page():
 
 
 def _print_window_start():
-    """The rolling print window's first day: ?start=YYYY-MM-DD, else today.
+    """The rolling print window's first day: ?start=YYYY-MM-DD|today, else today.
 
     Raises ValueError on a malformed start, or one whose seven-day window runs
-    past the last representable date (9999-12-31 would otherwise be an
-    OverflowError, a 500, once the window is built).
+    past the last representable date (see lib.window_view.parse_start).
     """
-    from lib.today import today
-    raw = request.args.get('start')
-    start = date.fromisoformat(raw) if raw else today()
-    try:
-        start + timedelta(days=6)
-    except OverflowError as exc:
-        raise ValueError("start date too late") from exc
-    return start
+    from lib.window_view import parse_start
+    return parse_start(request.args.get('start'))
 
 
 @app.route('/print/week', methods=['GET'])
@@ -1163,6 +1156,20 @@ def print_week_page():
     body = print_week.render_packet_html(packet, base_url=base)
     html = _serve_page('print_week.html', [('<!--PACKET-->', body)])
     return html, 200, {'Content-Type': 'text/html'}
+
+
+@app.route('/api/window', methods=['GET'])
+@require_token
+def api_window():
+    """The rolling window as JSON: seven days from ?start= (YYYY-MM-DD|today),
+    default today. Read-only; every window page and tool reads this payload."""
+    from lib import window_view
+    try:
+        start = window_view.parse_start(request.args.get('start'))
+    except ValueError:
+        return jsonify({'error': "Invalid start (expected YYYY-MM-DD or 'today')"}), 400
+    return jsonify(window_view.window_payload(
+        start, paths.vault_root(), _resolve_recipes_dir()))
 
 
 def _packet_response(packet):

@@ -1479,3 +1479,38 @@ def test_print_pdf_default_start_follows_the_clock(client, monkeypatch):
     client.get("/print/week.pdf")
     assert seen["params"]["start"] == "2026-07-31"
     assert seen["filename"] == "KitchenOS Jul 31 - Aug 6, 2026.pdf"
+
+
+# ---- GET /api/window: the shared window read model ----
+
+def test_api_window_returns_seven_days(client, tmp_vault, tmp_db):
+    _rolling_plan(tmp_vault)
+    response = client.get('/api/window?start=2026-07-31')
+    assert response.status_code == 200
+    body = response.get_json()
+    assert body["planned"] is True
+    assert body["dates"][0] == "2026-07-31" and len(body["days"]) == 7
+    assert body["days"][0]["meals"][0]["name"] == "Beef Bowl"
+    assert body["days"][0]["week"] == "2026-W31"
+
+
+def test_api_window_defaults_to_today(client, tmp_vault, tmp_db, monkeypatch):
+    _rolling_plan(tmp_vault)
+    monkeypatch.setenv("KITCHENOS_TODAY", "2026-07-31")
+    assert client.get('/api/window').get_json()["start"] == "2026-07-31"
+    assert client.get('/api/window?start=today').get_json()["start"] == "2026-07-31"
+
+
+@pytest.mark.parametrize("start", ["tomorrow", "9999-12-31"])
+def test_api_window_bad_start_is_400_json(client, start):
+    response = client.get(f'/api/window?start={start}')
+    assert response.status_code == 400
+    assert "error" in response.get_json()
+
+
+def test_api_window_unplanned_is_200_and_not_planned(client, tmp_vault, tmp_db):
+    response = client.get('/api/window?start=2030-01-01')
+    assert response.status_code == 200
+    body = response.get_json()
+    assert body["planned"] is False
+    assert len(body["days"]) == 7 and all(d["meals"] == [] for d in body["days"])
