@@ -31,6 +31,25 @@ def _isolate_clock(monkeypatch):
     monkeypatch.delenv("KITCHENOS_TODAY", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _isolate_paid_api_keys(monkeypatch):
+    """No unit test inherits the developer's real paid-API keys.
+
+    Lazily built clients read the key on first use, so a test that blanks
+    only the client slot still dialed api.anthropic.com with the shell's key.
+    Tests that need a key set a fake one themselves, after this.
+    """
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    # These three build their client at import, before any fixture can blank
+    # the key, so a real one is already sitting in the slot. Tests that want a
+    # client patch in a mock themselves, after this.
+    from lib import food_resolver, meal_suggester, recipe_fit
+    monkeypatch.setattr(meal_suggester, "anthropic_client", None)
+    monkeypatch.setattr(recipe_fit, "anthropic_client", None)
+    monkeypatch.setattr(food_resolver, "_anthropic_client", None)
+
+
 @pytest.fixture
 def tmp_vault(monkeypatch):
     """Point the vault at a temp dir for the duration of a test."""
