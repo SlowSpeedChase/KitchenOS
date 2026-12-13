@@ -1366,14 +1366,21 @@ def test_the_record_round_trips_and_a_malformed_one_reads_as_none():
     from lib.living_list import _decode_record, _encode_record
 
     record = {"cooks": {"7": _beans(96.0), "9": {BEANS: {"value": None, "unit": None}}},
-              "days": {"2026-12-12": _beans(48.0)}}
+              "days": {"2026-12-12": _beans(48.0)},
+              "meta": {"7": {"date": "2026-12-12", "week": "2026-W50", "cooked": False},
+                       "9": {"date": None, "week": "2026-W50", "cooked": True}}}
     assert _decode_record(_encode_record(record)) == record
     encoded = _encode_record(record)
     assert encoded["ids"] == [BEANS] and encoded["cooks"]["7"] == [[0, 96.0, "tsp"]]
+    assert encoded["meta"]["9"] == [None, "2026-W50", 1]
+    # A record from before cook details were kept still reads, with none.
+    old = {k: v for k, v in encoded.items() if k != "meta"}
+    assert _decode_record(old) == {**record, "meta": {}}
     for bad in (None, [], {"cooks": {}, "days": {}}, {"ids": [], "cooks": [], "days": {}},
                 {"ids": [BEANS], "cooks": {"7": [[1, 1.0, "tsp"]]}, "days": {}},
                 {"ids": [BEANS], "cooks": {"7": [[0, "x", "tsp"]]}, "days": {}},
-                {"ids": [BEANS], "cooks": {"7": [[0, 1.0]]}, "days": {}}):
+                {"ids": [BEANS], "cooks": {"7": [[0, 1.0]]}, "days": {}},
+                {"ids": [], "cooks": {}, "days": {}, "meta": {"7": ["x", "W", 2]}}):
         assert _decode_record(bad) is None, bad
 
 
@@ -1385,13 +1392,14 @@ def test_a_roll_uses_stored_cooks_today_does_not_count_and_days_that_left(note):
     used, record = _roll_record(stored, today, TOMORROW, rolled=True, forget=False)
     # Tomorrow: cook 2 and today's markdown day left; cook 1 still counts.
     assert sorted(n[BEANS]["value"] for n in used) == [2, 4]
-    assert record == today
-    assert _roll_record(stored, today, TOMORROW, rolled=True, forget=True) == ([], today)
+    assert record == {**today, "meta": {}}
+    assert _roll_record(stored, today, TOMORROW, rolled=True, forget=True) == (
+        [], {**today, "meta": {}})
     save([], counted=stored)
     save([], today=TOMORROW, dropped={}, counted=today)
     from lib.shopping_note import _METADATA, _decode
     meta = _decode(_METADATA.search(content(note))[1])
-    assert _decode_record(meta["counted"]) == {"cooks": {"1": _beans(1)}, "days": {}}
+    assert _decode_record(meta["counted"]) == {"cooks": {"1": _beans(1)}, "days": {}, "meta": {}}
 
 
 def test_a_same_day_rebuild_keeps_a_stored_cook_today_no_longer_counts(note):
@@ -1401,7 +1409,8 @@ def test_a_same_day_rebuild_keeps_a_stored_cook_today_no_longer_counts(note):
     save([], counted={"cooks": {"1": _beans(96)}, "days": {}})
     save([], counted={"cooks": {}, "days": {}})
     meta = _decode(_METADATA.search(content(note))[1])
-    assert _decode_record(meta["counted"]) == {"cooks": {"1": _beans(96)}, "days": {}}
+    assert _decode_record(meta["counted"]) == {"cooks": {"1": _beans(96)}, "days": {},
+                                               "meta": {}}
 
 
 def test_a_save_without_a_record_stores_none(note):
@@ -1410,3 +1419,32 @@ def test_a_save_without_a_record_stores_none(note):
     save([], counted={"cooks": {"1": _beans(96)}, "days": {}})
     save([], counted=None)
     assert "counted" not in _decode(_METADATA.search(content(note))[1])
+
+
+def _meta_of(day, cooked=False, week="2026-W50"):
+    return {"date": day, "week": week, "cooked": cooked}
+
+
+def test_a_gone_cook_s_fate_decides_whether_it_was_used():
+    from lib.living_list import _roll_record
+
+    today = date(2026, 12, 14)  # a Monday; W50 ended yesterday
+    stored = {"cooks": {k: _beans(1) for k in "abcdefg"}, "days": {},
+              "meta": {"a": _meta_of("2026-12-16"),                    # future
+                       "b": _meta_of("2026-12-14"),                    # due today
+                       "c": _meta_of("2026-12-13"),                    # past due
+                       "d": _meta_of("2026-12-16", cooked=True),       # cooked early
+                       "e": _meta_of(None, week="2026-W51"),           # undated, current
+                       "f": _meta_of(None, week="2026-W50")}}          # undated, ended
+    # "g" has no details (an older record): the past-due branch.
+    counted = {"cooks": {}, "days": {}, "meta": {}}
+    used, record = _roll_record(stored, counted, today, rolled=True, forget=False,
+                                gone=set("abcdefg"))
+    assert len(used) == 4 and record["cooks"] == {}          # c, d, f, g used
+    # Same-day: the cancelled leave at once; the others wait for the roll.
+    _, record = _roll_record(stored, counted, today, rolled=False, forget=False,
+                             gone=set("abcdefg"))
+    assert sorted(record["cooks"]) == ["c", "d", "f", "g"]
+    # Still in the ledger: used, whatever its date.
+    used, _ = _roll_record(stored, counted, today, rolled=True, forget=False, gone=set())
+    assert len(used) == 7

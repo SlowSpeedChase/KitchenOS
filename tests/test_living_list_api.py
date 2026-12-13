@@ -1176,16 +1176,17 @@ def test_a_cook_deleted_after_its_date_counts_as_used(client, monkeypatch):
     assert _row(client, "dried beans") == ("2 cups dried beans", False)
 
 
-def test_a_cook_deleted_before_its_date_counts_as_used_and_over_asks(client, monkeypatch):
+def test_a_cook_deleted_before_its_date_is_cancelled_and_its_purchase_kept(
+        client, monkeypatch):
     gone = cook("Chili", W28, "2026-07-10")
     _generate_on(client, monkeypatch, TODAY)
     _tick(client, "dried beans")
     sl.delete_cook(gone["id"])
     cook("Chili", W28, "2026-07-12")
-    # The beans bought for Jul 10 were not eaten, but the list cannot tell a
-    # deleted meal from an eaten one: it asks again (pinned, accepted).
+    # Not yet due and never cooked: moved or cancelled, not eaten. The beans
+    # bought for Jul 10 cover Jul 12.
     _generate_on(client, monkeypatch, "2026-07-08")
-    assert _row(client, "dried beans") == ("2 cups dried beans", False)
+    assert _row(client, "dried beans") == ("2 cups dried beans", True)
 
 
 def test_a_cook_moved_out_of_the_window_counts_as_used(client, monkeypatch):
@@ -1230,9 +1231,9 @@ def test_a_week_switching_from_ledger_to_markdown(client, monkeypatch, vault):
     sl.delete_cook(only["id"])  # W28 falls back to its plan: Chili on Friday
     _generate_on(client, monkeypatch, TODAY)
     assert _row(client, "dried beans") == ("2 cups dried beans", True)
-    # Jul 8: the deleted cook counts as used, so Friday's beans are asked for.
+    # The deleted cook was not yet due: cancelled, so Friday is covered.
     _generate_on(client, monkeypatch, "2026-07-08")
-    assert _row(client, "dried beans") == ("2 cups dried beans", False)
+    assert _row(client, "dried beans") == ("2 cups dried beans", True)
 
 
 def test_no_stored_record_at_a_roll_forgets_purchases(client, monkeypatch):
@@ -1319,6 +1320,299 @@ def test_the_gap_does_not_count_a_stored_cook_again(client, monkeypatch):
     assert needs == {}
     _generate_on(client, monkeypatch, "2026-07-22")
     assert _row(client, "dried beans") == ("2 cups dried beans", False)
+
+
+# ---- a not-yet-due meal that disappears was moved or cancelled, not eaten -----
+
+@pytest.fixture
+def planner(client, monkeypatch):
+    """The planner's own routes, with the background work they start stubbed."""
+    monkeypatch.setattr(api_server, "_sync_shopping_list_async", lambda key: None)
+    monkeypatch.setattr(api_server, "_precompute_tasks_async", lambda week: None)
+    monkeypatch.setattr(api_server, "COOK_DEDUPE_WINDOW_S", 0.0)
+    from lib.today import today
+    monkeypatch.setattr(api_server, "_command_today", today)
+    return client
+
+
+def _week_of(day):
+    from datetime import date
+    y, w, _ = date.fromisoformat(day).isocalendar()
+    return f"{y}-W{w:02d}"
+
+
+def _add(client, recipe_name, day, meal="dinner"):
+    made = client.post("/api/cooks", json={"recipe": recipe_name, "week": _week_of(day),
+                                           "date": day, "meal": meal, "scale": 1.0})
+    assert made.status_code == 201, made.get_json()
+    return made.get_json()["id"]
+
+
+def _delete(client, cook_id):
+    assert client.delete(f"/api/cooks/{cook_id}").status_code == 200
+
+
+def _move_across_weeks(client, cook_id, day):
+    """The planner moves a meal to another week as delete + create."""
+    cook = sl.get_cook(cook_id)
+    _delete(client, cook_id)
+    return _add(client, cook["recipe"], day, cook["meal"] or "dinner")
+
+
+def _beans():
+    return _row_or_none("dried beans")
+
+
+def _row_or_none(needle):
+    from lib.shopping_note import parse_document
+    doc = parse_document(living_text())
+    return next(((r.text, r.completed) for r in doc.rows if needle in r.text), None)
+
+
+def _days(client, monkeypatch, expected):
+    """Roll day by day; each day the beans row (text, ticked) and what was bought."""
+    for day, (row, bought) in expected.items():
+        _generate_on(client, monkeypatch, day)
+        assert (_beans(), _bought_tsp("dried beans") if _beans() else None) == (row, bought), day
+
+
+def test_delete_and_re_add_in_two_rebuilds_keeps_the_purchase(planner, monkeypatch):
+    friday = _add(planner, "Chili", "2026-07-10")
+    _add(planner, "Chili", "2026-07-13")
+    _generate_on(planner, monkeypatch, TODAY)
+    _tick(planner, "dried beans")                    # 4 cups
+    _delete(planner, friday)
+    _generate_on(planner, monkeypatch, TODAY)
+    assert _beans() == ("2 cups dried beans", True)
+    _add(planner, "Chili", "2026-07-10")              # a new id, same meal
+    _days(planner, monkeypatch, {
+        TODAY: (("4 cups dried beans", True), 192.0),
+        "2026-07-08": (("4 cups dried beans", True), 192.0),
+        "2026-07-09": (("4 cups dried beans", True), 192.0),
+        "2026-07-10": (("4 cups dried beans", True), 192.0),
+        "2026-07-11": (("2 cups dried beans", True), 96.0),   # used once, now
+        "2026-07-12": (("2 cups dried beans", True), 96.0),
+        "2026-07-13": (("2 cups dried beans", True), 96.0),
+        "2026-07-14": (None, None),                            # all used: rule 3
+    })
+
+
+def test_delete_and_re_add_in_one_rebuild_keeps_the_purchase(planner, monkeypatch):
+    friday = _add(planner, "Chili", "2026-07-10")
+    _add(planner, "Chili", "2026-07-13")
+    _generate_on(planner, monkeypatch, TODAY)
+    _tick(planner, "dried beans")
+    _delete(planner, friday)
+    _add(planner, "Chili", "2026-07-10")
+    _days(planner, monkeypatch, {
+        "2026-07-08": (("4 cups dried beans", True), 192.0),
+        "2026-07-10": (("4 cups dried beans", True), 192.0),
+        "2026-07-11": (("2 cups dried beans", True), 96.0),
+        "2026-07-14": (None, None),
+    })
+
+
+def test_a_sunday_to_monday_move_stays_ticked_while_planned(planner, monkeypatch):
+    sunday = _add(planner, "Chili", "2026-07-12")
+    _generate_on(planner, monkeypatch, TODAY)
+    _tick(planner, "dried beans")
+    _move_across_weeks(planner, sunday, "2026-07-13")
+    _days(planner, monkeypatch, {
+        TODAY: (("2 cups dried beans", True), 96.0),
+        "2026-07-08": (("2 cups dried beans", True), 96.0),
+        "2026-07-09": (("2 cups dried beans", True), 96.0),
+        "2026-07-10": (("2 cups dried beans", True), 96.0),
+        "2026-07-11": (("2 cups dried beans", True), 96.0),
+        "2026-07-12": (("2 cups dried beans", True), 96.0),
+        "2026-07-13": (("2 cups dried beans", True), 96.0),
+        "2026-07-14": (None, None),                    # eaten Monday: used
+    })
+
+
+def test_a_move_across_two_weeks_is_not_used(planner, monkeypatch):
+    _add(planner, "Chili", "2026-07-10")
+    sunday = _add(planner, "Chili", "2026-07-12")
+    _generate_on(planner, monkeypatch, TODAY)
+    _tick(planner, "dried beans")                    # 4 cups
+    _move_across_weeks(planner, sunday, "2026-07-21")  # W28 -> W30
+    _days(planner, monkeypatch, {
+        TODAY: (("2 cups dried beans", True), 192.0),
+        "2026-07-08": (("2 cups dried beans", True), 192.0),
+        "2026-07-10": (("2 cups dried beans", True), 192.0),
+        "2026-07-11": (None, None),  # Friday used; nothing left needed: rule 3
+    })
+
+
+def test_a_cancelled_future_meal_leaves_its_ingredients_on_hand_for_a_later_need(
+        planner, monkeypatch):
+    _add(planner, "Chili", "2026-07-08")
+    friday = _add(planner, "Chili", "2026-07-10")
+    _generate_on(planner, monkeypatch, TODAY)
+    _tick(planner, "dried beans")                    # 4 cups
+    _delete(planner, friday)
+    _generate_on(planner, monkeypatch, TODAY)
+    assert _beans() == ("2 cups dried beans", True)
+    _add(planner, "Chili", "2026-07-12")             # intended: covered by what is on hand
+    _days(planner, monkeypatch, {
+        "2026-07-08": (("4 cups dried beans", True), 192.0),
+        "2026-07-09": (("2 cups dried beans", True), 96.0),
+    })
+
+
+def test_a_cancelled_future_meal_s_ticked_row_leaves_by_rule_3(planner, monkeypatch):
+    friday = _add(planner, "Chili", "2026-07-10")
+    _generate_on(planner, monkeypatch, TODAY)
+    _tick(planner, "dried beans")
+    _delete(planner, friday)
+    _days(planner, monkeypatch, {
+        TODAY: (("2 cups dried beans", True), None),   # no longer planned: kept as ticked
+        "2026-07-08": (None, None),
+    })
+
+
+def test_cooked_then_deleted_is_used(planner, monkeypatch):
+    friday = _add(planner, "Chili", "2026-07-10")
+    _generate_on(planner, monkeypatch, TODAY)
+    _tick(planner, "dried beans")
+    assert planner.patch(f"/api/cooks/{friday}",
+                         json={"cooked_at": "2026-07-07T19:00:00"}).status_code == 200
+    _generate_on(planner, monkeypatch, TODAY)        # the record sees it cooked
+    _delete(planner, friday)
+    _add(planner, "Chili", "2026-07-12")
+    _days(planner, monkeypatch, {"2026-07-08": (("2 cups dried beans", False), None)})
+
+
+def test_a_past_due_cook_deleted_is_used(planner, monkeypatch):
+    tuesday = _add(planner, "Chili", "2026-07-07")
+    _add(planner, "Chili", "2026-07-09")
+    _generate_on(planner, monkeypatch, TODAY)
+    _tick(planner, "dried beans")                    # 4 cups
+    _delete(planner, tuesday)                        # cleaned up on Jul 8, before the rebuild
+    _days(planner, monkeypatch, {"2026-07-08": (("2 cups dried beans", True), 96.0)})
+
+
+def test_an_undated_cook_deleted_while_its_week_is_current_is_cancelled(planner, monkeypatch):
+    undated = _undated_chili()["id"]
+    _add(planner, "Chili", "2026-07-12")
+    _generate_on(planner, monkeypatch, TODAY)
+    _tick(planner, "dried beans")                    # 4 cups
+    _delete(planner, undated)
+    _days(planner, monkeypatch, {"2026-07-08": (("2 cups dried beans", True), 192.0)})
+
+
+def test_an_undated_cook_deleted_after_its_week_ended_is_used(planner, monkeypatch):
+    undated = _undated_chili()["id"]
+    _add(planner, "Chili", "2026-07-14")
+    _generate_on(planner, monkeypatch, "2026-07-12")
+    _tick(planner, "dried beans")                    # 4 cups
+    _delete(planner, undated)                        # on Jul 13: W28 has ended
+    _days(planner, monkeypatch, {"2026-07-13": (("2 cups dried beans", True), 96.0)})
+
+
+def _remove_by_command(client, say):
+    body = client.post("/api/command", json={
+        "text": say, "context": {"screen": "planner", "week": W28}}).get_json()
+    if body["status"] == "confirm":
+        body = client.post(f"/api/command/{body['command_id']}/answer",
+                           json={"confirm": True}).get_json()
+    assert body["status"] == "done", body
+    return body["command_id"]
+
+
+def _undo(client, command_id):
+    assert client.post(f"/api/command/{command_id}/undo").get_json() == {"status": "undone"}
+
+
+def test_undo_of_a_delete_the_same_day_uses_nothing(planner, monkeypatch):
+    monkeypatch.setenv("KITCHENOS_NO_LLM", "1")
+    _add(planner, "Chili", "2026-07-10")
+    _add(planner, "Chili", "2026-07-12")
+    _generate_on(planner, monkeypatch, TODAY)
+    _tick(planner, "dried beans")
+    command = _remove_by_command(planner, "take the chili off friday")
+    _generate_on(planner, monkeypatch, TODAY)
+    assert _beans() == ("2 cups dried beans", True)
+    _undo(planner, command)                          # the same id comes back
+    _days(planner, monkeypatch, {
+        TODAY: (("4 cups dried beans", True), 192.0),
+        "2026-07-08": (("4 cups dried beans", True), 192.0),
+    })
+
+
+def test_undo_of_a_delete_after_a_roll_counts_it_again_and_uses_nothing(planner, monkeypatch):
+    monkeypatch.setenv("KITCHENOS_NO_LLM", "1")
+    _add(planner, "Chili", "2026-07-10")
+    _add(planner, "Chili", "2026-07-12")
+    _generate_on(planner, monkeypatch, TODAY)
+    _tick(planner, "dried beans")
+    command = _remove_by_command(planner, "take the chili off friday")
+    _generate_on(planner, monkeypatch, TODAY)        # cancelled: out of the record
+    _generate_on(planner, monkeypatch, "2026-07-08")
+    assert (_beans(), _bought_tsp("dried beans")) == (("2 cups dried beans", True), 192.0)
+    _undo(planner, command)
+    _days(planner, monkeypatch, {
+        "2026-07-08": (("4 cups dried beans", True), 192.0),
+        "2026-07-11": (("2 cups dried beans", True), 96.0),
+    })
+
+
+def test_a_cook_dragged_within_its_week_is_never_used_early(planner, monkeypatch):
+    _add(planner, "Chili", "2026-07-08")
+    friday = _add(planner, "Chili", "2026-07-10")
+    _generate_on(planner, monkeypatch, TODAY)
+    _tick(planner, "dried beans")
+    moved = planner.post(f"/api/cooks/{friday}/move", json={"date": "2026-07-12",
+                                                          "meal": "dinner"})
+    assert moved.status_code == 200, moved.get_json()
+    _days(planner, monkeypatch, {
+        "2026-07-08": (("4 cups dried beans", True), 192.0),
+        "2026-07-09": (("2 cups dried beans", True), 96.0),
+        "2026-07-12": (("2 cups dried beans", True), 96.0),
+        "2026-07-13": (None, None),
+    })
+
+
+def test_an_old_record_without_cook_details_uses_a_deleted_cook(planner, monkeypatch):
+    friday = _add(planner, "Chili", "2026-07-10")
+    _add(planner, "Chili", "2026-07-12")
+    _generate_on(planner, monkeypatch, TODAY)
+    _tick(planner, "dried beans")
+    _generate_on(planner, monkeypatch, TODAY)
+    _edit_meta(lambda meta: meta["counted"].pop("meta"))  # as eb4fd3c wrote it
+    _delete(planner, friday)
+    _days(planner, monkeypatch, {"2026-07-08": (("2 cups dried beans", True), 96.0)})
+
+
+def test_a_markdown_day_removed_after_shopping_is_carried_and_used_once_its_date_passes(
+        client, monkeypatch, vault):
+    plan = vault / "Meal Plans" / f"{W29}.md"
+    plan.write_text(_markdown_week(29, 13, {"Thursday"}))
+    _generate_on(client, monkeypatch, "2026-07-13")
+    _tick(client, "dried beans")
+    plan.write_text(_markdown_week(29, 13, {"Sunday"}))  # Thursday's Chili moved to Sunday
+    _days(client, monkeypatch, {
+        "2026-07-13": (("2 cups dried beans", True), 96.0),
+        "2026-07-14": (("2 cups dried beans", True), 96.0),
+        "2026-07-16": (("2 cups dried beans", True), 96.0),
+        "2026-07-17": (("2 cups dried beans", False), None),  # Thursday used, by date
+    })
+
+
+def test_a_hand_written_week_re_entered_as_cooks_is_used_twice_an_over_ask(
+        planner, monkeypatch, vault):
+    (vault / "Meal Plans" / f"{W29}.md").write_text(
+        _markdown_week(29, 13, {"Tuesday", "Saturday"}))
+    _generate_on(planner, monkeypatch, "2026-07-13")
+    _tick(planner, "dried beans")                    # 4 cups
+    # The first ledger write into W29 imports its plan as cooks.
+    _add(planner, "Salmon Bowl", "2026-07-15")
+    _generate_on(planner, monkeypatch, "2026-07-13")
+    assert _beans() == ("4 cups dried beans", True)
+    # Jul 15: Tuesday is used as a recorded day and again as the imported cook.
+    _days(planner, monkeypatch, {
+        "2026-07-14": (("4 cups dried beans", True), 192.0),
+        "2026-07-15": (("2 cups dried beans", False), None),
+    })
 
 
 # ---- a living note that is not UTF-8 still opens, flagged for its repair -------

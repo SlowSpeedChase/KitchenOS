@@ -2186,6 +2186,33 @@ def _living_gap_needs(day, today_cook_ids):
         return ALL_USED, old_start
 
 
+def _living_gone_cook_ids():
+    """Recorded cook ids no longer in the ledger. Never raises.
+
+    The living merge reads its record under the note lock and has no ledger
+    access; this tells it which recorded cooks were deleted. An id not named
+    here counts as still existing, so a failure (an empty set) only means
+    "used", never "cancelled".
+    """
+    from lib import inventory_db
+    from lib.living_list import stored_counted_cook_ids
+
+    try:
+        ids = [int(i) for i in (stored_counted_cook_ids() or ())]
+        if not ids:
+            return set()
+        conn = inventory_db.connect()
+        try:
+            found = {r[0] for r in conn.execute(
+                f"SELECT id FROM cooks WHERE id IN ({','.join('?' * len(ids))})", ids)}
+        finally:
+            conn.close()
+        return {str(i) for i in ids if i not in found}
+    except Exception:
+        app.logger.exception("living-list: recorded cooks unreadable; none cancelled")
+        return set()
+
+
 def _rebuild_living_list(use_pantry: bool = True):
     """Rebuild ``Next 7 Days.md`` for the window that starts today.
 
@@ -2219,7 +2246,8 @@ def _rebuild_living_list(use_pantry: bool = True):
     document = save_living_note(lines, inventory_matches, today=day,
                                 fallback_items=par_fallback_items(pantry),
                                 counted=counted, dropped_needs=dropped_needs,
-                                dropped_for=dropped_for)
+                                dropped_for=dropped_for,
+                                gone_cook_ids=_living_gone_cook_ids())
     return result, document
 
 

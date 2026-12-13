@@ -43,6 +43,11 @@ def _is_cooked(row) -> bool:
     return row["cooked_at"] is not None or row["make_again"] is not None
 
 
+#: The public name of the single "this was cooked" predicate (the living
+#: shopping list records it per cook).
+is_cooked = _is_cooked
+
+
 def cooked_recipe_names() -> set[str]:
     """Names of recipes the ledger has seen actually cooked."""
     conn = inventory_db.connect()

@@ -591,15 +591,19 @@ def generate_shopping_list_for_dates(dates, pantry: Optional[list[dict]] = None,
     planned weeks only) and ``source`` ("ledger", "links" or "mixed").
 
     ``contributions=True`` (the living list) adds ``contributions``:
-    ``{"cooks": {cook id: lines}, "days": {ISO date: lines}}``, the list lines
-    (before pantry) of each ledger cook counted and of each markdown day with
-    meals, from the same pass. Recipes are read once for all of them.
+    ``{"cooks": {cook id: lines}, "days": {ISO date: lines}, "meta": {cook id:
+    {"date", "week", "cooked"}}}``, the list lines (before pantry) of each
+    ledger cook counted and of each markdown day with meals, from the same
+    pass, and each counted cook's date (None if undated), ISO week and whether
+    it was cooked (``cook_history.is_cooked``). Recipes are read once.
     """
     from lib import serving_ledger
+    from lib.cook_history import is_cooked
     from lib.meal_plan_parser import parse_meal_plan, flatten_to_recipes
 
     wanted = {d.isoformat() for d in dates}
     sources: list[tuple[str, object, list]] = []  # ("cook", id | "day", date, pairs)
+    meta: dict = {}
     weeks = list(dict.fromkeys(
         f"{y}-W{w:02d}" for y, w, _ in (d.isocalendar() for d in dates)))
 
@@ -613,6 +617,8 @@ def generate_shopping_list_for_dates(dates, pantry: Optional[list[dict]] = None,
                 if _cook_counts_for_dates(c, wanted):
                     pair = (c["recipe"], float(c["scale"]))
                     sources.append(("cook", c["id"], [pair]))
+                    meta[c["id"]] = {"date": c.get("date"), "week": c["week"],
+                                     "cooked": is_cooked(c)}
                     pairs.append(pair)
             continue
         # Resolved per call, not via parse_week_string's import-time
@@ -648,7 +654,7 @@ def generate_shopping_list_for_dates(dates, pantry: Optional[list[dict]] = None,
     result["source"] = kinds.pop() if len(kinds) == 1 else "mixed"
     result["week_sources"] = week_sources
     if contributions:
-        out = {"cooks": {}, "days": {}}
+        out = {"cooks": {}, "days": {}, "meta": meta}
         for kind, key, source_pairs in sources:
             lines = _build_from_recipe_multipliers(source_pairs, load=load)["lines"]
             out["cooks" if kind == "cook" else "days"][key] = lines
