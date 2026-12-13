@@ -43,6 +43,31 @@ def _is_cooked(row) -> bool:
     return row["cooked_at"] is not None or row["make_again"] is not None
 
 
+#: The public name of the single "this was cooked" predicate.
+is_cooked = _is_cooked
+
+#: Placement destinations only food that was made can have: servings banked
+#: in the freezer or thrown away. A slot placement is a plan, not a fact.
+MADE_DESTINATIONS = ("freezer", "trash")
+
+
+def food_was_made(row, placements=()) -> bool:
+    """``is_cooked``, or a freezer or trash placement with servings in it.
+
+    Used by the living shopping list, which must tell a meal that was made
+    (its ingredients were used) from one that was only planned. Freezing the
+    rest of a cook does not set ``cooked_at``, but the frozen servings exist.
+    """
+    return is_cooked(row) or any(
+        p["destination"] in MADE_DESTINATIONS and (p["count"] or 0) > 0 for p in placements)
+
+
+def cook_details(row, placements=()) -> dict:
+    """``{"date", "week", "cooked"}`` of a cook, as the living list records it."""
+    return {"date": row["date"], "week": row["week"],
+            "cooked": food_was_made(row, placements)}
+
+
 def cooked_recipe_names() -> set[str]:
     """Names of recipes the ledger has seen actually cooked."""
     conn = inventory_db.connect()

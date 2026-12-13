@@ -19,7 +19,7 @@ from typing import Callable
 
 from lib import inventory_db as db, paths
 from lib.apple_integration.models import RevisionConflict
-from lib.safe_paths import parse_iso_week
+from lib.safe_paths import ROLLING_FILENAME, parse_iso_week
 
 _LOCKS: dict[str, threading.RLock] = {}
 _LOCKS_GUARD = threading.Lock()
@@ -45,6 +45,8 @@ def _known_path(path: Path) -> Path:
         "Meal Plans",
     }:
         raise ValueError("Unknown note path")
+    if relative.parts == ("Shopping Lists", ROLLING_FILENAME):
+        return path
     match = re.fullmatch(r"(\d{4}-W\d{2})(\.md|\.tasks\.json)", relative.name)
     if not match or (relative.parts[0] == "Shopping Lists" and match[2] != ".md"):
         raise ValueError("Unknown note path")

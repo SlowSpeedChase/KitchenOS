@@ -24,7 +24,7 @@ from lib.ingredient_aggregator import (
 from lib.ingredient_normalizer import normalize_name
 from lib.ingredient_parser import parse_ingredient_best
 from lib.note_mutation import content_hash, mutate_note
-from lib.safe_paths import shopping_list_path
+from lib.safe_paths import ROLLING, shopping_list_path
 
 _MARKER = re.compile(
     r"\s*<!-- kitchenos-item:((?:gen|manual):[A-Za-z0-9_-]{1,64}) -->\s*$"
@@ -193,7 +193,8 @@ def read_shopping_note(week: str) -> ShoppingDocument:
     return parse_document(path.read_bytes().decode("utf-8"))
 
 
-def _render(week, rows, snapshots, inventory_matches):
+def _render(week, rows, snapshots, inventory_matches, metadata=None):
+    """``metadata`` is the prior note's top level; keys other than rows survive."""
     from templates.shopping_list_template import generate_shopping_list_markdown
 
     return generate_shopping_list_markdown(
@@ -202,7 +203,7 @@ def _render(week, rows, snapshots, inventory_matches):
         inventory_matches=inventory_matches,
         generated_items=[r.text for r in rows if r.kind == "gen"],
         shopping_rows=rows,
-        shopping_metadata=_encode({"rows": snapshots}),
+        shopping_metadata=_encode({**(metadata or {}), "rows": snapshots}),
     )
 
 
@@ -230,6 +231,9 @@ def save_shopping_note(
         extract_legacy_manual_items,
     )
 
+    if week == ROLLING:
+        # The living list has its own merge, which never sets a conflict marker.
+        raise ValueError("The living list is saved by living_list.save_living_note")
     path = shopping_list_path(paths.shopping_lists_dir(), week)
     try:
         before = path.read_bytes().decode("utf-8")
@@ -418,7 +422,7 @@ def save_shopping_note(
                 if row.tag == FALLBACK_TAG:
                     snapshots[row.id].update(tag=row.tag, staple=staple_of.get(row.id))
         snapshots = {r.id: snapshots[r.id] for r in result}
-        return _render(week, result, snapshots, inventory_matches)
+        return _render(week, result, snapshots, inventory_matches, old.metadata)
 
     mutate_note(path, content_hash(before), transform, str(uuid4()))
     return read_shopping_note(week)
@@ -480,8 +484,15 @@ def add_manual_item(week: str, text: str) -> ShoppingRow:
         raise ValueError("Item text may not start with list or heading markup")
     path = shopping_list_path(paths.shopping_lists_dir(), week)
     if not path.exists():
-        document = save_shopping_note(week, [], [], selected_items=[text])
-        return next(r for r in document.rows if r.kind == "manual" and r.text == text)
+        if week == ROLLING:
+            from lib.living_list import create_empty_living_note
+
+            create_empty_living_note()
+        else:
+            document = save_shopping_note(week, [], [], selected_items=[text])
+            return next(
+                r for r in document.rows if r.kind == "manual" and r.text == text
+            )
 
     row_id = "manual:" + uuid4().hex
 
@@ -546,4 +557,28 @@ def set_completed(content: str, row_id: str, completed: bool) -> str:
         marker = _MARKER.search(line.rstrip("\r\n"))
         if marker and marker[1] == row_id:
             lines[index] = line[:3] + ("x" if completed else " ") + line[4:]
-    return "".join(lines)
+    out = "".join(lines)
+    # Living list only (weekly notes never carry window_start): an untick
+    # means nothing was bought, so a stale "bought" must not cover a later
+    # tick. A reopened row keeps it: its extra is computed from it.
+    snapshot = doc.metadata.get("rows", {}).get(row_id, {})
+    if (
+        not completed
+        and "window_start" in doc.metadata
+        and not snapshot.get("reopened")
+        and ("bought" in snapshot or "bought_text" in snapshot)
+    ):
+        cleared = {
+            k: v for k, v in snapshot.items() if k not in ("bought", "bought_text")
+        }
+        metadata = {
+            **doc.metadata,
+            "rows": {**doc.metadata["rows"], row_id: cleared},
+        }
+        match = _METADATA.search(out)
+        out = (
+            out[: match.start()]
+            + f"<!-- kitchenos-shopping-v3:{_encode(metadata)} -->"
+            + out[match.end() :]
+        )
+    return out

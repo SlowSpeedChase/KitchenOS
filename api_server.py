@@ -58,7 +58,9 @@ from lib.nutrition_engine import calculate_recipe_nutrition
 from lib import nutrition_store
 from lib import cook_sweep, meal_loader, pantry as pantry_module, paths, task_extractor
 from lib.browser_handoff import BrowserHandoffStore, CapacityExceeded, COOKIE_TTL
-from lib.safe_paths import contained_markdown, parse_iso_week, shopping_list_path
+from lib.safe_paths import (
+    ROLLING, contained_markdown, parse_iso_week, parse_list_key, shopping_list_path,
+)
 from lib.serving_ledger import MEALS as SLOT_VOCAB
 from recipe_sources import parse_recipe_from_text
 
@@ -1562,7 +1564,8 @@ def generate_shopping_list_endpoint():
         return jsonify({'success': False, 'error': 'No week provided'}), 400
 
     try:
-        week = parse_iso_week(week)
+        # The field carries a list key: "rolling" or an ISO week.
+        week = ROLLING if week == ROLLING else parse_iso_week(week)
         filepath = shopping_list_path(SHOPPING_LISTS_PATH, week)
     except ValueError as exc:
         return jsonify({'success': False, 'error': str(exc)}), 400
@@ -1588,7 +1591,14 @@ def generate_shopping_list_endpoint():
     fallback_items = [row for row in document.rows if row.tag == 'fallback']
     manual_items = [row for row in document.rows if row.kind == 'manual' and row.tag != 'fallback']
 
+    living = {}
+    if week == ROLLING:
+        from lib.living_list import living_meta
+        living = {k: v for k, v in _living_window_fields(
+            living_meta(document)['window_start']).items() if k != 'stale'}
+
     return jsonify({
+        **living,
         'success': True,
         'file': f"Shopping Lists/{filename}",
         'item_count': len(all_items),
@@ -1621,6 +1631,11 @@ def send_to_reminders_endpoint():
 
     if not week:
         return jsonify({'success': False, 'error': 'No week provided'}), 400
+
+    if week == ROLLING:
+        return jsonify({'success': False, 'error': (
+            "The next-7-days list can't be sent to Reminders yet; "
+            "a later release adds it.")}), 400
 
     try:
         week = parse_iso_week(week)
@@ -2055,6 +2070,8 @@ def _rebuild_shopping_list(week: str, use_pantry: bool = True):
 
     from lib.par_staples import fallback_items as par_fallback_items
 
+    if week == ROLLING:
+        return _rebuild_living_list(use_pantry)
     pantry = pantry_module.load_pantry() if use_pantry else None
     result = generate_shopping_list(week, pantry=pantry)
     if not result['success']:
@@ -2067,6 +2084,162 @@ def _rebuild_shopping_list(week: str, use_pantry: bool = True):
         week, lines, inventory_matches,
         selected_items=None if lines else result.get('purchase_items', result['items']),
         fallback_items=par_fallback_items(pantry))
+    return result, document
+
+
+def _living_note_exists() -> bool:
+    return shopping_list_path(paths.shopping_lists_dir(), ROLLING).is_file()
+
+
+#: A note last built longer ago than this is not accounted day by day: its
+#: remembered purchases are forgotten (``living_list.ALL_USED``).
+_LIVING_DROP_MAX_DAYS = 30
+
+
+def _living_gap_dates(old_start, day):
+    """The days that left the window without ever being in a stored one.
+
+    Every date from ``old_start + 7`` up to the day before ``day``: the
+    stored record covers the old window, and only days after it need reading
+    from the plan. None when the day did not roll (no stored start, or the
+    same day); ``[]`` when there is no such day (or the clock went back);
+    ``living_list.ALL_USED`` when the start is unparseable or more than
+    _LIVING_DROP_MAX_DAYS back.
+    """
+    from datetime import date as _date, timedelta as _timedelta
+    from lib.living_list import ALL_USED
+
+    if old_start is None or old_start == day.isoformat():
+        return None
+    try:
+        old = _date.fromisoformat(old_start)
+    except (TypeError, ValueError):
+        return ALL_USED
+    gap = (day - old).days
+    if gap > _LIVING_DROP_MAX_DAYS:
+        return ALL_USED
+    return [old + _timedelta(days=i) for i in range(7, max(gap, 7))]
+
+
+def _living_gap_needs(day, today_cook_ids):
+    """``(dropped_needs, dropped_for)`` for the rebuild at ``day``. Never raises.
+
+    The stored record (read by the merge under the note lock) covers the old
+    window; this covers the gap days after it (``_living_gap_dates``), read
+    from today's plan: every ledger cook they count that is neither in the
+    stored record nor counted today, and every markdown day with meals.
+    ``dropped_for`` is the stored start these were computed for; the merge
+    checks it again under the lock. ``{}`` when there are no gap days or
+    nothing was planned on them; ``ALL_USED`` when the use cannot be computed
+    (no stored record, a failed build, an exception): what was bought is
+    forgotten. None when the day did not roll.
+    """
+    from lib.living_list import (ALL_USED, _sum_needs, record_from_contributions,
+                                 stored_counted_cook_ids, stored_window_start)
+    from lib import shopping_list_generator as generator
+
+    try:
+        old_start = stored_window_start()
+    except Exception:
+        app.logger.exception("living-list start unreadable; forgetting purchases")
+        return ALL_USED, None
+    try:
+        dates = _living_gap_dates(old_start, day)
+        if dates is None or dates is ALL_USED:
+            return dates, old_start
+        if not dates:
+            return {}, old_start
+        stored_ids = stored_counted_cook_ids()
+        if stored_ids is None:
+            return ALL_USED, old_start
+        result = generator.generate_shopping_list_for_dates(dates, None, contributions=True)
+        if not result.get('success'):
+            if result.get('week_sources'):
+                app.logger.warning("living-list gap use unknown: %s", result.get('error'))
+                return ALL_USED, old_start
+            return {}, old_start
+        gap = record_from_contributions(result['contributions'])
+        skip = set(stored_ids) | {str(i) for i in today_cook_ids}
+        return _sum_needs([n for k, n in gap['cooks'].items() if k not in skip]
+                          + list(gap['days'].values())), old_start
+    except Exception:
+        app.logger.exception("living-list gap use unknown; forgetting purchases")
+        return ALL_USED, old_start
+
+
+def _living_recorded_cooks():
+    """What the ledger says now about each cook in the living note's record.
+
+    ``{id: details}`` for a recorded cook that still exists
+    (``cook_history.cook_details``: date, week, made), ``{id: None}`` for one
+    that is gone. The living merge reads its record under the note lock and
+    has no ledger access; an id it does not find here counts as still
+    existing with the details it recorded, so a failure (``{}``) only ever
+    means "used", never "cancelled". Never raises.
+    """
+    from lib import inventory_db
+    from lib.cook_history import cook_details
+    from lib.living_list import stored_counted_cook_ids
+
+    try:
+        ids = [int(i) for i in (stored_counted_cook_ids() or ())]
+        if not ids:
+            return {}
+        marks = ",".join("?" * len(ids))
+        conn = inventory_db.connect()
+        try:
+            rows = {r["id"]: r for r in conn.execute(
+                f"SELECT id, date, week, cooked_at, make_again FROM cooks WHERE id IN ({marks})",
+                ids)}
+            placements: dict = {}
+            for p in conn.execute(
+                    f"SELECT cook_id, destination, count FROM placements WHERE cook_id IN ({marks})",
+                    ids):
+                placements.setdefault(p["cook_id"], []).append(p)
+        finally:
+            conn.close()
+        return {str(i): cook_details(rows[i], placements.get(i, ())) if i in rows else None
+                for i in ids}
+    except Exception:
+        app.logger.exception("living-list: recorded cooks unreadable; none cancelled")
+        return {}
+
+
+def _rebuild_living_list(use_pantry: bool = True):
+    """Rebuild ``Next 7 Days.md`` for the window that starts today.
+
+    Same return contract as ``_rebuild_shopping_list``. A generator failure
+    never clears rows. The one exception is "no week in the window has any
+    plan" while the note exists: that is a real empty plan, so the note is
+    rebuilt with no generated lines (ticked rows wait for the day roll).
+    """
+    from lib.par_staples import fallback_items as par_fallback_items
+    from lib.living_list import record_from_contributions, save_living_note
+    from lib.print_week import window_dates
+    from lib import shopping_list_generator as generator
+    from lib.today import today
+
+    pantry = pantry_module.load_pantry() if use_pantry else None
+    day = today()
+    result = generator.generate_shopping_list_for_dates(
+        window_dates(day), pantry, contributions=True)
+    # Internal: what today's window counted, remembered in the note so the
+    # next roll knows what was used.
+    counted = record_from_contributions(result.pop('contributions', None))
+    dropped_needs, dropped_for = _living_gap_needs(day, set(counted['cooks']))
+    if not result['success']:
+        if result.get('week_sources') or not _living_note_exists():
+            return result, None
+        result = {**result, 'success': True, 'lines': [], 'inventory_matches': [],
+                  'recipes': [], 'items': [], 'warnings': [result.get('error') or
+                                                           'No meal plan covers these dates']}
+    lines = result.get('lines') or []
+    inventory_matches = result.get('inventory_matches', []) if use_pantry else []
+    document = save_living_note(lines, inventory_matches, today=day,
+                                fallback_items=par_fallback_items(pantry),
+                                counted=counted, dropped_needs=dropped_needs,
+                                dropped_for=dropped_for,
+                                recorded_cooks=_living_recorded_cooks())
     return result, document
 
 
@@ -2087,6 +2260,9 @@ def _sync_shopping_list_once(week: str):
     from lib.apple_integration.models import RevisionConflict
     from lib.shopping_note import save_shopping_note
 
+    if week == ROLLING:
+        _sync_living_list_once()
+        return
     try:
         result, document = _rebuild_shopping_list(week)
         if document is None:
@@ -2103,8 +2279,36 @@ def _sync_shopping_list_once(week: str):
         app.logger.exception("shopping auto-sync failed for %s", week)
 
 
+def _sync_living_list_once():
+    """Rebuild the living note after a plan change. Never raises, never creates it.
+
+    A held ``RevisionConflict`` is retried once; a second one is logged and
+    left for the next plan change or the Regenerate button.
+    """
+    from lib.apple_integration.models import RevisionConflict
+
+    try:
+        for attempt in range(2):
+            if not _living_note_exists():
+                return
+            try:
+                result, document = _rebuild_shopping_list(ROLLING)
+            except RevisionConflict as exc:
+                if attempt:
+                    app.logger.warning("living-list auto-sync held: %s", exc)
+                continue
+            if document is None:
+                app.logger.info("living-list auto-sync skipped: %s", result.get('error'))
+            return
+    except Exception:
+        app.logger.exception("living-list auto-sync failed")
+
+
 def _sync_shopping_list_async(week: str):
     """Rebuild the week's shopping list off the request thread after a plan change.
+
+    ``week`` is an ISO week or ``"rolling"`` (the living list); the two kinds of
+    key never collide, so each coalesces on its own.
 
     Coalesced per week: a burst of planner drags runs at most one rebuild at a
     time, and a change that lands mid-rebuild queues exactly one more pass, so
@@ -2129,9 +2333,28 @@ def _sync_shopping_list_async(week: str):
     threading.Thread(target=run, name=f"shopping-sync-{week}", daemon=True).start()
 
 
+def _touches_living_window(weeks) -> bool:
+    """Whether any of ``weeks`` overlaps today's window and the living note exists."""
+    try:
+        from lib.print_week import window_dates
+        from lib.today import today
+
+        if not _living_note_exists():
+            return False
+        covered = {f"{y}-W{w:02d}" for y, w, _ in
+                   (d.isocalendar() for d in window_dates(today()))}
+        return any(w in covered for w in weeks)
+    except Exception:
+        app.logger.exception("living-list trigger check failed")
+        return False
+
+
 def _regen_weeks(*weeks):
     from lib import week_view
-    for wk in {w for w in weeks if w}:
+    weeks = {w for w in weeks if w}
+    if _touches_living_window(weeks):
+        _sync_shopping_list_async(ROLLING)
+    for wk in weeks:
         try:
             week_view.write_week_markdown(wk)
         except Exception as e:
@@ -3505,6 +3728,84 @@ def current_meal_plan_page():
         {'Content-Type': 'text/html'}
 
 
+def _current_living_shopping_list(raw_start):
+    """The living list page: ``Shopping Lists/Next 7 Days.md``, always from today.
+
+    A GET never writes. A stale note is shown as it is, flagged for the page's
+    script, which asks for one rebuild through ``/generate-shopping-list``.
+    """
+    from datetime import date as _d
+    from lib import note_view
+    from lib.living_list import living_meta
+    from lib.shopping_note import parse_document
+    from lib.today import today
+
+    start, bad = _window_start_or_error(raw_start)
+    if bad:
+        return bad
+    now = today()
+    if start != now:
+        return error_page("The living list always starts today."), 400
+
+    path = shopping_list_path(paths.shopping_lists_dir(), ROLLING)
+    window_start = None
+    body = ('<p class="empty">No list for the next 7 days yet.</p>'
+            f'<button class="gen" data-week="{ROLLING}">Build the list</button>')
+    stale = False
+    stale_line = ''
+    obsidian = ''
+    try:
+        if path.is_file():
+            raw = path.read_bytes()
+            try:
+                text = raw.decode('utf-8')
+                damaged = False
+            except UnicodeDecodeError:
+                # Not UTF-8: show what decodes and let the one rebuild repair
+                # it (the rebuild sets the raw bytes aside first).
+                text = raw.decode('utf-8', 'replace')
+                damaged = True
+            try:
+                window_start = living_meta(parse_document(text))["window_start"]
+            except RuntimeError:
+                # A hand edit the strict parser refuses (a duplicated row id, a
+                # broken marker). The renderer is text-based, so the note still
+                # shows; the page's one rebuild salvages it. Nothing is written.
+                damaged = True
+            stale = damaged or window_start != now.isoformat()
+            body = note_view.render(text)
+            if stale:
+                built = (f"Built for {_d.fromisoformat(window_start).strftime('%b %-d')}."
+                         if window_start else "Built for an earlier day.")
+                what = ("This list needs repairing and is being rebuilt…" if damaged
+                        else "Updating the list…")
+                stale_line = (f'<p class="msg" id="stale-note" role="status">{escape(built)} '
+                              f'{what}</p>')
+            encoded = quote(f"Shopping Lists/{path.stem}", safe='')
+            obsidian = (f'<a href="obsidian://open?vault={paths.vault_root().name}'
+                        f'&file={encoded}">Open in Obsidian ›</a>')
+    except (OSError, UnicodeError, ValueError):
+        app.logger.exception("living shopping list unreadable")
+        return error_page("The next-7-days list could not be read."), 503
+
+    label = _living_window_fields(window_start)["label"] if stale else \
+        _living_window_fields(now.isoformat())["label"]
+    nav = "<div class='weeknav'><a href='/current/shopping-list'>Whole week</a></div>"
+    wrapped = (f'<div id="living" data-list="{ROLLING}" data-today="{now.isoformat()}" '
+               f'data-window-start="{escape(window_start or "")}" '
+               f'data-stale="{"true" if stale else "false"}">'
+               f'{nav}{stale_line}{body}</div>')
+    html = _serve_page('note_view.html', [
+        ('<!--TITLE-->', 'Next 7 days'),
+        ('<!--SUB-->', str(escape(label))),
+        ('<!--BODY-->', wrapped),
+        ('<!--OBSIDIAN-->', obsidian),
+        # No week: the key is not an ISO week, and no command acts on it.
+        ('/*KO_CONTEXT*/{"screen": "other"}', '{"screen": "shopping"}'),
+    ])
+    return html, 200, {'Content-Type': 'text/html'}
+
+
 @app.route('/current/shopping-list', methods=['GET'])
 def current_shopping_list_page():
     """This week's shopping list, rendered for a phone — and generatable from it.
@@ -3512,14 +3813,21 @@ def current_shopping_list_page():
     The only trigger for generating a list was an Obsidian ``kitchenos://``
     button backed by a macOS helper app that no longer exists, so this gives the
     workflow its first trigger that works from the device you shop with.
+
+    ``?start=today`` shows the living next-7-days list instead.
     """
+    raw_start = request.args.get('start')
+    if raw_start is not None:
+        return _current_living_shopping_list(raw_start)
     week = _current_week(request.args.get('week'))
     if not week:
         return error_page("Invalid week format (expected YYYY-WNN)"), 400
     empty = ('<p class="empty">No shopping list for this week yet.</p>'
              f'<button class="gen" data-week="{week}">Generate shopping list</button>')
+    window_link = ("<div class='weeknav'>"
+                   "<a href='/current/shopping-list?start=today'>Next 7 days</a></div>")
     return _render_note_page('Shopping Lists', week, 'Shopping list', empty,
-                             screen="shopping"), 200, \
+                             screen="shopping", lead_html=window_link), 200, \
         {'Content-Type': 'text/html'}
 
 
@@ -3732,11 +4040,35 @@ def api_pantry_put():
 def _saved_shopping_payload(week):
     from lib.shopping_note import read_shopping_note
     document = read_shopping_note(week)
-    return {"week": week, "content_hash": document.content_hash,
-            "rows": [{"id": row.id, "text": row.text, "completed": row.completed,
-                      "tag": row.tag,
-                      "issue": document.issues.get(row.id) or ("identity_missing" if not row.id else None)}
-                     for row in document.rows]}
+    payload = {"week": week, "content_hash": document.content_hash,
+               "rows": [{"id": row.id, "text": row.text, "completed": row.completed,
+                         "tag": row.tag,
+                         "issue": document.issues.get(row.id) or ("identity_missing" if not row.id else None)}
+                        for row in document.rows]}
+    if week == ROLLING:
+        from lib.living_list import living_meta
+        payload.update(_living_window_fields(living_meta(document)["window_start"]))
+    return payload
+
+
+def _living_window_fields(window_start):
+    """``window_start`` and the label of the window that started then; ``stale``
+    says it is not today's window. A note with no start date is stale."""
+    from datetime import date as _d
+    from lib.print_week import format_window_label, window_dates
+    from lib.today import today
+
+    now = today()
+    start = _d.fromisoformat(window_start) if window_start else None
+    return {"window_start": window_start,
+            "label": format_window_label(window_dates(start or now)),
+            "stale": start != now}
+
+
+def _no_saved_list_message(key):
+    if key == "rolling":
+        return "the next-7-days list has not been built yet"
+    return "No saved shopping list for this week"
 
 
 @app.route('/api/shopping-list/saved/<week>', methods=['GET'])
@@ -3744,11 +4076,11 @@ def _saved_shopping_payload(week):
 def api_saved_shopping_get(week):
     from lib.apple_integration.models import RevisionConflict
     try:
-        return jsonify(_saved_shopping_payload(parse_iso_week(week)))
+        return jsonify(_saved_shopping_payload(parse_list_key(week)))
     except ValueError as exc:
         return jsonify(error=str(exc)), 400
     except FileNotFoundError:
-        return jsonify(error="No saved shopping list for this week"), 404
+        return jsonify(error=_no_saved_list_message(week)), 404
     except RevisionConflict as exc:
         return jsonify(error=str(exc)), 409
     except (OSError, UnicodeError):
@@ -3767,7 +4099,7 @@ def api_saved_shopping_completion(week):
     if not isinstance(data, dict) or set(data) != {'row_id', 'completed', 'expected_hash', 'operation_id'}:
         return jsonify(error="row_id, completed, expected_hash and operation_id required"), 400
     try:
-        week = parse_iso_week(week)
+        week = parse_list_key(week)
         if (type(data['completed']) is not bool or not isinstance(data['row_id'], str)
                 or not re.fullmatch(r'(gen|manual):[A-Za-z0-9_-]{1,64}', data['row_id'])
                 or not isinstance(data['expected_hash'], str)
@@ -3777,7 +4109,7 @@ def api_saved_shopping_completion(week):
         operation = str(UUID(data['operation_id']))
         path = shopping_list_path(paths.shopping_lists_dir(), week)
         if not path.is_file():
-            return jsonify(error="No saved shopping list for this week"), 404
+            return jsonify(error=_no_saved_list_message(week)), 404
         mutate_note(path, data['expected_hash'],
                     lambda text: set_completed(text, data['row_id'], data['completed']), operation)
         return jsonify(_saved_shopping_payload(week))
@@ -3804,7 +4136,7 @@ def api_saved_shopping_add_item(week):
     if not isinstance(data, dict) or set(data) != {'text'} or not isinstance(data['text'], str):
         return jsonify(error="text required"), 400
     try:
-        week = parse_iso_week(week)
+        week = parse_list_key(week)
         row = add_manual_item(week, data['text'])
         payload = _saved_shopping_payload(week)
     except ValueError as exc:
@@ -3842,13 +4174,20 @@ def api_shopping_list_preview():
     data = request.get_json(force=True, silent=True) or {}
     week = data.get("week")
     try:
-        week = parse_iso_week(week)
+        week = ROLLING if week == ROLLING else parse_iso_week(week)
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     from lib.par_staples import below_par
     pantry = pantry_module.load_pantry()
     use_pantry = data.get("use_pantry", True)
-    result = generate_shopping_list(week, pantry=pantry if use_pantry else None)
+    if week == ROLLING:
+        from lib import shopping_list_generator as generator
+        from lib.print_week import window_dates
+        from lib.today import today
+        result = generator.generate_shopping_list_for_dates(
+            window_dates(today()), pantry if use_pantry else None)
+    else:
+        result = generate_shopping_list(week, pantry=pantry if use_pantry else None)
     if use_pantry and isinstance(result, dict):
         # What a save would add as "fallback" rows; preview never writes.
         try:
@@ -3858,6 +4197,9 @@ def api_shopping_list_preview():
                 for s in below_par(pantry)]
         except Exception:
             app.logger.exception("Par staples unavailable for preview")
+    if week == ROLLING and isinstance(result, dict):
+        fields = _living_window_fields(today().isoformat())
+        result["window_start"], result["label"] = fields["window_start"], fields["label"]
     return jsonify(result)
 
 
@@ -3866,6 +4208,10 @@ def api_shopping_list_preview():
 def api_shopping_list_confirm():
     data = request.get_json(force=True, silent=True) or {}
     week = data.get("week")
+    if week == ROLLING:
+        return jsonify({"error": (
+            "The next-7-days list can't be confirmed yet; "
+            "a later release adds buying from it.")}), 400
     items = data.get("items_to_buy")
     # A client that omits the key (the iOS app) gets the freshly generated
     # sections; the planner sends its own list and keeps it.

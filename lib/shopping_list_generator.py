@@ -3,6 +3,7 @@
 Core logic extracted from shopping_list.py for API use.
 """
 
+import copy
 import base64
 import json
 import re
@@ -20,7 +21,7 @@ from lib.ingredient_parser import parse_ingredient_best
 from lib.shopping_identity import shopping_identity
 from lib import meal_loader, paths
 from lib.meal_plan_parser import sub_multiplier
-from lib.safe_paths import shopping_list_path
+from lib.safe_paths import parse_iso_week, shopping_list_path
 
 # Configuration
 OBSIDIAN_VAULT = paths.vault_root()
@@ -442,13 +443,17 @@ def generate_shopping_list_from_path(meal_plan_path: Path, pantry: Optional[list
 
 
 def _build_from_recipe_multipliers(pairs: list[tuple[str, float]],
-                                   pantry: Optional[list[dict]] = None) -> dict:
-    """Shared assembly: (recipe, multiplier) pairs → aggregated list dict."""
+                                   pantry: Optional[list[dict]] = None,
+                                   load=None) -> dict:
+    """Shared assembly: (recipe, multiplier) pairs → aggregated list dict.
+
+    ``load`` replaces ``load_recipe_ingredients`` (a memo shared by several
+    builds over the same recipes)."""
     all_ingredients = []
     loaded_recipes = []
     warnings = []
     for name, mult in pairs:
-        ingredients, warning = load_recipe_ingredients(name)
+        ingredients, warning = (load or load_recipe_ingredients)(name)
         if warning:
             warnings.append(warning)
         if ingredients:
@@ -563,7 +568,8 @@ def _cook_counts_for_dates(cook: dict, wanted: set) -> bool:
     return not slot_dates or any(d in wanted for d in slot_dates)
 
 
-def generate_shopping_list_for_dates(dates, pantry: Optional[list[dict]] = None) -> dict:
+def generate_shopping_list_for_dates(dates, pantry: Optional[list[dict]] = None,
+                                     contributions: bool = False) -> dict:
     """Shopping list for an arbitrary run of dates — the rolling print window.
 
     "Today + 6" usually spans two ISO weeks, and each week keeps its own model:
@@ -583,11 +589,21 @@ def generate_shopping_list_for_dates(dates, pantry: Optional[list[dict]] = None)
 
     Returns the usual list dict plus ``week_sources`` ({week: "ledger"|"links"},
     planned weeks only) and ``source`` ("ledger", "links" or "mixed").
+
+    ``contributions=True`` (the living list) adds ``contributions``:
+    ``{"cooks": {cook id: lines}, "days": {ISO date: lines}, "meta": {cook id:
+    {"date", "week", "cooked"}}}``, the list lines (before pantry) of each
+    ledger cook counted and of each markdown day with meals, from the same
+    pass, and each counted cook's date (None if undated), ISO week and whether
+    it was made (``cook_history.food_was_made``). Recipes are read once.
     """
     from lib import serving_ledger
+    from lib.cook_history import cook_details
     from lib.meal_plan_parser import parse_meal_plan, flatten_to_recipes
 
     wanted = {d.isoformat() for d in dates}
+    sources: list[tuple[str, object, list]] = []  # ("cook", id | "day", date, pairs)
+    meta: dict = {}
     weeks = list(dict.fromkeys(
         f"{y}-W{w:02d}" for y, w, _ in (d.isocalendar() for d in dates)))
 
@@ -597,8 +613,12 @@ def generate_shopping_list_for_dates(dates, pantry: Optional[list[dict]] = None)
         cooks = serving_ledger.cooks_for_week(week)
         if cooks or serving_ledger.placements_for_week(week):
             week_sources[week] = "ledger"
-            pairs += [(c["recipe"], float(c["scale"])) for c in cooks
-                      if _cook_counts_for_dates(c, wanted)]
+            for c in cooks:
+                if _cook_counts_for_dates(c, wanted):
+                    pair = (c["recipe"], float(c["scale"]))
+                    sources.append(("cook", c["id"], [pair]))
+                    meta[c["id"]] = cook_details(c, c.get("placements") or ())
+                    pairs.append(pair)
             continue
         # Resolved per call, not via parse_week_string's import-time
         # MEAL_PLANS_PATH, so a vault override is honoured.
@@ -611,17 +631,33 @@ def generate_shopping_list_for_dates(dates, pantry: Optional[list[dict]] = None)
                                    all_entries=True):
             if day["date"].isoformat() not in wanted:
                 continue
-            for slot in ("breakfast", "lunch", "snack", "dinner"):
-                pairs += [(e.name, float(e.servings))
-                          for e in flatten_to_recipes(day[slot])]
+            day_pairs = [(e.name, float(e.servings))
+                         for slot in ("breakfast", "lunch", "snack", "dinner")
+                         for e in flatten_to_recipes(day[slot])]
+            if day_pairs:
+                sources.append(("day", day["date"].isoformat(), day_pairs))
+            pairs += day_pairs
 
     if not week_sources:
         return {"success": False, "error": "No meal plan covers these dates",
                 "week_sources": {}}
-    result = _build_from_recipe_multipliers(pairs, pantry=pantry)
+    memo: dict = {}
+
+    def load(name):  # one read per recipe; each build gets its own copy
+        if name not in memo:
+            memo[name] = load_recipe_ingredients(name)
+        return copy.deepcopy(memo[name])
+
+    result = _build_from_recipe_multipliers(pairs, pantry=pantry, load=load)
     kinds = set(week_sources.values())
     result["source"] = kinds.pop() if len(kinds) == 1 else "mixed"
     result["week_sources"] = week_sources
+    if contributions:
+        out = {"cooks": {}, "days": {}, "meta": meta}
+        for kind, key, source_pairs in sources:
+            lines = _build_from_recipe_multipliers(source_pairs, load=load)["lines"]
+            out["cooks" if kind == "cook" else "days"][key] = lines
+        result["contributions"] = out
     return result
 
 
@@ -639,7 +675,8 @@ def parse_shopping_list_file(week: str) -> dict:
             - error: error message (if success=False)
     """
     try:
-        filepath = shopping_list_path(SHOPPING_LISTS_PATH, week)
+        # Week-only: the living list ("rolling") has its own readers.
+        filepath = shopping_list_path(SHOPPING_LISTS_PATH, parse_iso_week(week))
     except ValueError as exc:
         return {"success": False, "error": str(exc)}
 
