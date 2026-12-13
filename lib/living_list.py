@@ -32,34 +32,47 @@ row stands for, when the visible text differs), ``ticked_earlier`` and
 
 ``counted`` remembers what each build counted: the needs (recipe demand,
 before pantry) of every ledger cook and every markdown day with meals in the
-window, and each cook's date, ISO week and whether it was cooked. How use is
-decided at a day roll, that much of a remembered purchase no longer counting
-as bought:
+window, and each cook's date, ISO week and whether it was made. "Made" is
+``cook_history.food_was_made``: ``cooked_at`` set, a verdict given, or
+servings in the freezer or the trash. Cooking a recipe through ``POST
+/api/cook``, the connector's ``cook_recipe`` or the command bar's "I cooked
+..." only spends inventory and does not mark any planned cook, so it does
+not count. How use is decided, that much of a remembered purchase no longer
+counting as bought:
 
-- a recorded cook that today's build no longer counts is used if it still
-  exists in the ledger (it left the window), or if it is gone and was
-  recorded as cooked, or gone and past due (dated before today, or undated
-  in a week that ended before today). Gone, never cooked and not yet due, it
-  was moved or cancelled, not eaten: it leaves the record and uses nothing,
-  on any rebuild (the caller names the gone ids; the merge has no ledger
-  access). A cook recorded before these details were kept counts as past
-  due. On a same-day rebuild a cook that is not cancelled stays recorded, to
-  be used at the next roll;
+- a recorded cook that today's build no longer counts, and that is gone
+  from the ledger, never made and not yet due, was moved or cancelled, not
+  eaten: on any rebuild, same day or roll, it leaves the record and uses
+  nothing. "Not yet due" means dated today or later, or undated in an ISO
+  week that ends today or later, wherever its servings are placed. The
+  caller reports which recorded cooks exist and their details now; the
+  merge has no ledger access, and a cook it was told nothing about counts as
+  existing. A cook recorded before these details were kept counts as past
+  due;
+- any other recorded cook that today's build no longer counts (it still
+  exists and left the window, or it is gone and was made or past due) is
+  used at the next roll; until then a same-day rebuild keeps it in the
+  record, its details refreshed from the ledger while it exists;
 - a recorded markdown day is used by its date, at the first roll after it,
   whatever its week's plan says by then;
 - days that left without ever being in a recorded window (a gap of more
   than a week) are read from today's plan (``dropped_needs``, from the
   caller): the cooks they count that are not recorded and not counted
   today, and their markdown days;
-- no record (a note written before it existed, or a damaged note whose
-  metadata is lost), a gap over 30 days or a failed lookup forget every
-  remembered purchase (``ALL_USED``).
+- at a roll, no record (a note written before it existed, or a damaged note
+  whose metadata is lost or malformed), a gap over 30 days or a failed
+  lookup forget every remembered purchase (``ALL_USED``). On a same-day
+  rebuild a missing or malformed record only restarts the record from
+  today's build: purchases are kept, and the meals it carried are dropped.
 
 Known limits, each a way the list can be wrong:
 
-- a meal eaten early and then deleted without being marked cooked is
-  cancelled, so its purchase stays remembered and can hide a later need for
-  the same ingredient (the one known under-ask from the cancel rule);
+- a meal eaten early, or on its own day, and then deleted without being
+  marked made is treated as cancelled, so its purchase stays remembered and
+  can hide a later need for the same ingredient. That includes a meal cooked
+  through ``POST /api/cook``, ``cook_recipe`` or the command bar's "I cooked
+  ...", then deleted; and, rarely, a meal marked cooked and deleted before
+  the rebuild that change triggers has run;
 - undoing a delete after the meal's date has passed restores a cook that no
   window counts again, so it is never used and its purchase stays
   remembered; undone before then, it is simply counted again;
@@ -490,31 +503,35 @@ def _not_yet_due(meta: dict, today: date) -> bool:
         return False  # unreadable: the past-due branch, used
 
 
-def _cancelled(key: str, stored: dict, gone: set, today: date) -> bool:
-    """A recorded cook gone from the ledger, never cooked and not yet due.
+def _cancelled(meta: dict | None, today: date) -> bool:
+    """A gone cook that was never made and is not yet due: moved or cancelled.
 
-    Moved (the planner moves a meal across weeks as delete + create) or
-    cancelled, not eaten. A cook that still exists, one recorded as cooked,
-    one past due, and one recorded without details (before they were kept)
-    all count as used.
+    The planner moves a meal across weeks as delete + create. A gone cook
+    recorded as made, past due, or recorded without details (before they were
+    kept) is not cancelled: it counts as used.
     """
-    meta = stored.get("meta", {}).get(key)
-    return key in gone and meta is not None and not meta["cooked"] and _not_yet_due(meta, today)
+    return meta is not None and not meta["cooked"] and _not_yet_due(meta, today)
 
 
-def _roll_record(stored, counted, today: date, rolled: bool, forget: bool, gone=frozenset()):
+def _roll_record(stored, counted, today: date, rolled: bool, forget: bool, ledger=None):
     """``(stored needs used at this rebuild, the record to write)``.
 
+    ``ledger`` is what the caller found for the recorded cooks: ``{id:
+    details}`` for one that exists (its date, week and whether it was made,
+    now), ``{id: None}`` for one that is gone; an id missing from it counts
+    as existing, with its recorded details.
+
     A recorded cook today's build no longer counts is cancelled when it is
-    gone from the ledger (``gone``: ids the caller found missing), was never
-    cooked and is not yet due (``_cancelled``): it leaves the record and uses
-    nothing, on any rebuild. Any other such cook is used at a roll; on a
-    same-day rebuild it stays in the record, to be used at the next roll.
-    Recorded markdown days are used by date: at a roll every one before today;
-    one from today on that today's build has no meals for is kept. The new
-    record is today's build plus what is kept; when the purchases are
-    forgotten it is today's build alone.
+    gone, never made and not yet due by its last recorded details
+    (``_cancelled``): it leaves the record and uses nothing, on any rebuild.
+    Any other such cook is used at a roll; on a same-day rebuild it stays in
+    the record, its details refreshed from the ledger while it exists, to be
+    used at the next roll. Recorded markdown days are used by date: at a roll
+    every one before today; one from today on that today's build has no meals
+    for is kept. The new record is today's build plus what is kept; when the
+    purchases are forgotten it is today's build alone.
     """
+    ledger = ledger or {}
     today_iso = today.isoformat()
     used = []
     record = {"cooks": dict(counted["cooks"]), "days": dict(counted["days"]),
@@ -522,14 +539,18 @@ def _roll_record(stored, counted, today: date, rolled: bool, forget: bool, gone=
     if stored is None or forget:
         return used, record
     for key, needs in stored["cooks"].items():
-        if key in record["cooks"] or _cancelled(key, stored, gone, today):
+        if key in record["cooks"]:
+            continue
+        recorded = stored.get("meta", {}).get(key)
+        if key in ledger and ledger[key] is None and _cancelled(recorded, today):
             continue
         if rolled:
             used.append(needs)
         else:
             record["cooks"][key] = needs
-            if key in stored.get("meta", {}):
-                record["meta"][key] = stored["meta"][key]
+            details = ledger.get(key) or recorded
+            if details is not None:
+                record["meta"][key] = details
     for key, needs in stored["days"].items():
         if key < today_iso:
             if rolled:
@@ -786,7 +807,7 @@ def _merge(
     counted=None,
     dropped_needs=None,
     dropped_for=None,
-    gone_cook_ids=frozenset(),
+    recorded_cooks=None,
 ):
     old = _read_prior(content)
     rows_meta = old.metadata.get("rows", {})
@@ -815,7 +836,7 @@ def _merge(
     if counted is not None:
         used, record = _roll_record(stored, counted, today, rolled,
                                     forget=rolled and dropped_needs is ALL_USED,
-                                    gone=gone_cook_ids)
+                                    ledger=recorded_cooks)
         if rolled and dropped_needs is not ALL_USED:
             dropped_needs = _sum_needs([*used, dropped_needs])
 
@@ -934,7 +955,7 @@ def _wanted(fallback_items):
 def _write(
     planned, inventory_texts, today: date | None, wanted, label, *,
     only_if_missing=False, counted=None, dropped_needs=None, dropped_for=None,
-    gone_cook_ids=frozenset(),
+    recorded_cooks=None,
 ) -> ShoppingDocument:
     """One mutate_note per attempt; a tick that lands mid-rebuild gets one retry.
 
@@ -952,7 +973,7 @@ def _write(
             return content
         return _merge(
             content, planned, inventory_texts, today, wanted, label,
-            counted, dropped_needs, dropped_for, gone_cook_ids,
+            counted, dropped_needs, dropped_for, recorded_cooks,
         )
 
     for attempt in range(2):
@@ -987,7 +1008,7 @@ def save_living_note(
     counted: dict | None = None,
     dropped_needs: dict | _AllUsed | None = None,
     dropped_for: str | None = None,
-    gone_cook_ids=(),
+    recorded_cooks: dict | None = None,
 ) -> ShoppingDocument:
     """Rebuild Shopping Lists/Next 7 Days.md for the window starting `today`.
 
@@ -999,8 +1020,9 @@ def save_living_note(
     ``counted`` is this build's record (``record_from_contributions``): what
     today's window counted, per ledger cook and per markdown day. It is stored
     in the note; None stores no record, so the next roll forgets.
-    ``gone_cook_ids`` are the recorded cook ids the caller found missing from
-    the ledger (see ``_roll_record``); an id not in it counts as existing.
+    ``recorded_cooks`` is what the ledger says now about the recorded cooks
+    (``{id: details}`` if it exists, ``{id: None}`` if gone; see
+    ``_roll_record``); an id not in it counts as existing.
 
     At a roll (the stored ``window_start`` is not today) the use is the stored
     record's entries that left (``_roll_record``) plus ``dropped_needs``: the
@@ -1036,7 +1058,7 @@ def save_living_note(
         counted=counted,
         dropped_needs=dropped_needs,
         dropped_for=dropped_for,
-        gone_cook_ids=frozenset(str(i) for i in gone_cook_ids),
+        recorded_cooks={str(k): v for k, v in (recorded_cooks or {}).items()},
     )
 
 

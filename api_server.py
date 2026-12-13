@@ -2186,31 +2186,42 @@ def _living_gap_needs(day, today_cook_ids):
         return ALL_USED, old_start
 
 
-def _living_gone_cook_ids():
-    """Recorded cook ids no longer in the ledger. Never raises.
+def _living_recorded_cooks():
+    """What the ledger says now about each cook in the living note's record.
 
-    The living merge reads its record under the note lock and has no ledger
-    access; this tells it which recorded cooks were deleted. An id not named
-    here counts as still existing, so a failure (an empty set) only means
-    "used", never "cancelled".
+    ``{id: details}`` for a recorded cook that still exists
+    (``cook_history.cook_details``: date, week, made), ``{id: None}`` for one
+    that is gone. The living merge reads its record under the note lock and
+    has no ledger access; an id it does not find here counts as still
+    existing with the details it recorded, so a failure (``{}``) only ever
+    means "used", never "cancelled". Never raises.
     """
     from lib import inventory_db
+    from lib.cook_history import cook_details
     from lib.living_list import stored_counted_cook_ids
 
     try:
         ids = [int(i) for i in (stored_counted_cook_ids() or ())]
         if not ids:
-            return set()
+            return {}
+        marks = ",".join("?" * len(ids))
         conn = inventory_db.connect()
         try:
-            found = {r[0] for r in conn.execute(
-                f"SELECT id FROM cooks WHERE id IN ({','.join('?' * len(ids))})", ids)}
+            rows = {r["id"]: r for r in conn.execute(
+                f"SELECT id, date, week, cooked_at, make_again FROM cooks WHERE id IN ({marks})",
+                ids)}
+            placements: dict = {}
+            for p in conn.execute(
+                    f"SELECT cook_id, destination, count FROM placements WHERE cook_id IN ({marks})",
+                    ids):
+                placements.setdefault(p["cook_id"], []).append(p)
         finally:
             conn.close()
-        return {str(i) for i in ids if i not in found}
+        return {str(i): cook_details(rows[i], placements.get(i, ())) if i in rows else None
+                for i in ids}
     except Exception:
         app.logger.exception("living-list: recorded cooks unreadable; none cancelled")
-        return set()
+        return {}
 
 
 def _rebuild_living_list(use_pantry: bool = True):
@@ -2247,7 +2258,7 @@ def _rebuild_living_list(use_pantry: bool = True):
                                 fallback_items=par_fallback_items(pantry),
                                 counted=counted, dropped_needs=dropped_needs,
                                 dropped_for=dropped_for,
-                                gone_cook_ids=_living_gone_cook_ids())
+                                recorded_cooks=_living_recorded_cooks())
     return result, document
 
 

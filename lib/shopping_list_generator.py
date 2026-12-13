@@ -595,10 +595,10 @@ def generate_shopping_list_for_dates(dates, pantry: Optional[list[dict]] = None,
     {"date", "week", "cooked"}}}``, the list lines (before pantry) of each
     ledger cook counted and of each markdown day with meals, from the same
     pass, and each counted cook's date (None if undated), ISO week and whether
-    it was cooked (``cook_history.is_cooked``). Recipes are read once.
+    it was made (``cook_history.food_was_made``). Recipes are read once.
     """
     from lib import serving_ledger
-    from lib.cook_history import is_cooked
+    from lib.cook_history import cook_details
     from lib.meal_plan_parser import parse_meal_plan, flatten_to_recipes
 
     wanted = {d.isoformat() for d in dates}
@@ -617,8 +617,7 @@ def generate_shopping_list_for_dates(dates, pantry: Optional[list[dict]] = None,
                 if _cook_counts_for_dates(c, wanted):
                     pair = (c["recipe"], float(c["scale"]))
                     sources.append(("cook", c["id"], [pair]))
-                    meta[c["id"]] = {"date": c.get("date"), "week": c["week"],
-                                     "cooked": is_cooked(c)}
+                    meta[c["id"]] = cook_details(c, c.get("placements") or ())
                     pairs.append(pair)
             continue
         # Resolved per call, not via parse_week_string's import-time

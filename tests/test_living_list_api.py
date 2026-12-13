@@ -1615,6 +1615,65 @@ def test_a_hand_written_week_re_entered_as_cooks_is_used_twice_an_over_ask(
     })
 
 
+# ---- a frozen or re-dated meal is judged on what the ledger says now ---------
+
+def test_a_meal_frozen_then_deleted_is_used(planner, monkeypatch):
+    friday = _add(planner, "Chili", "2026-07-10")
+    _add(planner, "Chili", "2026-07-13")
+    _generate_on(planner, monkeypatch, TODAY)
+    _tick(planner, "dried beans")                    # 4 cups
+    _generate_on(planner, monkeypatch, "2026-07-08")
+    frozen = planner.post(f"/api/cooks/{friday}/freeze-rest", json={})
+    assert frozen.status_code == 200, frozen.get_json()
+    _generate_on(planner, monkeypatch, "2026-07-08")  # the rebuild the change triggers
+    _delete(planner, friday)
+    _add(planner, "Chili", "2026-07-12")
+    # Frozen servings exist, so it was made: used. Jul 12 and 13 need 4 cups.
+    _days(planner, monkeypatch, {"2026-07-09": (
+        ("2 cups dried beans (extra; 2 cups dried beans already bought)", False), 96.0)})
+
+
+def test_a_meal_dragged_to_a_past_day_then_deleted_is_used(planner, monkeypatch):
+    friday = _add(planner, "Chili", "2026-07-10")
+    _add(planner, "Chili", "2026-07-12")
+    _generate_on(planner, monkeypatch, TODAY)
+    _tick(planner, "dried beans")
+    assert planner.post(f"/api/cooks/{friday}/move",
+                        json={"date": "2026-07-06", "meal": "dinner"}).status_code == 200
+    _generate_on(planner, monkeypatch, TODAY)        # carried, its date refreshed
+    _delete(planner, friday)
+    _days(planner, monkeypatch, {"2026-07-08": (("2 cups dried beans", True), 96.0)})
+
+
+def test_a_meal_dragged_to_a_past_day_marked_cooked_then_deleted_is_used(planner, monkeypatch):
+    friday = _add(planner, "Chili", "2026-07-10")
+    _add(planner, "Chili", "2026-07-12")
+    _generate_on(planner, monkeypatch, TODAY)
+    _tick(planner, "dried beans")
+    assert planner.post(f"/api/cooks/{friday}/move",
+                        json={"date": "2026-07-06", "meal": "dinner"}).status_code == 200
+    _generate_on(planner, monkeypatch, TODAY)
+    assert planner.patch(f"/api/cooks/{friday}",
+                         json={"cooked_at": "2026-07-06T19:00:00"}).status_code == 200
+    _generate_on(planner, monkeypatch, TODAY)
+    assert _meta()["counted"]["meta"][str(friday)] == ["2026-07-06", W28, 1]
+    _delete(planner, friday)
+    _days(planner, monkeypatch, {"2026-07-08": (("2 cups dried beans", True), 96.0)})
+
+
+def test_a_meal_deleted_on_its_own_day_uncooked_is_cancelled(planner, monkeypatch):
+    wednesday = _add(planner, "Chili", "2026-07-08")
+    _add(planner, "Chili", "2026-07-12")
+    _generate_on(planner, monkeypatch, TODAY)
+    _tick(planner, "dried beans")                    # 4 cups
+    _generate_on(planner, monkeypatch, "2026-07-08")
+    _delete(planner, wednesday)                      # dated today: not yet due
+    _days(planner, monkeypatch, {
+        "2026-07-08": (("2 cups dried beans", True), 192.0),
+        "2026-07-09": (("2 cups dried beans", True), 192.0),
+    })
+
+
 # ---- a living note that is not UTF-8 still opens, flagged for its repair -------
 
 def test_an_undecodable_note_opens_stale_and_writes_nothing(client):

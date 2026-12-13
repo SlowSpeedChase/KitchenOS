@@ -1438,13 +1438,39 @@ def test_a_gone_cook_s_fate_decides_whether_it_was_used():
                        "f": _meta_of(None, week="2026-W50")}}          # undated, ended
     # "g" has no details (an older record): the past-due branch.
     counted = {"cooks": {}, "days": {}, "meta": {}}
-    used, record = _roll_record(stored, counted, today, rolled=True, forget=False,
-                                gone=set("abcdefg"))
+    gone = {k: None for k in "abcdefg"}
+    used, record = _roll_record(stored, counted, today, rolled=True, forget=False, ledger=gone)
     assert len(used) == 4 and record["cooks"] == {}          # c, d, f, g used
     # Same-day: the cancelled leave at once; the others wait for the roll.
-    _, record = _roll_record(stored, counted, today, rolled=False, forget=False,
-                             gone=set("abcdefg"))
+    _, record = _roll_record(stored, counted, today, rolled=False, forget=False, ledger=gone)
     assert sorted(record["cooks"]) == ["c", "d", "f", "g"]
     # Still in the ledger: used, whatever its date.
-    used, _ = _roll_record(stored, counted, today, rolled=True, forget=False, gone=set())
+    used, _ = _roll_record(stored, counted, today, rolled=True, forget=False, ledger={})
     assert len(used) == 7
+
+
+def test_frozen_or_trashed_servings_mean_the_food_was_made():
+    from lib.cook_history import food_was_made
+
+    row = {"cooked_at": None, "make_again": None}
+    assert not food_was_made(row, [{"destination": "slot", "count": 4.0}])
+    assert not food_was_made(row, [{"destination": "freezer", "count": 0.0}])
+    assert food_was_made(row, [{"destination": "freezer", "count": 2.0}])
+    assert food_was_made(row, [{"destination": "trash", "count": 1.0}])
+    assert food_was_made({"cooked_at": "2026-12-10T19:00", "make_again": None})
+    assert food_was_made({"cooked_at": None, "make_again": 1})
+
+
+def test_a_carried_cook_takes_the_ledger_s_details_while_it_exists():
+    from lib.living_list import _roll_record
+
+    stored = {"cooks": {"a": _beans(1)}, "days": {},
+              "meta": {"a": _meta_of("2026-12-16")}}
+    counted = {"cooks": {}, "days": {}, "meta": {}}
+    now = _meta_of("2026-12-10", cooked=True)
+    _, record = _roll_record(stored, counted, date(2026, 12, 14), rolled=False, forget=False,
+                             ledger={"a": now})
+    assert record["meta"]["a"] == now
+    # Not in what the caller found: kept with its recorded details.
+    _, record = _roll_record(stored, counted, date(2026, 12, 14), rolled=False, forget=False)
+    assert record["meta"]["a"] == stored["meta"]["a"]
