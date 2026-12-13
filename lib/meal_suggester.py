@@ -602,22 +602,29 @@ def day_macro_gap(
         recipes_dir: Recipes folder, for per-recipe macro lookups.
 
     Returns:
-        ``{"target": {...}, "current": {...}, "remaining": {...}}`` with
-        ``protein/calories/carbs/fat`` keys (``remaining`` clamped at 0), or None.
+        ``{"target": {...}, "current": {...}, "remaining": {...}, "rough": [...]}``
+        with ``protein/calories/carbs/fat`` keys (``remaining`` clamped at 0), or
+        None. Every planned recipe with a number is counted — the same rule as
+        ``serving_ledger.day_totals`` — and ``rough`` names the ones whose
+        estimate is doubtful.
     """
     if targets is None:
         return None
 
+    from lib.nutrition_quality import label_macros
     from lib.serving_ledger import recipe_macros
 
     keys = ("protein", "calories", "carbs", "fat")
     current = {k: 0.0 for k in keys}
+    rough: list[str] = []
     for m in planned_meals:
         if m.get("day") != day:
             continue
         macros = recipe_macros(m["name"], recipes_dir)
         if not macros:
             continue
+        if label_macros(macros)[0] == "rough" and m["name"] not in rough:
+            rough.append(m["name"])
         mult = float(m.get("servings", 1) or 1)
         for k in keys:
             current[k] += macros[k] * mult
@@ -629,7 +636,8 @@ def day_macro_gap(
         "fat": targets.fat,
     }
     remaining = {k: max(0, target[k] - current[k]) for k in keys}
-    return {"target": target, "current": current, "remaining": remaining}
+    return {"target": target, "current": current, "remaining": remaining,
+            "rough": rough}
 
 
 def suggest_meal(

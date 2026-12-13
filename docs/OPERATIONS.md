@@ -310,6 +310,21 @@ Two guards keep the unflagged path honest, and both exist because they failed on
 .venv/bin/python backfill_nutrition.py --force           # recompute per-serving macros from the new counts
 ```
 
+### Settling open ingredient lines with Claude
+
+`scripts/match_recipes.py` asks Claude, once per recipe, which USDA food each
+unsettled ingredient line is and what it weighs. It **previews by default** and
+calls nothing; `--apply` makes the calls (cheapest Claude model, cents for the
+whole vault) and saves the answers that pass validation, so a second run asks
+nothing. Run from the main checkout, then recompute:
+
+```bash
+.venv/bin/python scripts/estimate_report.py              # read-only: solid / rough / none, planned days with a number
+.venv/bin/python scripts/match_recipes.py                # preview: how many recipes and lines would be sent
+.venv/bin/python scripts/match_recipes.py --apply        # call Claude, save accepted matches
+.venv/bin/python backfill_nutrition.py --force           # recompute every recipe with the saved matches
+```
+
 The preview table's `status` column tells you which is which. Then review the
 recipes flagged `servings_needs_review` and correct any that look off — the
 anchor is a heuristic, not the truth.

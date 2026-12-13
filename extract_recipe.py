@@ -20,6 +20,7 @@ from lib.ingredient_validator import validate_ingredients
 from lib.ingredient_cleaner import clean_ingredient_list
 from lib.ingredient_parser import parse_ingredient, parse_ingredient_best
 from lib.nutrition_engine import calculate_recipe_nutrition
+from lib import nutrition_store
 from lib.image_downloader import download_image
 from lib.seasonality import match_ingredients_to_seasonal, calculate_season_score, get_peak_months
 from lib.normalizer import normalize_recipe_data
@@ -509,19 +510,7 @@ def extract_single_recipe(url: str, dry_run: bool = False, force: bool = False, 
         # so the engine can flag servings_inferred rather than silently treating
         # the whole recipe as one serving.
         status("Calculating nutrition...")
-        ingredients = recipe_data.get("ingredients", [])
-        nutrition_result = calculate_recipe_nutrition(ingredients, recipe_data.get("servings"))
-
-        if nutrition_result:
-            recipe_data["nutrition_calories"] = nutrition_result.nutrition.calories
-            recipe_data["nutrition_protein"] = nutrition_result.nutrition.protein
-            recipe_data["nutrition_carbs"] = nutrition_result.nutrition.carbs
-            recipe_data["nutrition_fat"] = nutrition_result.nutrition.fat
-            recipe_data["nutrition_source"] = nutrition_result.source
-            recipe_data["nutrition_confidence"] = nutrition_result.confidence
-            recipe_data["serving_size"] = recipe_data.get("serving_size", "1 serving")
-            if nutrition_result.needs_review:
-                recipe_data["needs_review"] = True
+        nutrition_store.estimate_into(recipe_data)
 
         # Download recipe image
         image_filename = None
@@ -720,19 +709,7 @@ def extract_single_instagram_recipe(url: str, dry_run: bool = False, force: bool
 
         # Calculate nutrition from ingredients (servings raw so null is flagged)
         status("Calculating nutrition...")
-        ingredients = recipe_data.get("ingredients", [])
-        nutrition_result = calculate_recipe_nutrition(ingredients, recipe_data.get("servings"))
-
-        if nutrition_result:
-            recipe_data["nutrition_calories"] = nutrition_result.nutrition.calories
-            recipe_data["nutrition_protein"] = nutrition_result.nutrition.protein
-            recipe_data["nutrition_carbs"] = nutrition_result.nutrition.carbs
-            recipe_data["nutrition_fat"] = nutrition_result.nutrition.fat
-            recipe_data["nutrition_source"] = nutrition_result.source
-            recipe_data["nutrition_confidence"] = nutrition_result.confidence
-            recipe_data["serving_size"] = recipe_data.get("serving_size", "1 serving")
-            if nutrition_result.needs_review:
-                recipe_data["needs_review"] = True
+        nutrition_store.estimate_into(recipe_data)
 
         # Download recipe image (reel cover, or scraped image)
         image_filename = None
@@ -859,18 +836,7 @@ def extract_single_web_recipe(url: str, dry_run: bool = False, on_status=None) -
 
         # Calculate nutrition (pass servings raw so null is flagged, not hidden).
         status("Calculating nutrition...")
-        nutrition_result = calculate_recipe_nutrition(
-            recipe_data.get("ingredients", []), recipe_data.get("servings")
-        )
-        if nutrition_result:
-            recipe_data["calories"] = nutrition_result.nutrition.calories
-            recipe_data["protein_g"] = nutrition_result.nutrition.protein
-            recipe_data["carbs_g"] = nutrition_result.nutrition.carbs
-            recipe_data["fat_g"] = nutrition_result.nutrition.fat
-            recipe_data["nutrition_source"] = nutrition_result.source
-            recipe_data["nutrition_confidence"] = nutrition_result.confidence
-            if nutrition_result.needs_review:
-                recipe_data["needs_review"] = True
+        nutrition_store.estimate_into(recipe_data)
 
         # Download image
         image_filename = None

@@ -116,7 +116,11 @@ class TestGetMealWindow:
         mock_get.return_value = MagicMock(status_code=200, json=lambda: {"week": "2026-W11"})
         with patch.object(mcp_server, "_require_api", return_value=None):
             mcp_server.get_meal_plan(week="2026-W11")
-        assert mock_get.call_args.args[0].endswith("/api/meal-plan/2026-W11")
+        # The tool also reads the week board for nutrition_by_day afterwards,
+        # so the plan request is one of the calls, not necessarily the last.
+        urls = [c.args[0] for c in mock_get.call_args_list]
+        assert any(u.endswith("/api/meal-plan/2026-W11") for u in urls)
+        assert not any(u.endswith("/api/window") for u in urls)
 
     @patch('lib.mcp_tools.requests.get')
     def test_start_through_the_tool_passes_today_unresolved(self, mock_get):

@@ -104,7 +104,8 @@ def test_servings_unknown_is_excluded_and_named(recipes_dir: Path):
     assert row["calories"] is None, "not zero — unknown"
 
 
-def test_low_coverage_is_excluded_and_named(recipes_dir: Path):
+def test_low_coverage_is_counted_and_marked_rough(recipes_dir: Path):
+    """Contract changed 2026-12: an uncertain estimate is shown, not hidden."""
     write_recipe(recipes_dir, "Turkey Chili", calories=300, protein=32, carbs=25, fat=9)
     write_recipe(recipes_dir, "Mystery Stew", calories=700, coverage=0.4)
     meal = Meal(name="Chili Bowl", sub_recipes=[
@@ -114,9 +115,12 @@ def test_low_coverage_is_excluded_and_named(recipes_dir: Path):
 
     result = meal_nutrition(meal, recipes_dir)
 
-    assert result["calories"] == 300
+    assert result["calories"] == 1000
     assert result["incomplete"] is True
-    assert result["excluded"] == ["Mystery Stew"]
+    assert result["excluded"] == []
+    assert result["rough"] == [{"recipe": "Mystery Stew",
+                                "reason": "some ingredients not counted"}]
+    assert result["sub"][1]["label"] == "rough"
     assert "low_coverage" in result["sub"][1]["reasons"]
 
 
@@ -154,7 +158,7 @@ def test_empty_meal_is_zero_and_complete(recipes_dir: Path):
     result = meal_nutrition(Meal(name="Nothing Yet"), recipes_dir)
     assert result == {
         "calories": 0.0, "protein": 0.0, "carbs": 0.0, "fat": 0.0,
-        "sub": [], "incomplete": False, "excluded": [],
+        "sub": [], "incomplete": False, "excluded": [], "rough": [],
     }
 
 

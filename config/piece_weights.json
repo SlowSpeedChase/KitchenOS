@@ -49,5 +49,7 @@
   "corn": {"ear": 100, "default": 100},
   "ginger": {"knob": 15, "default": 15},
   "cilantro": {"bunch": 25, "default": 25},
-  "parsley": {"bunch": 25, "default": 25}
+  "parsley": {"bunch": 25, "default": 25},
+  "pita": 60,
+  "naan": 90
 }

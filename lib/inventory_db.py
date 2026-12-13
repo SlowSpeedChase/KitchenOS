@@ -186,6 +186,18 @@ CREATE TABLE IF NOT EXISTS food_resolution (
     resolver TEXT NOT NULL,
     resolved_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+-- One saved answer per ingredient line: which food it is and what it weighs
+-- as eaten. See lib/ingredient_match.py. fdc_id NULL = counts as nothing.
+CREATE TABLE IF NOT EXISTS ingredient_match (
+    line_key TEXT PRIMARY KEY,
+    fdc_id INTEGER,
+    grams REAL NOT NULL,
+    basis TEXT NOT NULL,
+    source TEXT NOT NULL,
+    model TEXT NOT NULL DEFAULT '',
+    prompt_version TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 CREATE TABLE IF NOT EXISTS cooks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     recipe TEXT NOT NULL,

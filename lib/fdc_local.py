@@ -16,6 +16,7 @@ Atwater(4·protein + 4·carb + 9·fat).
 from __future__ import annotations
 
 import re
+import sqlite3
 
 # Filler words that carry no matching signal in a food name. Deliberately small —
 # only unambiguous noise. Structural words ("with", "without", "skin") are kept
@@ -294,7 +295,12 @@ def search_candidates(conn, item: str, limit: int = 40):
                   f.protein_100g, f.carb_100g, f.fat_100g, f.dataset_rank,
                   bm25(fdc_foods_fts) AS bm
            FROM fdc_foods_fts fts JOIN fdc_foods f ON f.fdc_id = fts.rowid
-           WHERE fdc_foods_fts MATCH ? AND fts.rowid IN ({marks}) ORDER BY bm""",
+           WHERE fdc_foods_fts MATCH ? AND fts.rowid IN ({marks})
+             -- Foundation lists some foods (oils, peanut butter, pasta) with no
+             -- nutrient rows at all. No data is not zero: never a candidate.
+             AND NOT (f.kcal_100g IS NULL AND f.protein_100g IS NULL
+                      AND f.carb_100g IS NULL AND f.fat_100g IS NULL)
+           ORDER BY bm""",
         (match, *ids),
     ).fetchall()
     return qn, [dict(r) for r in rows]
@@ -555,6 +561,37 @@ def _state_gate(item: str, query_norm: str, cands: list, head: str = "") -> froz
         if any(w not in _state_words(c.get("description")) for c in same_food):
             gate.add(w)
     return frozenset(gate)
+
+
+def record_by_id(conn, fdc_id) -> dict | None:
+    """The record dict for one FDC id, or None if the store no longer has it.
+
+    Same shape as :func:`resolve_local`, for a food that was chosen already
+    (a saved ``ingredient_match``) rather than searched for. Portions are
+    omitted: a saved match carries its own gram weight.
+    """
+    try:
+        row = conn.execute(
+            "SELECT fdc_id, description, kcal_100g, protein_100g, carb_100g, fat_100g"
+            " FROM fdc_foods WHERE fdc_id = ?", (int(fdc_id),)).fetchone()
+    except (TypeError, ValueError, sqlite3.Error):
+        return None
+    if row is None:
+        return None
+    return {
+        "query_norm": "",
+        "source": "fdc",
+        "source_id": str(row["fdc_id"]),
+        "description": row["description"],
+        "per_100g": {
+            "calories": row["kcal_100g"] or 0,
+            "protein": row["protein_100g"] or 0,
+            "carbs": row["carb_100g"] or 0,
+            "fat": row["fat_100g"] or 0,
+        },
+        "portions": [],
+        "density_g_per_ml": None,
+    }
 
 
 def resolve_local(conn, item: str):

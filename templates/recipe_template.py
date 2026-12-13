@@ -216,7 +216,7 @@ nutrition_carbs: {nutrition_carbs}
 nutrition_fat: {nutrition_fat}
 nutrition_source: {nutrition_source}
 nutrition_confidence: {nutrition_confidence}
-
+{nutrition_extra}
 cuisine: {cuisine}
 protein: {protein}
 dish_type: {dish_type}
@@ -275,6 +275,28 @@ def _escape_link_label(text):
     titled the video, and dropping them silently rewrites their content.
     """
     return str(text).replace("[", r"\[").replace("]", r"\]")
+
+
+def _nutrition_extra(recipe_data) -> str:
+    """Frontmatter lines for the nutrition keys that are only written when set.
+
+    The values come from ``lib/nutrition_store.apply``; a recipe saved with no
+    engine result gets none of them rather than a row of nulls.
+    """
+    lines = []
+    for key in ("nutrition_coverage", "nutrition_serving_g"):
+        if recipe_data.get(key) is not None:
+            lines.append(f"{key}: {recipe_data[key]}")
+    if recipe_data.get("nutrition_needs_review") is not None:
+        lines.append("nutrition_needs_review: "
+                     + str(bool(recipe_data["nutrition_needs_review"])).lower())
+    for key in ("nutrition_gaps", "nutrition_unmatched"):
+        if recipe_data.get(key):
+            lines.append(f"{key}: {frontmatter.scalar(recipe_data[key])}")
+    for key in ("servings_inferred", "servings_needs_review"):
+        if recipe_data.get(key):
+            lines.append(f"{key}: true")
+    return "".join(line + "\n" for line in lines)
 
 
 def format_recipe_markdown(recipe_data, video_url, video_title, channel, date_added=None):
@@ -467,6 +489,7 @@ def format_recipe_markdown(recipe_data, video_url, video_title, channel, date_ad
         nutrition_fat=num_or_null(recipe_data.get('nutrition_fat')),
         nutrition_source=quote_or_null(recipe_data.get('nutrition_source')),
         nutrition_confidence=num_or_null(recipe_data.get('nutrition_confidence')),
+        nutrition_extra=_nutrition_extra(recipe_data),
         cuisine=quote_or_null(recipe_data.get('cuisine')),
         protein=quote_or_null(recipe_data.get('protein')),
         dish_type=quote_or_null(recipe_data.get('dish_type')),
