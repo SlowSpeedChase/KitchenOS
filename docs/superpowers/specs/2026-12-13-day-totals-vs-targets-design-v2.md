@@ -26,6 +26,7 @@ same day.
 | 2026-12-12 | The phone app's nutrition screen | **Fixed in this track**, server-side, with no app rebuild. |
 | 2026-12-12 | Signalling off-target | Two flags only: **protein under 90%** of target, **calories over 110%**. Carbs and fat are plain numbers. |
 | 2026-12-13 | What a day is compared to | **The whole-day target**, with a note of how many meals are planned. Not a share of the target. |
+| 2026-12-13 | When "protein low" shows | **Full days only**: breakfast, lunch and dinner each have something planned. "Calories over" shows on any planned day. |
 
 Inherited from PR #131 and kept:
 
@@ -36,10 +37,6 @@ Inherited from PR #131 and kept:
 
 Decisions made here, open to change at review:
 
-- **"Protein low" needs a full day.** The flag is raised only when breakfast, lunch and
-  dinner each have something planned. Otherwise a half-planned day would always read
-  "protein low". "Calories over" is raised on any planned day, because it is already
-  true.
 - The meals-planned note counts the four slots: "3 of 4 meals planned". It is shown only
   when fewer than four are planned.
 - The "short by" amounts main shows today (a share-of-day comparison) are removed. Per-slot
