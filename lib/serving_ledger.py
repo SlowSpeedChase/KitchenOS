@@ -888,6 +888,10 @@ def recipe_macros(recipe_name: str, recipes_dir) -> Optional[dict]:
             "fat": int(fm.get("nutrition_fat") or 0),
             "coverage": float(coverage) if coverage is not None else None,
             "servings": fm.get("servings") or None,
+            # For nutrition_quality.label_macros — why an estimate is rough.
+            "servings_inferred": bool(fm.get("servings_inferred")),
+            "gaps": fm.get("nutrition_gaps") or None,
+            "serving_g": fm.get("nutrition_serving_g") or None,
         }
     except Exception:
         return None
@@ -896,61 +900,66 @@ def recipe_macros(recipe_name: str, recipes_dir) -> Optional[dict]:
 def day_totals(week: str, recipes_dir) -> dict:
     """Per-day macro totals for a week's placed servings.
 
-    Each day carries ``excluded`` — recipes whose stored per-serving macros are
-    outside plausible bounds and were therefore left out of the sum rather than
-    added to it. Flagging such a day ``incomplete`` while still summing it was
-    the old behaviour and it is not enough: two placements of a recipe claiming
-    3009 kcal/serving reported a 6018 kcal day, and a warning beside a wrong
-    number still leaves the wrong number on screen. This mirrors the
-    exclude-and-name contract in ``meal_nutrition.meal_nutrition``.
+    Every placed recipe that has a number is summed. Each day also carries:
 
-    The gate is ``nutrition_quality.eligible_macros`` — the same one
-    ``meal_nutrition`` applies to a plate's sub-recipes. That shared gate is what
-    makes a composite meal's card and its contribution here agree: a plate placed
-    on the board is N ordinary cooks, so
+    - ``rough`` — recipes that were counted but whose estimate is doubtful, as
+      ``{"recipe", "reason"}`` with the reason in plain words;
+    - ``excluded`` — recipes with no usable number (none stored, a whole batch
+      with no serving count, or a figure no serving could be), so nothing was
+      added; ``excluded_reasons`` maps each to why, in plain words;
+    - ``incomplete`` — True when either list is non-empty, i.e. the total is an
+      approximation;
+    - ``slots`` — the meal slots that have something placed, which is what
+      ``lib/day_summary`` compares the total against.
+
+    **This replaced an exclude-and-name rule (2026-12).** Until then a recipe
+    failing ``nutrition_quality.eligible_macros`` was left out of the sum and
+    named. On the live plan that left out 21 of the last 27 placed meals and 17
+    of 21 planned days read 0 kcal — a total with most of the food missing is
+    not more honest than a rough one, it is just less useful. An *uncertain* number
+    is now shown, marked rough, with the reason; surfaces render it with a
+    leading ``~``. A *known-wrong* one (a whole batch counted as one serving,
+    3009 kcal "per serving") is still left out and named: two placements of
+    that recipe once reported a 6018 kcal day, and a tilde would not fix that.
+
+    The label is ``nutrition_quality.label_macros`` — the same one
+    ``meal_nutrition`` applies to a plate's sub-recipes, so a composite meal's
+    card and its contribution here agree:
 
         day_totals[date]  ==  meal_nutrition(meal) x outer
 
-    holds exactly, both sides being per-serving macros multiplied by the same
-    servings. Two gates would have made the same food report two numbers with
-    nothing on screen explaining the difference.
-
-    This is stricter than the bounds-only check it replaces, and the cost is
-    real: on the live corpus it excludes 107 further recipes of 403 — 90 for
-    coverage below the threshold, 9 for an unknown serving count, 8 for both.
-    Coverage fails in the *undercount* direction (unresolved ingredient lines),
-    so those days now read low rather than high. That is the honest direction —
-    a figure omitted and named beats a figure quietly missing a third of its
-    ingredients — but it is only honest if the omission is visible, which is why
-    ``week_view`` and ``print_week`` render the ``excluded`` list rather than
-    just a warning glyph.
-
-    ``eligible_macros`` is imported inside the function because
+    ``label_macros`` is imported inside the function because
     ``nutrition_quality`` imports ``COVERAGE_REVIEW_THRESHOLD`` from this
     module — a module-level import here would be circular.
     """
-    from lib.nutrition_quality import eligible_macros
+    from lib.nutrition_quality import label_macros, reason_text
 
     totals: dict = {}
     macro_cache: dict = {}
     for p in placements_for_week(week):
         day = totals.setdefault(p["date"], {
             "calories": 0.0, "protein": 0.0, "carbs": 0.0, "fat": 0.0,
-            "incomplete": False, "excluded": [],
+            "incomplete": False, "excluded": [], "excluded_reasons": {},
+            "rough": [], "slots": [],
         })
+        if p.get("meal") and p["meal"] not in day["slots"]:
+            day["slots"].append(p["meal"])       # planned even if it has no number
         name = p["recipe"]
         if name not in macro_cache:
             macro_cache[name] = recipe_macros(name, recipes_dir)
         macros = macro_cache[name]
-        # A missing recipe reaches this as None and comes back "missing", so it
-        # is named alongside the ones that failed on their numbers rather than
-        # flagging the day with nothing to act on.
-        eligible, _reasons = eligible_macros(macros)
-        if not eligible:
+        label, reasons = label_macros(macros)
+        if label == "none":
             day["incomplete"] = True
             if name not in day["excluded"]:
                 day["excluded"].append(name)
+                day["excluded_reasons"][name] = reason_text(reasons)
             continue
+        if label == "rough":
+            day["incomplete"] = True
+            if all(r["recipe"] != name for r in day["rough"]):
+                day["rough"].append({"recipe": name,
+                                     "reason": reason_text(reasons, macros.get("gaps"))})
         for k in ("calories", "protein", "carbs", "fat"):
             day[k] += macros[k] * float(p["count"])
     return totals
@@ -963,7 +972,18 @@ def week_board(week: str, recipes_dir) -> dict:
         "planned_meals": planned_meals_for_week(week),
         "freezer": freezer_contents(),
         "day_totals": day_totals(week, recipes_dir),
+        # The same totals in the cook's terms: vs the planned slots' target,
+        # what is short, what is rough and why. See lib/day_summary.
+        "day_summary": _day_summaries(week, recipes_dir),
     }
+
+
+def _day_summaries(week: str, recipes_dir) -> dict:
+    from lib import day_summary
+    try:
+        return day_summary.for_week(week, recipes_dir)
+    except Exception:
+        return {}        # a bad targets file must not take the board down
 
 
 def schedule_cook(cook_id: int, *, date: str, meal: str, start: str,

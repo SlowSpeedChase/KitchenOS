@@ -1,0 +1,17 @@
+{
+  "_comment": "Net ounces of the usual retail can when a recipe says 'a can' without a size. Longest matching key wins; 'default' is the standard 15 oz can. A line sized from this table is marked needs_review.",
+  "default": 15,
+  "tomato paste": 6,
+  "tuna": 5,
+  "green chiles": 4,
+  "green chilies": 4,
+  "chipotle": 7,
+  "evaporated milk": 12,
+  "condensed milk": 14,
+  "coconut milk": 13.5,
+  "coconut cream": 13.5,
+  "crushed tomatoes": 28,
+  "whole peeled tomatoes": 28,
+  "water chestnuts": 8,
+  "tomato sauce": 8
+}

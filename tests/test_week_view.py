@@ -173,13 +173,26 @@ def _write(recipes, name, body):
     (recipes / f"{name}.md").write_text(body, encoding="utf-8")
 
 
-def test_a_day_with_only_an_excluded_recipe_says_so(tmp_db, tmp_vault):
+def test_a_rough_day_shows_its_number_and_why(tmp_db, tmp_vault):
     recipes = tmp_vault / "Recipes"
     _write(recipes, "Mystery Soup", LOW_COVERAGE_MD)
     sl.create_cook(recipe="Mystery Soup", week="2026-W28", scale=1.0,
                    servings_produced=4.0, date="2026-07-07", meal="dinner")
     md = week_view.render_week_markdown("2026-W28", recipes)
-    assert "Excludes: Mystery Soup" in md, \
+    assert "Totals: ~500 kcal" in md
+    assert "> rough: Mystery Soup (some ingredients not counted)" in md
+    assert "> not planned: breakfast, lunch, snack" in md
+
+
+def test_a_day_with_only_an_uncounted_recipe_says_so(tmp_db, tmp_vault):
+    recipes = tmp_vault / "Recipes"
+    _write(recipes, "Big Batch", LOW_COVERAGE_MD.replace("title: Mystery Soup", "title: Big Batch")
+                                                .replace("servings: 4", "servings:"))
+    sl.create_cook(recipe="Big Batch", week="2026-W28", scale=1.0,
+                   servings_produced=4.0, date="2026-07-07", meal="dinner")
+    md = week_view.render_week_markdown("2026-W28", recipes)
+    assert "Totals:" not in md
+    assert "> not counted: Big Batch (no serving count" in md, \
         "an all-excluded day rendered no explanation at all"
 
 

@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Optional
 
 from lib.meal_plan_parser import sub_multiplier
-from lib.nutrition_quality import eligible_macros
+from lib.nutrition_quality import label_macros, reason_text
 from lib.serving_ledger import recipe_macros
 
 MACRO_KEYS = ("calories", "protein", "carbs", "fat")
@@ -54,21 +54,25 @@ def meal_nutrition(
 
     Returns:
         ``{calories, protein, carbs, fat, sub: [...], incomplete: bool,
-        excluded: [name, ...]}``. Totals cover only the eligible sub-recipes;
-        ``incomplete`` is True when any were left out, and ``excluded`` names
-        them in the order they appear in the meal.
+        excluded: [name, ...], rough: [{recipe, reason}, ...]}``. Totals cover
+        every sub-recipe that has a number; ``rough`` names the ones whose
+        estimate is doubtful (counted, shown with ``~``), ``excluded`` the ones
+        with no number at all, and ``incomplete`` is True when either is
+        non-empty.
     """
     cache = macro_cache if macro_cache is not None else {}
     totals = {k: 0.0 for k in MACRO_KEYS}
     subs: list[dict] = []
     excluded: list[str] = []
+    rough: list[dict] = []
 
     for sub in meal.sub_recipes:
         name = sub.recipe
         if name not in cache:
             cache[name] = recipe_macros(name, recipes_dir)
         macros = cache[name]
-        eligible, reasons = eligible_macros(macros)
+        label, reasons = label_macros(macros)
+        eligible = label != "none"          # "counted in the totals"
 
         # The rollup is per *one* serving of the bundle (a caller placing it on a
         # board at x2 scales the result), so the outer factor is 1.0 — but route
@@ -79,8 +83,12 @@ def meal_nutrition(
             "recipe": name,
             "servings": servings,
             "eligible": eligible,
+            "label": label,
             "reasons": reasons,
         }
+        if label == "rough":
+            rough.append({"recipe": name,
+                          "reason": reason_text(reasons, macros.get("gaps"))})
         if eligible:
             for k in MACRO_KEYS:
                 contribution = float(macros[k]) * servings
@@ -95,6 +103,7 @@ def meal_nutrition(
     return {
         **totals,
         "sub": subs,
-        "incomplete": bool(excluded),
+        "incomplete": bool(excluded or rough),
         "excluded": excluded,
+        "rough": rough,
     }

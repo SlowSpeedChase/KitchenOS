@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from lib import paths, serving_ledger
+from lib import day_summary, macro_targets, paths, serving_ledger
 from lib.meal_plan_parser import get_week_start_date, fmt_mult
 from templates.meal_plan_template import format_week_range
 
@@ -78,6 +78,12 @@ def render_week_markdown(week: str, recipes_dir) -> str:
                         if p["cook_id"] not in known_ids}
     cooks += [serving_ledger.get_cook(cid) for cid in sorted(foreign_cook_ids)]
     totals = serving_ledger.day_totals(week, recipes_dir)
+    try:
+        vault = paths.vault_root()
+        targets = macro_targets.load_macro_targets(vault)
+        shares = macro_targets.load_slot_shares(vault).shares
+    except Exception:
+        targets, shares = None, {}
 
     def fmt_date(d):
         return d.strftime("%b %-d")
@@ -103,24 +109,23 @@ def render_week_markdown(week: str, recipes_dir) -> str:
         lines.append("### Notes")
         t = totals.get(date_iso)
         if t and any(t[k] for k in ("calories", "protein", "carbs", "fat")):
-            flag = " ⚠" if t["incomplete"] else ""
+            # `~` marks a total that includes a rough estimate (2026-12: rough
+            # numbers are counted and labelled, no longer left out).
+            mark = "~" if t["incomplete"] else ""
             lines.append(
-                f"Totals: {round(t['calories'])} kcal ·"
+                f"Totals: {mark}{round(t['calories'])} kcal ·"
                 f" {round(t['protein'])}p / {round(t['carbs'])}c /"
-                f" {round(t['fat'])}f{flag}")
+                f" {round(t['fat'])}f")
         # Separately, and NOT inside the branch above: a day whose only recipe
-        # was excluded totals zero, so the Totals line does not render at all and
-        # the day used to come out blank — no figure, no ⚠, no reason. The
-        # exclusion is the one thing worth saying about such a day.
+        # has no number totals zero, so the Totals line does not render at all —
+        # the notes are then the one thing worth saying about the day.
         #
         # A blockquote with no [[wikilink]] is invisible to every reader of this
         # file: extract_meals_for_day, import_legacy_week and
         # shopping_list_generator.extract_recipe_links all match on links only.
-        if t and t["excluded"]:
-            lines.append(
-                f"> Excludes: {', '.join(t['excluded'])} — nutrition data"
-                " missing, below the coverage threshold, or outside plausible"
-                " bounds. Fix at /nutrition-review.")
+        if t:
+            for note in day_summary.notes(day_summary.day_summary(t, targets, shares)):
+                lines.append(f"> {note}")
         lines.append("")
         lines.append("")
     return "\n".join(lines)

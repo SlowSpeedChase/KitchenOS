@@ -136,9 +136,15 @@ class TestCanSizeAside:
                                          rel=0.01)
         assert gr.needs_review
 
-    def test_no_aside_still_unresolved(self):
+    def test_no_aside_assumes_the_standard_can_and_says_so(self):
+        # Was "still unresolved". A can with no stated size counted as nothing
+        # (or as one *piece* of its contents), which dropped real calories from
+        # every recipe that says "a can of". It is now an assumed 15 oz can,
+        # flagged for review — see config/can_sizes.json.
         gr = self._grams("1", "can", "chickpeas")
-        assert gr.method == "unresolved"
+        assert gr.method == "can_default"
+        assert gr.grams == pytest.approx(15 * 28.3495, rel=0.01)
+        assert gr.needs_review
 
     def test_ounce_aside_on_non_container_unit_ignored(self):
         # "(15-ounce)" on a cup line is not a per-unit weight.

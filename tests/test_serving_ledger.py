@@ -319,22 +319,25 @@ def test_day_totals_sum_placed_servings(tmp_db, tmp_vault):
     assert totals["2026-07-08"]["protein"] == 30
 
 
-def test_day_totals_excludes_low_coverage(tmp_db, tmp_vault):
-    """Below the coverage threshold the number is omitted, not merely flagged.
+def test_day_totals_counts_low_coverage_as_rough(tmp_db, tmp_vault):
+    """Below the coverage threshold the number is counted, marked and explained.
 
-    This used to sum the recipe and set `incomplete`, which put an undercounted
-    figure on screen beside a warning that did not say what was wrong with it.
-    `meal_nutrition` already excluded-and-named the same recipe, so a plate
-    containing it reported one number on its card and a different one in the
-    day-totals row.
+    History: first it was summed with a bare `incomplete` flag (a warning that
+    did not say what was wrong); then it was omitted outright, which on the live
+    plan left 17 of 21 planned days reading 0 kcal. Since 2026-12 an undercounted
+    figure is shown as rough *with its reason*, and `meal_nutrition` applies the
+    same label so a plate's card and its day row still agree.
     """
     recipes = _write_recipe(tmp_vault, "Mystery Soup", LOW_COVERAGE_MD)
     sl.create_cook(recipe="Mystery Soup", week="2026-W28", scale=1.0,
                    servings_produced=4.0, date="2026-07-07", meal="dinner")
     day = sl.day_totals("2026-W28", recipes)["2026-07-07"]
     assert day["incomplete"] is True
-    assert day["calories"] == 0
-    assert day["excluded"] == ["Mystery Soup"]
+    assert day["calories"] == 500
+    assert day["excluded"] == []
+    assert day["rough"] == [{"recipe": "Mystery Soup",
+                             "reason": "some ingredients not counted"}]
+    assert day["slots"] == ["dinner"]
 
 
 def test_day_totals_excludes_unknown_servings(tmp_db, tmp_vault):

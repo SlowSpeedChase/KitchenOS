@@ -1,0 +1,30 @@
+{
+  "_comment": "Edible share of a cut bought with bone in. Approximations of USDA SR Legacy refuse figures, rounded; hand-correctable. First matching pattern wins. Skipped when the line says boneless, and applied only to protein-dense foods. A line it touches is marked needs_review.",
+  "rules": [
+    {
+      "pattern": "\\bshanks?\\b",
+      "edible": 0.62,
+      "why": "shank, bone in"
+    },
+    {
+      "pattern": "\\b(drumsticks?|chicken wings?)\\b",
+      "edible": 0.66,
+      "why": "drumstick or wing, bone in"
+    },
+    {
+      "pattern": "\\bwhole chicken\\b",
+      "edible": 0.68,
+      "why": "whole bird"
+    },
+    {
+      "pattern": "\\b(spare ?ribs?|short ribs?|back ribs?|oxtails?)\\b",
+      "edible": 0.65,
+      "why": "ribs or oxtail, bone in"
+    },
+    {
+      "pattern": "\\bbone[- ]in\\b",
+      "edible": 0.78,
+      "why": "bone-in cut"
+    }
+  ]
+}
