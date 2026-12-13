@@ -43,7 +43,7 @@ counting as bought:
 - a recorded cook that today's build no longer counts, and that is gone
   from the ledger, never made and not yet due, was moved or cancelled, not
   eaten: on any rebuild, same day or roll, it leaves the record and uses
-  nothing. "Not yet due" means dated today or later, or undated in an ISO
+  nothing (unless that roll forgets every purchase, below). "Not yet due" means dated today or later, or undated in an ISO
   week that ends today or later, wherever its servings are placed. The
   caller reports which recorded cooks exist and their details now; the
   merge has no ledger access, and a cook it was told nothing about counts as
@@ -61,7 +61,9 @@ counting as bought:
   today, and their markdown days;
 - at a roll, no record (a note written before it existed, or a damaged note
   whose metadata is lost or malformed), a gap over 30 days or a failed
-  lookup forget every remembered purchase (``ALL_USED``). On a same-day
+  gap lookup forget every remembered purchase (``ALL_USED``). A failed
+  lookup of the recorded cooks does not: it leaves every dropped cook
+  counted as existing, so each is used rather than cancelled. On a same-day
   rebuild a missing or malformed record only restarts the record from
   today's build: purchases are kept, and the meals it carried are dropped.
 
@@ -71,8 +73,12 @@ Known limits, each a way the list can be wrong:
   marked made is treated as cancelled, so its purchase stays remembered and
   can hide a later need for the same ingredient. That includes a meal cooked
   through ``POST /api/cook``, ``cook_recipe`` or the command bar's "I cooked
-  ...", then deleted; and, rarely, a meal marked cooked and deleted before
-  the rebuild that change triggers has run;
+  ...", then deleted; and, rarely, a meal marked made (cooked, judged,
+  frozen or binned) and deleted before the rebuild that change triggers
+  has run;
+- servings can be frozen or binned from a cook that was only planned; such
+  a cook then counts as made, so deleting it uses its purchase (the list
+  may ask again);
 - undoing a delete after the meal's date has passed restores a cook that no
   window counts again, so it is never used and its purchase stays
   remembered; undone before then, it is simply counted again;
