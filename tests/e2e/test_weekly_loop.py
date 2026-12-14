@@ -458,7 +458,7 @@ def test_a_plate_lands_in_the_day_totals_row(live_server, page, page_errors):
     cell.wait_for(timeout=15_000)
     text = cell.inner_text()
     actual = int(cell.get_attribute("data-total"))
-    assert str(actual) in text, f"data-total {actual} is not what the row shows: {text!r}"
+    assert text.split(" / ")[0].strip() == str(actual), f"data-total {actual} is not what the row shows: {text!r}"
     assert abs(actual - expected) <= 1, (
         f"plate reports {expected} kcal on its card but the day row says {text!r}"
     )

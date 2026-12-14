@@ -3439,12 +3439,10 @@
                 if (!cell) return;
                 const iso = dayDates[day];
                 cell.dataset.date = iso || '';
-                // No board: nothing is known, "—" is all there is to say. A board without
-                // records (the server could not build them) may well have meals, so
-                // renderDay(null) says it could not read the plan.
-                cell.innerHTML = weekBoard
-                    ? window.KitchenDayMacros.renderDay(records ? records[iso] : null)
-                    : '<span class="day-macros-empty">—</span>';
+                // No board (the fetch failed) or a board without records: the day may well
+                // have meals, so "—" (nothing planned) would be a lie. renderDay(null)
+                // says it could not read the plan.
+                cell.innerHTML = window.KitchenDayMacros.renderDay(records ? records[iso] : null);
             });
         }
 
@@ -3565,13 +3563,15 @@
         // A markdown-week save changes the day's numbers but does not reload the
         // board. Refetch it and repaint ONLY the totals row: no cards, no board-mode
         // flip, no focus change. A failed or superseded refresh changes nothing.
+        let refreshSeq = 0;   // orders refreshes: only the newest one may paint
         async function refreshDayTotals(week) {
             const gen = boardLoadGen;
+            const seq = ++refreshSeq;
             try {
                 const resp = await fetch(`/api/week-board/${week}`);
                 if (!resp.ok) return;
                 const fresh = await resp.json();
-                if (gen !== boardLoadGen || week !== currentWeek || !weekBoard) return;
+                if (seq !== refreshSeq || gen !== boardLoadGen || week !== currentWeek || !weekBoard) return;
                 if (fresh && fresh.cooks && fresh.cooks.length > 0) return;  // now board-backed: a full load decides
                 weekBoard.day_macros = fresh.day_macros;
                 renderDayTotals();
@@ -5641,6 +5641,16 @@
                 showToast(isUpdate ? 'Meal updated' : 'Meal created');
                 closeMealEditor();
                 await loadMeals();
+                // A plate's macros come from the source; a planned plate's day row may
+                // have changed. Ledger weeks reload the board like every other ledger
+                // mutation; markdown weeks repaint just the row.
+                if (isUpdate && !boardStateUnknown) {
+                    if (weekBoard && weekBoard.cooks && weekBoard.cooks.length > 0) {
+                        await loadWeekBoard(currentWeek);
+                    } else {
+                        refreshDayTotals(currentWeek);
+                    }
+                }
             } catch (err) {
                 console.error(err);
                 showToast('Failed to save meal', 'error');

@@ -138,6 +138,98 @@ def test_a_board_without_day_records_says_it_could_not_read_the_plan(totals_serv
     assert page_errors == []
 
 
+@covers("/meal-planner", "/api/week-board/<week>")
+def test_a_failed_board_fetch_says_it_could_not_read_the_plan(totals_server, page):
+    page.route("**/api/week-board/**", lambda route: route.abort())
+    page.goto(totals_server.url("/meal-planner?week=2026-W50"), wait_until="domcontentloaded")
+    page.wait_for_selector(".totals-cell[data-date='2026-12-09'] .day-macros-unreadable",
+                           timeout=15_000)
+    assert page.locator(".totals-cell .day-macros-empty").count() == 0
+
+
+@covers("/meal-planner", "/api/week-board/<week>", "/api/day-macros")
+def test_editing_a_plate_refreshes_the_day_row(totals_server, page, page_errors):
+    """Monday of W51 plans Total Plate (Wrap x1 + Oats x1.5). Raising the Oats share
+    in the meal editor changes Monday's numbers; the row must follow the source."""
+    plate = totals_server.vault / "Meals" / "Total Plate.meal.md"
+    original = plate.read_text()
+    try:
+        before = read_day_macros(totals_server, week="2026-W51")
+        _open_planner(page, totals_server, "2026-W51")
+        page.click("#tab-meals")
+        page.locator('.meal-card[data-name="Total Plate"] .meal-edit-btn').click()
+        page.wait_for_selector("#meal-modal.visible")
+        row = next(r for r in page.locator(".sub-recipe-row").all()
+                   if r.locator("select").input_value() == "Total Oats")
+        row.locator("input").fill("3")
+        row.locator("input").dispatch_event("input")
+        with page.expect_response(lambda r: r.request.method == "PUT"
+                                  and "/api/meals/" in r.url) as saved:
+            page.click("#meal-modal-save")
+        assert saved.value.ok
+        source = read_day_macros(totals_server, week="2026-W51")
+        assert source["2026-12-14"]["totals"] != before["2026-12-14"]["totals"]
+        page.wait_for_function(
+            "(want) => { const l = document.querySelector("
+            "'.totals-cell[data-date=\"2026-12-14\"] .day-macros-line[data-macro=\"calories\"]');"
+            " return !!l && Number(l.dataset.total) === want; }",
+            arg=source["2026-12-14"]["totals"]["calories"], timeout=10_000)
+        assert_same_totals(source, on_surface=read_rendered_days(page, _ROW))
+        assert page_errors == []
+    finally:
+        plate.write_text(original)
+
+
+@covers("/meal-planner", "/api/meal-plan/<week>", "/api/week-board/<week>", "/api/day-macros")
+def test_a_slow_refresh_cannot_overwrite_a_newer_one(totals_server, page, page_errors):
+    """Two saves, two refreshes. The first refresh's response is held back until the
+    second has been answered; the row must still end on the newer numbers."""
+    plan = totals_server.vault / "Meal Plans" / "2026-W51.md"
+    original = plan.read_text()
+    held = []
+
+    def answer(route):
+        response = route.fetch()          # the server answers now, in request order
+        if not held:
+            held.append((route, response))   # refresh A: delivered late
+            return
+        route.fulfill(response=response)
+        late_route, late = held[0]
+        late_route.fulfill(response=late)
+        held.append(None)
+
+    try:
+        _open_planner(page, totals_server, "2026-W51")
+        page.route("**/api/week-board/**", answer)
+        for day, meal in (("Tuesday", "dinner"), ("Wednesday", "lunch")):
+            card = page.locator(f'.grid-cell[data-day="{day}"][data-meal="{meal}"] .grid-card')
+            assert card.count() == 1
+            card.hover()
+            with page.expect_response(lambda r: r.request.method == "PUT"
+                                      and "/api/meal-plan/2026-W51" in r.url):
+                card.locator(".remove-btn").click()
+            if day == "Tuesday":
+                deadline = 0
+                while not held and deadline < 100:
+                    page.wait_for_timeout(100)
+                    deadline += 1
+                assert held, "the first refresh never asked for the board"
+        deadline = 0
+        while len(held) < 2 and deadline < 100:
+            page.wait_for_timeout(100)
+            deadline += 1
+        assert len(held) == 2, "the second refresh never completed"
+        page.wait_for_timeout(500)
+        source = read_day_macros(totals_server, week="2026-W51")
+        assert source["2026-12-15"]["planned"] is False
+        assert source["2026-12-16"]["totals"]["calories"] != 500   # Stew is gone
+        assert_same_totals(source, on_surface=read_rendered_days(page, _ROW))
+        assert page_errors == []
+    finally:
+        page.unroute("**/api/week-board/**")
+        plan.write_text(original)
+
+
 @covers("/meal-planner", "/api/meal-plan/<week>", "/api/week-board/<week>", "/api/day-macros")
 def test_a_save_in_a_markdown_week_refreshes_the_day_row(totals_server, page, page_errors):
     """Keep this LAST in the module: it rewrites W51 (restored afterwards)."""
