@@ -1516,3 +1516,13 @@ def test_living_unchecked_fallback_dropped_but_checked_one_kept(note):
     add_manual_item("rolling", "milk")
     doc = save([], fallback=[POTSTICKERS, other])
     assert ("0.5 gal milk", "fallback", True) in _texts_tags(doc)
+
+
+def test_living_a_ticked_plain_row_covers_the_staple(note):
+    from lib.shopping_note import add_manual_item
+
+    save([])
+    row = add_manual_item("rolling", "frozen potstickers")
+    tick(note, row.id)
+    doc = save([], fallback=[POTSTICKERS])
+    assert _texts_tags(doc) == [("frozen potstickers", None, True)]

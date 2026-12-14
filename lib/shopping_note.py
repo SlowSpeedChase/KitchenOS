@@ -439,6 +439,9 @@ def _single_line(text) -> bool:
     )
 
 
+_TIMES = re.compile(r"\s*×\s*\d+(?:\.\d+)?\s*$")
+
+
 def names_staple(text, key) -> bool:
     """Does the list line ``text`` name the par staple ``key``?
 
@@ -449,6 +452,8 @@ def names_staple(text, key) -> bool:
     target = normalize_name(key)
     if not target or not text:
         return False
+    # The fallback row itself reads "name ×N" when the par is more than one.
+    text = _TIMES.sub("", text)
     item = parse_ingredient_best(text).get("item") or text
     return target in (normalize_name(text), normalize_name(item))
 

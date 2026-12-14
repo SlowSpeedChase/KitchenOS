@@ -484,3 +484,16 @@ def test_an_unrelated_row_does_not_cover_a_staple(tmp_vault, tmp_db):
     add_manual_item(WEEK, "frozen peas")
     save([POTSTICKERS], lines=[])
     assert [r[1] for r in rows()] == ["frozen peas", "frozen potstickers"]
+
+
+def test_names_staple_reads_the_times_n_form_and_stays_exact():
+    from lib.shopping_note import names_staple
+
+    assert names_staple("frozen potstickers ×2", "frozen potstickers")
+    assert names_staple("Frozen Potstickers ×12", "frozen potstickers")
+    assert names_staple("frozen potstickers", "frozen potstickers")
+    assert not names_staple("frozen potstickers ×2", "frozen peas")
+    # Not widened: these unit forms are still not recognised.
+    assert not names_staple("2 bags frozen potstickers", "frozen potstickers")
+    assert not names_staple("1 pkg frozen potstickers", "frozen potstickers")
+    assert not names_staple("1 gallon milk", "milk")

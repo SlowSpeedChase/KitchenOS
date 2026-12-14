@@ -374,7 +374,7 @@ def test_the_connector_ticks_one_of_two_rows_with_the_same_text_by_handle(window
     assert f"- {plain.group(1)} frozen potstickers [unchecked]" in ambiguous, ambiguous
 
     (ticked, after) = run_tools(window_server, [
-        ["check_off_shopping_item", {"item": plain.group(1), "week": "rolling"}],
+        ["check_off_shopping_item", {"item": f"{plain.group(1)} frozen potstickers", "week": "rolling"}],
         ["get_shopping_list", {"week": "rolling"}],
     ])
     assert ticked.startswith("Checked off: frozen potstickers"), ticked
