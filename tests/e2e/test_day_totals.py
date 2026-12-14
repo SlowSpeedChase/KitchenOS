@@ -230,6 +230,39 @@ def test_a_slow_refresh_cannot_overwrite_a_newer_one(totals_server, page, page_e
         plan.write_text(original)
 
 
+@covers("/meal-planner", "/api/day-macros", "/api/week-board/<week>")
+def test_a_markdown_week_with_a_leftover_from_another_week(totals_server, page, page_errors):
+    """W52 has no cooks of its own and a plan file (breakfast + dinner on Mon Dec 21);
+    the spare W50 Total Oats serving is placed on its lunch through the ledger API.
+    The day counts both: Oats 301/21/31/11 (md) + Wrap 450/30/40/15 (md)
+    + Oats 301/21/31/11 (placed) = 1052 / 72 / 102 / 37, 3 of 4 meals; protein
+    72 < 0.9 x 150 = 135 with breakfast, lunch and dinner planned -> low."""
+    plan = totals_server.vault / "Meal Plans" / "2026-W52.md"
+    cooks = requests.get(totals_server.url("/api/week-board/2026-W50"), timeout=30).json()["cooks"]
+    oats = next(c for c in cooks if c["recipe"] == "Total Oats")   # 2 made, 1 placed
+    made = requests.post(totals_server.url("/api/placements"), timeout=30, json={
+        "cook_id": oats["id"], "destination": "slot", "count": 1,
+        "date": "2026-12-21", "meal": "lunch"})
+    assert made.status_code == 201, made.text
+    try:
+        plan.write_text("# Meal Plan - Week 52\n\n## Monday (Dec 21)\n### Breakfast\n"
+                        "[[Total Oats]]\n### Lunch\n\n### Snack\n\n### Dinner\n[[Total Wrap]]\n"
+                        "### Notes\n\n")
+        source = read_day_macros(totals_server, week="2026-W52")
+        mon = source["2026-12-21"]
+        assert mon["totals"] == dict(zip(MACROS, (1052, 72, 102, 37)))
+        assert mon["meals_planned"] == 3 and mon["flags"]["protein_low"] is True
+        _open_planner(page, totals_server, "2026-W52")
+        assert not page.evaluate("document.body.classList.contains('board-mode')")
+        assert_same_totals(source, on_surface=read_rendered_days(page, _ROW))
+        assert "1052 / 2000" in _cell_text(page, "2026-12-21")
+        assert "3 of 4 meals planned" in _cell_text(page, "2026-12-21")
+        assert page_errors == []
+    finally:
+        requests.delete(totals_server.url(f"/api/placements/{made.json()['id']}"), timeout=30)
+        plan.unlink(missing_ok=True)
+
+
 @covers("/meal-planner", "/api/meal-plan/<week>", "/api/week-board/<week>", "/api/day-macros")
 def test_a_save_in_a_markdown_week_refreshes_the_day_row(totals_server, page, page_errors):
     """Keep this LAST in the module: it rewrites W51 (restored afterwards)."""

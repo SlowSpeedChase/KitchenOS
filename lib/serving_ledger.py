@@ -815,8 +815,9 @@ def placements_for_week(week: str) -> list[dict]:
 def week_owner(week: str, plans_dir=None) -> Optional[str]:
     """Who owns an ISO week's plan: ``"ledger"``, ``"links"`` (markdown) or ``None``.
 
-    The one classing rule (the shopping list and ``lib/day_summary`` both call
-    it). A week with any ledger cook or slot placement is ledger-owned, and its
+    The shopping list's classing rule. (``lib/day_summary.week_parts`` has its
+    own: a day total adds a markdown week's meals and other weeks' leftovers
+    placed there, where this says "ledger" and the list reads cooks only.) A week with any ledger cook or slot placement is ledger-owned, and its
     markdown file, if any, is only a mirror that is never read as a plan. Any
     other week is markdown-owned when its plan file exists, and ``None``
     (nothing planned) when it does not. ``plans_dir`` defaults to the vault's

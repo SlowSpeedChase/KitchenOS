@@ -108,12 +108,21 @@ def _ledger_days(week: str, wanted: set, recipes_dir: Path, cache: dict) -> dict
 
 
 def _markdown_days(week: str, wanted: set, vault_path: Path, recipes_dir: Path,
-                   cache: dict) -> dict:
-    """A markdown-owned week: every entry in every slot, bundles flattened,
-    per-serving macros x the entry's servings, same label rule as the ledger."""
+                   cache: dict, *, drop_leftover_lines: bool = False) -> dict:
+    """A markdown week: every entry in every slot, bundles flattened,
+    per-serving macros x the entry's servings, same label rule as the ledger.
+
+    ``drop_leftover_lines``: when the ledger part of the same week is counted
+    too, a ``[[X]] (leftover xN)`` line is ``week_view``'s rendering of a ledger
+    placement the ledger part already counts, so it is skipped (the rule
+    ``week_view.import_legacy_week`` uses for the same reason).
+    """
     from lib.meal_plan_parser import flatten_to_recipes, parse_meal_plan
 
     content = (vault_path / "Meal Plans" / f"{week}.md").read_text(encoding="utf-8")
+    if drop_leftover_lines:
+        content = "\n".join(line for line in content.splitlines()
+                            if "(leftover" not in line)
     out = {}
     for day in parse_meal_plan(content, int(week[:4]), int(week[6:]), all_entries=True):
         iso = day["date"].isoformat()
@@ -136,6 +145,42 @@ def _markdown_days(week: str, wanted: set, vault_path: Path, recipes_dir: Path,
         if acc["slots"]:
             out[iso] = _check_finite(acc)
     return out
+
+
+def week_parts(week: str, plans_dir: Path) -> tuple[bool, bool]:
+    """``(markdown, ledger)``: which parts of ISO ``week`` its day totals count.
+
+    - the week has cooks of its own (``cooks.week`` is this week): the ledger
+      only. Its markdown file is the ledger's generated view; reading it too
+      would count every meal twice.
+    - no cooks of its own, plan file exists: the markdown, plus the ledger
+      when servings from other weeks' cooks are placed on its dates. That is
+      the week the planner draws from markdown (``board.cooks`` is empty), so
+      dropping its markdown meals because a leftover landed there would print
+      a smaller day than the one on screen.
+    - no cooks, no plan file: the ledger when it has placements there.
+    - nothing: neither (not planned).
+
+    This is deliberately not ``serving_ledger.week_owner`` (one owner per week,
+    which the shopping list keeps): a day total has to add both halves.
+    """
+    if serving_ledger.cooks_for_week(week):
+        return False, True
+    has_plan = (Path(plans_dir) / f"{week}.md").exists()
+    return has_plan, bool(serving_ledger.placements_for_week(week))
+
+
+def _merge(into: dict, more: dict) -> dict:
+    """Add one part's day to another's: raw sums (rounded later, once), slots
+    as a set (a slot with a markdown entry and a placement counts once), each
+    rough or left-out recipe named once, first appearance first."""
+    for k in MACROS:
+        into["sums"][k] += more["sums"][k]
+    into["slots"] |= more["slots"]
+    into["rough"] += [name for name in more["rough"] if name not in into["rough"]]
+    for name, codes in more["excluded"].items():
+        into["excluded"].setdefault(name, codes)
+    return _check_finite(into)
 
 
 def flags(totals: Optional[dict], targets: dict, slots) -> dict:
@@ -214,11 +259,11 @@ def for_dates(dates: list[date], vault_path: Path, recipes_dir: Path) -> dict:
     """``{"targets": {...}, "days": {"YYYY-MM-DD": Day}}`` for exactly these dates,
     in the order given, planned or not.
 
-    Each ISO week the dates touch is classed by ``serving_ledger.week_owner``
-    (the shopping list's rule): ledger-owned weeks come from
-    ``serving_ledger.day_totals``, markdown-owned weeks from their plan file.
-    A week that cannot be read gives its days ``"error": "unreadable"`` and is
-    logged; the other weeks are unaffected.
+    ``week_parts`` says, per ISO week the dates touch, whether its plan file,
+    its ledger placements (``serving_ledger.day_totals``) or both are counted;
+    both parts are summed raw and rounded once. A week that cannot be read
+    gives its days ``"error": "unreadable"`` and is logged; the other weeks are
+    unaffected.
     """
     vault_path, recipes_dir = Path(vault_path), Path(recipes_dir)
     targets = macro_targets.read_targets(vault_path)
@@ -231,11 +276,14 @@ def for_dates(dates: list[date], vault_path: Path, recipes_dir: Path) -> dict:
     broken: set = set()
     for week, wanted in by_week.items():
         try:
-            owner = serving_ledger.week_owner(week, vault_path / "Meal Plans")
-            if owner == "ledger":
-                accs.update(_ledger_days(week, wanted, recipes_dir, cache))
-            elif owner == "links":
-                accs.update(_markdown_days(week, wanted, vault_path, recipes_dir, cache))
+            markdown, ledger = week_parts(week, vault_path / "Meal Plans")
+            week_accs = (_markdown_days(week, wanted, vault_path, recipes_dir, cache,
+                                        drop_leftover_lines=ledger)
+                         if markdown else {})
+            if ledger:
+                for iso, acc in _ledger_days(week, wanted, recipes_dir, cache).items():
+                    week_accs[iso] = _merge(week_accs[iso], acc) if iso in week_accs else acc
+            accs.update(week_accs)
         except _UNREADABLE:
             logger.exception("day_summary: could not read week %s", week)
             broken |= wanted

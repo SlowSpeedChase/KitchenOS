@@ -761,7 +761,7 @@ def test_find_recent_bundle_absorbs_a_double_tap(tmp_db, tmp_vault):
                                  "2026-07-07", "lunch", window_s=10) is None
 
 
-# --- week_owner: the one classing rule (shopping list and day totals) ------
+# --- week_owner: the shopping list's classing rule (day totals use day_summary.week_parts)
 
 def test_week_owner_is_links_then_ledger_then_none(tmp_db, tmp_vault):
     plans = tmp_vault / "Meal Plans"
