@@ -1495,7 +1495,8 @@ def test_living_no_fallback_row_when_a_manual_row_names_the_staple(note):
 
 
 def test_living_no_fallback_row_when_a_generated_row_names_the_staple(note):
-    doc = save([line("frozen potstickers", "1", "lb")], fallback=[POTSTICKERS])
+    doc = save([line("frozen potstickers", "1", "lb")],
+               fallback=[dict(POTSTICKERS, to_buy=1, unit="lb")])
     assert [r.tag for r in doc.rows] == [None]
 
 
@@ -1526,3 +1527,47 @@ def test_living_a_ticked_plain_row_covers_the_staple(note):
     tick(note, row.id)
     doc = save([], fallback=[POTSTICKERS])
     assert _texts_tags(doc) == [("frozen potstickers", None, True)]
+
+
+THIGHS = {"key": "chicken thighs", "text": "3 lb chicken thighs", "to_buy": 3, "unit": "lb"}
+
+
+def _rows(lines, fallback=THIGHS):
+    return [(r.text, r.tag) for r in save(lines, fallback=[fallback]).rows]
+
+
+def test_living_a_smaller_row_keeps_the_fallback_for_the_full_shortfall(note):
+    assert _rows([line("chicken thighs", "1", "lb")]) == [
+        ("1 lb chicken thighs", None), ("3 lb chicken thighs", "fallback")]
+
+
+def test_living_a_full_row_hides_it_and_a_dropped_amount_brings_it_back(note):
+    assert _rows([line("chicken thighs", "3", "lb")]) == [("3 lb chicken thighs", None)]
+    assert _rows([line("chicken thighs", "2", "lb")]) == [
+        ("2 lb chicken thighs", None), ("3 lb chicken thighs", "fallback")]
+
+
+def test_living_rows_are_summed_with_unit_conversion(note):
+    from lib.shopping_note import add_manual_item
+
+    save([])
+    add_manual_item("rolling", "1 lb chicken thighs")
+    add_manual_item("rolling", "32 oz chicken thighs")
+    assert [t for _, t in _rows([])] == [None, None]
+    add_manual_item("rolling", "5 cups chicken thighs")  # volume: not comparable, adds nothing
+    assert [t for _, t in _rows([])] == [None, None, None]
+
+
+def test_living_incomparable_units_keep_the_fallback(note):
+    from lib.shopping_note import add_manual_item
+
+    save([])
+    add_manual_item("rolling", "5 cups chicken thighs")
+    assert ("3 lb chicken thighs", "fallback") in _rows([])
+
+
+def test_living_a_ticked_fallback_is_not_removed_by_a_full_cover(note):
+    doc = save([], fallback=[THIGHS])
+    tick(note, doc.rows[0].id)
+    doc = save([line("chicken thighs", "3", "lb")], fallback=[THIGHS])
+    assert ("3 lb chicken thighs", "fallback", True) in [(r.text, r.tag, r.completed) for r in doc.rows]

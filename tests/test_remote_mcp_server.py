@@ -182,6 +182,14 @@ class TestDuplicateTextRows:
             post.return_value.json.return_value = {"rows": []}
             assert set_shopping_item_checked("w", "7")["status"] == "updated"
 
+    def test_a_pasted_line_may_keep_its_checkbox(self):
+        for pasted, row_id in (("- [ ] #2 frozen potstickers (fallback)", "manual:111"),
+                               ("- [x] #3 frozen potstickers", "manual:222"),
+                               ("-   [ ]   frozen potstickers (fallback)", "manual:111")):
+            result, post = self._check(pasted)
+            assert result["status"] == "updated", (pasted, result)
+            assert post.call_args.kwargs["json"]["row_id"] == row_id
+
     def test_a_bare_handle_needs_the_list_version(self):
         result, post = self._check("#3")
         assert "list_version" in result["error"] and "#N" in result["error"] and post.call_count == 0

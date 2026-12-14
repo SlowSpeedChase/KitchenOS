@@ -326,6 +326,7 @@ def add_shopping_item(week: str, text: str) -> dict:
 
 _POSITION = re.compile(r"#\s*(\d+)(?:\s+(.+))?$", re.DOTALL)
 _TAG_SUFFIX = re.compile(r"\s*\(\s*(fallback)\s*\)$", re.IGNORECASE)
+_CHECKBOX = re.compile(r"^-\s*\[[ xX]\]\s*")
 VERSION_LEN = 8
 
 
@@ -371,7 +372,8 @@ def set_shopping_item_checked(week: str, item: str, checked: bool = True,
         return doc
     rows = doc.get("rows", [])
     numbered = list(enumerate(rows, 1))
-    query = item.strip()
+    # A pasted printed line may still carry its checkbox.
+    query = _CHECKBOX.sub("", item.strip(), count=1).strip()
     needle = query.lower()
     by_position = _POSITION.fullmatch(query)
     if by_position:

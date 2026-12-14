@@ -21,6 +21,12 @@ from lib.ingredient_aggregator import (
     get_unit_family,
     parse_amount_to_float,
 )
+from lib.ingredient_aggregator import (
+    convert_to_base_unit,
+    get_unit_family,
+    parse_amount_to_float,
+    unit_compatibility,
+)
 from lib.ingredient_normalizer import normalize_name
 from lib.ingredient_parser import parse_ingredient_best
 from lib.note_mutation import content_hash, mutate_note
@@ -253,14 +259,7 @@ def save_shopping_note(
     if any(not isinstance(x, str) or "\n" in x for x in inventory_matches):
         raise ValueError("Inventory matches must be single-line text")
     if fallback_items is not None:
-        wanted = {}
-        for f in fallback_items:
-            key, text = (
-                (f.get("key"), f.get("text")) if isinstance(f, dict) else (None, None)
-            )
-            if not isinstance(key, str) or not key or not _single_line(text):
-                raise ValueError("Fallback items need a key and single-line text")
-            wanted.setdefault(key, text)
+        wanted = wanted_from(fallback_items)
 
     def transform(content):
         old = parse_document(content)
@@ -458,23 +457,107 @@ def names_staple(text, key) -> bool:
     return target in (normalize_name(text), normalize_name(item))
 
 
-def covered_staples(wanted, rows) -> set:
-    """Keys of the wanted fallback staples a non-fallback row already names.
+class Wanted(dict):
+    """``{staple key: fallback row text}``, plus ``shortfalls``: ``{key: (amount, unit)}``.
 
-    A row that is checked still counts: it was bought, and until the receipt
-    is confirmed the inventory still reads short, so a fresh fallback row would
-    only ask the shopper to buy it again.
+    The shortfall (par minus on hand) is what the fallback row asks for; it
+    comes from the ``to_buy`` and ``unit`` of each ``fallback_items`` entry and
+    is absent for a caller that sends only key and text.
     """
-    texts = [r.text for r in rows if r.tag != FALLBACK_TAG]
-    return {k for k in wanted if any(names_staple(t, k) for t in texts)}
+
+    shortfalls: dict
+
+
+def wanted_from(fallback_items) -> Wanted:
+    wanted = Wanted()
+    wanted.shortfalls = {}
+    for f in fallback_items:
+        key, text = (f.get("key"), f.get("text")) if isinstance(f, dict) else (None, None)
+        if not isinstance(key, str) or not key or not _single_line(text):
+            raise ValueError("Fallback items need a key and single-line text")
+        if key in wanted:
+            continue
+        wanted[key] = text
+        amount, unit = f.get("to_buy"), f.get("unit")
+        if (isinstance(amount, (int, float)) and not isinstance(amount, bool)
+                and amount > 0 and amount == amount and amount != float("inf")
+                and isinstance(unit, str)):
+            wanted.shortfalls[key] = (float(amount), unit)
+    return wanted
+
+
+_STARTS_WITH_AMOUNT = re.compile(r"\s*(?:\d|[¼½¾⅓⅔⅛⅜⅝⅞])")
+
+
+def _row_amount(row):
+    """``(amount, unit)`` a list row asks for, ``"none"`` when it states no
+    amount, or None when it has one that cannot be read."""
+    text = row.text or ""
+    times = _TIMES.search(text)
+    if times:  # "frozen potstickers ×2": a count of the staple itself
+        return float(re.search(r"[\d.]+", times.group()).group()), "ct"
+    if not _STARTS_WITH_AMOUNT.match(text):
+        return "none"
+    parsed = parse_ingredient_best(_TIMES.sub("", text))
+    amount = parse_amount_to_float(parsed.get("amount"))
+    if amount is None:
+        return None
+    return amount, parsed.get("unit") or ""
+
+
+def _covers(wanted, key, rows) -> bool:
+    """Do the non-fallback ``rows`` that name staple ``key`` cover its whole shortfall?
+
+    A manual row with no amount ("frozen potstickers") covers on its own: the
+    shopper listed the item. Otherwise the amounts of the rows naming it, in
+    the shortfall's unit or one the project's own converter reads exactly
+    (``unit_compatibility``), are summed and must reach the shortfall. Units
+    that cannot be compared count for nothing, so the fallback row stays.
+    """
+    named = [r for r in rows if r.tag != FALLBACK_TAG and names_staple(r.text, key)]
+    if not named:
+        return False
+    if any(r.kind == "manual" and _row_amount(r) == "none" for r in named):
+        return True
+    short = getattr(wanted, "shortfalls", {}).get(key)
+    if short is None:
+        return False
+    need, unit = short
+    family = get_unit_family(unit)
+    have = 0.0
+    for r in named:
+        got = _row_amount(r)
+        if not isinstance(got, tuple):
+            continue
+        amount, row_unit = got
+        how = unit_compatibility(row_unit, unit)
+        if how == "convert":
+            have += convert_to_base_unit(amount, row_unit, family) / convert_to_base_unit(
+                1.0, unit, family)
+        elif how == "one_to_one":
+            have += amount
+    return have >= need * (1 - 1e-3)  # unit tables round, as in par_staples
+
+
+def covered_staples(wanted, rows) -> set:
+    """Keys of the wanted fallback staples the non-fallback ``rows`` fully cover.
+
+    A checked row still counts: it was bought, and the inventory still reads
+    short until the receipt is confirmed, so a fresh fallback row would only
+    ask for the same thing again.
+    """
+    return {k for k in wanted if _covers(wanted, k, rows)}
 
 
 def _reconcile_fallbacks(manual, staple_of, wanted, others=()):
     """One fallback row per below-par staple; see save_shopping_note.
 
-    ``others`` are the list's generated rows. A staple that any non-fallback
-    row (generated or manual) already names gets no fallback row, and an
-    unchecked one is dropped; a checked fallback row is never removed.
+    ``others`` are the list's generated rows. A staple whose whole shortfall
+    the non-fallback rows (generated or manual) already cover gets no fallback
+    row, and an unchecked one is dropped; a checked fallback row is never
+    removed. A fallback row that stays beside a partial row keeps asking for
+    the FULL shortfall, not the remainder: the partial row's recipe gets cooked
+    from it, and the staple still has to be restocked to par.
     """
     covered = covered_staples(wanted, [*others, *manual])
     kept, seen = [], set()

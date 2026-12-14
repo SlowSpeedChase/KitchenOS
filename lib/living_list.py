@@ -138,6 +138,7 @@ from lib.shopping_note import (
     _single_line,
     _text_identity,
     covered_staples,
+    wanted_from,
     generated_identity,
     parse_document,
     read_shopping_note,
@@ -763,9 +764,11 @@ def _living_fallbacks(manual, staple_of, rows_meta, wanted, today=None, rolled=F
     tick saved before this field existed is stamped the same way, and a tick
     already STAPLE_TICK_DAYS old when first seen expires at that roll.
 
-    A staple that a non-fallback row (``others`` are the generated rows, plus
-    the manual ones) already names gets no new fallback row, and an unchecked
-    fallback row for it is dropped; a ticked one is left to the rules above.
+    A staple whose whole shortfall the non-fallback rows (``others`` are the
+    generated rows, plus the manual ones) already cover gets no new fallback
+    row, and an unchecked fallback row for it is dropped; a ticked one is left
+    to the rules above. A fallback row that stays beside a partial row asks for
+    the FULL shortfall, not the remainder (see ``_reconcile_fallbacks``).
 
     Returns ``(rows, staple_of, extra snapshot keys by row id)``.
     """
@@ -957,13 +960,7 @@ def _inventory_texts(inventory_matches) -> list[str]:
 def _wanted(fallback_items):
     if fallback_items is None:
         return None
-    wanted = {}
-    for f in fallback_items:
-        key, text = (f.get("key"), f.get("text")) if isinstance(f, dict) else (None, None)
-        if not isinstance(key, str) or not key or not _single_line(text):
-            raise ValueError("Fallback items need a key and single-line text")
-        wanted.setdefault(key, text)
-    return wanted
+    return wanted_from(fallback_items)
 
 
 def _write(
