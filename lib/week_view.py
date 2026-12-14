@@ -9,15 +9,18 @@ ledger cooks before the first mutation renders over it.
 """
 from __future__ import annotations
 
+import re
+from collections import Counter
 from datetime import timedelta
 
-from lib import day_summary, paths, serving_ledger
+from lib import day_summary, paths, serving_ledger, stored_twice
 from lib.meal_plan_parser import get_week_start_date, fmt_mult
 from templates.meal_plan_template import format_week_range
 
 MEALS = ("breakfast", "lunch", "snack", "dinner")
 MEAL_LABELS = {"breakfast": "Breakfast", "lunch": "Lunch",
                "snack": "Snack", "dinner": "Dinner"}
+_LINK = re.compile(r"\[\[([^\]|#]+)")
 DAY_NAMES = ("Monday", "Tuesday", "Wednesday", "Thursday",
              "Friday", "Saturday", "Sunday")
 
@@ -121,17 +124,48 @@ def render_week_markdown(week: str, recipes_dir) -> str:
     return "\n".join(lines)
 
 
-def write_week_markdown(week: str) -> None:
+def real_links(text: str) -> Counter:
+    """The ``[[links]]`` of a plan file that can be a meal, by recipe identity.
+
+    A ``[[X]] (leftover xN)`` line is this module's rendering of a placement,
+    never a meal of the file's own, so it is not counted.
+    """
+    return Counter(stored_twice.same_recipe(name)
+                   for line in text.splitlines() if "(leftover" not in line
+                   for name in _LINK.findall(line))
+
+
+def write_week_markdown(week: str, *, links_imported: bool = False) -> None:
     """Regenerate the week's Markdown view from the ledger.
 
     A week the ledger has never owned (no rows AND no plan file) is
     skipped. When the plan file exists but the ledger just emptied (last
     cook deleted), the clean empty skeleton is written so stale cards and
     [[links]] don't linger (the link-scan grocery fallback would see
-    phantom recipes). This is only called (via ``_regen_weeks``) for weeks
-    a mutation touched, and the pre-mutation legacy import converts
-    hand-edited files first, so untouched legacy weeks are never clobbered.
+    phantom recipes).
+
+    **No wipe.** The one rule for a file that holds meals the ledger may
+    never have seen: the legacy import runs FIRST, before the mutation
+    (``api_server._import_legacy_if_first_write``), and only then may the file
+    be replaced. This is the lowest point every regeneration passes, so the
+    rule is enforced here: when the new render would drop a real link of the
+    current file (``real_links``; leftover lines don't count) and the caller
+    does not pass ``links_imported=True`` — i.e. the import hook did not run
+    for this week — the file is left alone, unchanged, and a warning is
+    logged. A future route that forgets the hook leaves a stale file, never a
+    wiped one. When the import did run, the file is replaced, and a backup is
+    taken first exactly as the import hook takes it (``create_backup``).
+
+    Deciding this here without the hook is not possible: after the mutation,
+    "the last cook of this week was just deleted" (its ``[[X]] x1`` line is the
+    ledger's own) and "a mixed week lost its leftover" (``[[Oats]]`` was never
+    imported) leave the same rows and the same file. Importing here instead
+    would be wrong too: with the placement already gone, the written-back
+    ``[[Stew]]`` line can no longer be recognised and would come back as a
+    whole-batch cook.
     """
+    import logging
+    from lib.backup import create_backup
     from lib.note_mutation import mutation_lock
 
     plan_file = paths.meal_plans_dir() / f"{week}.md"
@@ -154,10 +188,18 @@ def write_week_markdown(week: str) -> None:
         # 25.7 s in that state). Same reasoning as `backup.write_note`'s no-op,
         # without the snapshot generated views don't want.
         try:
-            if plan_file.exists() and plan_file.read_text(encoding="utf-8") == content:
-                return
+            current = plan_file.read_text(encoding="utf-8") if plan_file.exists() else None
         except OSError:
-            pass  # unreadable for any reason → fall through and write
+            current = None  # unreadable for any reason → fall through and write
+        if current == content:
+            return
+        if current is not None and real_links(current) - real_links(content):
+            if not links_imported:
+                logging.getLogger(__name__).warning(
+                    "week view %s left alone: it holds meals the ledger has not "
+                    "imported (the import hook did not run for this write)", week)
+                return
+            create_backup(plan_file)
 
         plan_file.write_text(content, encoding="utf-8")
 
@@ -189,8 +231,13 @@ def import_legacy_week(week: str) -> list[int]:
     all of it placed at that slot (legacy assumption: eaten there).
     Lines containing ``(leftover`` are display text this module renders
     for slot placements — they never represent a cook, so they are
-    dropped before parsing. Callers must guard against weeks that already
-    have ledger rows (cooks or placements); this function does not.
+    dropped before parsing. A plain ``[[X]]`` line that is one of the week's
+    placements written back (a leftover stored twice, which the old grid save
+    produced) is skipped too, by ``stored_twice.drop_written_back`` — the rule
+    ``day_summary`` counts the same week by — so the leftover is not imported
+    as a second, whole-batch cook. The first entry left in a slot is imported
+    (the historical one-entry-per-slot shape). Callers must guard against
+    weeks that already have cooks of their own; this function does not.
     A ``[[Meal: X]]`` entry becomes a *bundle* — one cook per sub-recipe that
     still knows which plate it came from. It used to flatten into N independent
     cooks, losing the bundle at the moment of conversion, so the board could
@@ -207,10 +254,13 @@ def import_legacy_week(week: str) -> list[int]:
     content = plan_file.read_text(encoding="utf-8")
     content = "\n".join(line for line in content.splitlines()
                         if "(leftover" not in line)
-    for day_data in parse_meal_plan(content, year, week_num):
+    unmatched = stored_twice.placed(serving_ledger.placements_for_week(week))
+    for day_data in parse_meal_plan(content, year, week_num, all_entries=True):
         date_iso = day_data["date"].isoformat()
         for meal in MEALS:
-            entry = day_data.get(meal)
+            kept = stored_twice.drop_written_back(
+                day_data.get(meal) or [], date_iso, meal, unmatched)
+            entry = kept[0] if kept else None
             if entry is None:
                 continue
 

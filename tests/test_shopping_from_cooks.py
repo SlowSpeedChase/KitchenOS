@@ -64,7 +64,8 @@ def test_emptied_ledger_week_has_no_phantom_links(tmp_db, tmp_vault, monkeypatch
                           date="2026-07-07", meal="dinner")
     week_view.write_week_markdown("2026-W28")
     sl.delete_cook(cook["id"])
-    week_view.write_week_markdown("2026-W28")
+    # As DELETE /api/cooks/<id> does it: the import hook ran for the week first.
+    week_view.write_week_markdown("2026-W28", links_imported=True)
     result = slg.generate_shopping_list("2026-W28")
     # The stale card would have produced success=True with Chili's
     # ingredients; the empty skeleton has no links at all.
