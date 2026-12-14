@@ -146,8 +146,11 @@ def week_dates(week: str) -> list[date]:
     """The seven dates of ISO ``week`` (``YYYY-Www``), Monday first. ValueError if not a week."""
     if not isinstance(week, str) or not _WEEK_ID.match(week):
         raise ValueError(f"invalid week (expected YYYY-Www): {week!r}")
-    first = date.fromisocalendar(int(week[:4]), int(week[6:]), 1)
-    return [first + timedelta(days=i) for i in range(7)]
+    try:
+        first = date.fromisocalendar(int(week[:4]), int(week[6:]), 1)
+        return [first + timedelta(days=i) for i in range(7)]
+    except OverflowError as exc:  # 9999-W52: the week runs past the calendar
+        raise ValueError(f"invalid week (out of range): {week!r}") from exc
 
 
 def _week_id(d: date) -> str:

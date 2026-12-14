@@ -52,7 +52,8 @@ def test_today_and_no_params_use_the_one_clock(client, vault, monkeypatch, query
 
 
 @pytest.mark.parametrize("query", ["week=2026-W50&start=today", "start=tomorrow",
-                                   "week=2026-W99", "week=", "week=2026W50"])
+                                   "week=2026-W99", "week=", "week=2026W50",
+                                   "week=2026-W54", "week=9999-W52"])
 def test_bad_requests_are_400(client, vault, query):
     resp = client.get(f"/api/day-macros?{query}")
     assert resp.status_code == 400 and "error" in resp.get_json()
