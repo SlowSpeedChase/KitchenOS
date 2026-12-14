@@ -2424,7 +2424,7 @@
         let macroTargets = null;
         let pendingShoppingPreview = null;  // result of /api/shopping-list/preview during pantry modal flow
         let weekBoard = null;           // { week, cooks, freezer, day_macros, ... } from GET /api/week-board/<week>
-        let boardMode = false;          // true when weekBoard.cooks.length > 0 — board wins over legacy grid cards
+        let boardMode = false;          // true when weekIsLedgerOwned(weekBoard) — board wins over legacy grid cards
         let chipSortables = [];         // Sortable instances for the 'servings' chip-drag group
         let armedRecipe = null;         // card awaiting a slot tap (tap-to-assign); null = idle
         let ledgerBusy = false;         // true while a board mutation is in flight — serializes rapid taps
@@ -2766,6 +2766,16 @@
                                 moveCookCard(item, cell);
                                 return;
                             }
+                            // A serving chip released over the cell rather than its
+                            // 10px chip tray lands here (put: true accepts any
+                            // group). It is a ledger move, never a grid save: on a
+                            // board with only a leftover chip the save is refused
+                            // and the drop was silently lost.
+                            if (item.classList.contains('serving-chip')
+                                    || item.classList.contains('freezer-chip')) {
+                                handleChipDrop(evt);
+                                return;
+                            }
                             // Recipe drops always go through the serving ledger (createCook),
                             // regardless of whether this week is board-backed yet — the first
                             // drop on a legacy week converts it (see ensureLegacyImported).
@@ -3037,13 +3047,22 @@
 
         // --- Serving ledger board (cooks, scale stepper, chips, freezer, trash) ---
         //
-        // Board mode wins for any week whose ledger has cooks (boardMode =
-        // weekBoard.cooks.length > 0). All mutations for a board-backed week go
-        // through the ledger API below; saveMealPlan()/debounceSave() are never
-        // called for it — the server regenerates that week's Markdown itself.
+        // Board mode wins for any week the ledger owns (weekIsLedgerOwned): one
+        // with cooks of its own OR another week's leftover placed on its dates.
+        // One owner per week — the server 409s a grid save on such a week. All
+        // mutations for a board-backed week go through the ledger API below;
+        // saveMealPlan()/debounceSave() are never called for it — the server
+        // regenerates that week's Markdown itself.
         // After every mutation (success OR failure) we reload the whole board
         // and re-render from scratch: simple + correct beats optimistic DOM
         // surgery on an iPad.
+
+        // Mirrors the server's rule (PUT /api/meal-plan 409s on such a week):
+        // the week has a cook of its own or a leftover from another week's cook.
+        function weekIsLedgerOwned(board) {
+            return !!(board && ((board.cooks && board.cooks.length > 0)
+                || (board.foreign_placements && board.foreign_placements.length > 0)));
+        }
 
         function fmtMult(x) {
             x = parseFloat(x);
@@ -3447,7 +3466,7 @@
         }
 
         function renderBoardIfActive() {
-            boardMode = !!(weekBoard && weekBoard.cooks && weekBoard.cooks.length > 0);
+            boardMode = weekIsLedgerOwned(weekBoard);
             document.body.classList.toggle('board-mode', boardMode);
 
             // Chip trays are always rebuilt from scratch (both board and legacy
@@ -3495,6 +3514,15 @@
                         const homeCell = findCell(cook.date, cook.meal);
                         if (homeCell) chipTrayFor(homeCell).appendChild(makeUnassignedChip(cook.id, cook.unassigned));
                     }
+                });
+
+                // Leftovers from OTHER weeks' cooks placed here: a labelled chip
+                // each, moved or binned like any other (handleChipDrop).
+                (weekBoard.foreign_placements || []).forEach(p => {
+                    const cell = findCell(p.date, p.meal);
+                    if (!cell) return;
+                    chipTrayFor(cell).appendChild(
+                        makeServingChip(p.cook_id, p.id, p.count, p.recipe));
                 });
 
                 initGridSortables();
@@ -3572,7 +3600,7 @@
                 if (!resp.ok) return;
                 const fresh = await resp.json();
                 if (seq !== refreshSeq || gen !== boardLoadGen || week !== currentWeek || !weekBoard) return;
-                if (fresh && fresh.cooks && fresh.cooks.length > 0) return;  // now board-backed: a full load decides
+                if (weekIsLedgerOwned(fresh)) return;  // now board-backed: a full load decides
                 weekBoard.day_macros = fresh.day_macros;
                 renderDayTotals();
             } catch (err) {
@@ -3584,10 +3612,10 @@
 
         async function ensureLegacyImported() {
             if (viewing.readOnly) return;
-            // Cheap client-side check first: if the board already has cooks we
-            // never need to import (also protects against the server's own
-            // idempotence guard, which 409s on a week that already has cooks).
-            if (weekBoard && weekBoard.cooks && weekBoard.cooks.length > 0) return;
+            // Cheap client-side check first: a ledger-owned week never needs the
+            // import (the server's guard 409s on one with cooks or placements;
+            // the ledger write itself imports server-side first).
+            if (weekIsLedgerOwned(weekBoard)) return;
             try {
                 const resp = await fetch(`/api/week-board/${currentWeek}/import-legacy`, { method: 'POST' });
                 if (!resp.ok && resp.status !== 409) {
@@ -4239,7 +4267,7 @@
             // ledger-authored Markdown. Compute the gate inline (rather than
             // trusting the `boardMode` flag alone) in case this is ever called
             // before a render has run.
-            if (weekBoard && weekBoard.cooks && weekBoard.cooks.length > 0) {
+            if (weekIsLedgerOwned(weekBoard)) {
                 console.warn('saveMealPlan() skipped — week is board-backed (ledger owns this week\'s Markdown)');
                 return;
             }
@@ -4275,6 +4303,16 @@
                     body: JSON.stringify({ week: currentWeek, days })
                 });
 
+                if (response.status === 409) {
+                    // The week became ledger-owned since it was drawn (a leftover
+                    // placed from another tab or the connector). Nothing was
+                    // written; reload it onto the board, where adds go through
+                    // the ledger, and say so.
+                    showToast('Not saved: this week is on the board now, so it was reloaded. Make the change again there.', 'error');
+                    await loadMealPlan(currentWeek);
+                    await loadWeekBoard(currentWeek);
+                    return;
+                }
                 showToast(response.ok ? 'Saved' : 'Failed to save', response.ok ? 'success' : 'error');
                 if (response.ok) refreshDayTotals(currentWeek);
             } catch (err) {
@@ -5645,7 +5683,7 @@
                 // have changed. Ledger weeks reload the board like every other ledger
                 // mutation; markdown weeks repaint just the row.
                 if (isUpdate && !boardStateUnknown) {
-                    if (weekBoard && weekBoard.cooks && weekBoard.cooks.length > 0) {
+                    if (weekIsLedgerOwned(weekBoard)) {
                         await loadWeekBoard(currentWeek);
                     } else {
                         refreshDayTotals(currentWeek);

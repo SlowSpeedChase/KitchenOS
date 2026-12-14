@@ -44,7 +44,6 @@
 /api/nutrition/<week> | no interface test at baseline 2026-12-11
 /api/pantry | no interface test at baseline 2026-12-11
 /api/placements/<int:pid> | no interface test at baseline 2026-12-11
-/api/placements/<int:pid>/move | no interface test at baseline 2026-12-11
 /api/planning-calendar/occurrences/<occurrence_id> | no interface test at baseline 2026-12-11
 /api/planning-calendar/snapshot | no interface test at baseline 2026-12-11
 /api/prep/reminders | no interface test at baseline 2026-12-11
@@ -58,7 +57,6 @@
 /api/recipes/import-text | no interface test at baseline 2026-12-11
 /api/recipes/save | no interface test at baseline 2026-12-11
 /api/shopping-list/confirm | no interface test at baseline 2026-12-11
-/api/shopping-list/preview | no interface test at baseline 2026-12-11
 /api/system-health | no interface test at baseline 2026-12-11
 /api/tasks/<week> | no interface test at baseline 2026-12-11
 /api/tasks/<week>/saved | no interface test at baseline 2026-12-11
