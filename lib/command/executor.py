@@ -12,7 +12,7 @@ from typing import Optional
 
 from lib import inventory_db
 from lib.command import log
-from lib.command.planner import Plan, day_text, describe
+from lib.command.planner import Plan, day_text, describe, placement_weeks
 from lib.command.resolve import Kitchen
 from lib.command.slots import iso_week
 
@@ -129,6 +129,7 @@ def _move_cook(run, index, action):
     a = action.args
     for member in _members(a["cook_id"], a.get("bundle_id")):
         run.touch_cook(member)
+    run.result.weeks |= placement_weeks(a["cook_id"], a.get("bundle_id"))
     if a.get("bundle_id"):
         serving_ledger.move_bundle(a["bundle_id"], a["date"], a["meal"])
     else:
@@ -142,6 +143,8 @@ def _remove_cook(run, index, action):
     a = action.args
     for member in _members(a["cook_id"], a.get("bundle_id")):
         run.touch_cook(member)
+    # Before the delete: every week holding one of its leftovers is regenerated too.
+    run.result.weeks |= placement_weeks(a["cook_id"], a.get("bundle_id"))
     if a.get("bundle_id"):
         removed = serving_ledger.delete_bundle(a["bundle_id"])
         run.result.recipes.update(c["recipe"] for c in removed)

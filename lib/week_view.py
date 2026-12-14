@@ -135,7 +135,20 @@ def real_links(text: str) -> Counter:
                    for name in _LINK.findall(line))
 
 
-def write_week_markdown(week: str, *, links_imported: bool = False) -> None:
+def holds_hand_content(week: str, text: str) -> bool:
+    """Whether a plan file holds anything the ledger's render would not
+    reproduce: a real meal link, or a line (notes) the render lacks. Only such
+    a file is worth a ``.history`` snapshot before it is replaced."""
+    render = render_week_markdown(week, paths.recipes_dir())
+    if text == render:
+        return False
+    if real_links(text) - real_links(render):
+        return True
+    return not set(text.splitlines()) <= set(render.splitlines())
+
+
+def write_week_markdown(week: str, *, links_imported: bool = False,
+                        backup: bool = True) -> None:
     """Regenerate the week's Markdown view from the ledger.
 
     A week the ledger has never owned (no rows AND no plan file) is
@@ -154,7 +167,12 @@ def write_week_markdown(week: str, *, links_imported: bool = False) -> None:
     for this week — the file is left alone, unchanged, and a warning is
     logged. A future route that forgets the hook leaves a stale file, never a
     wiped one. When the import did run, the file is replaced, and a backup is
-    taken first exactly as the import hook takes it (``create_backup``).
+    taken first exactly as the import hook takes it (``create_backup``);
+    ``backup=False`` when the hook already snapshotted this file in the same
+    request (one snapshot per week per request). A week that has cooks of its
+    own after the change is replaced (with that backup) even without the
+    hook: its file is the ledger's mirror by definition, and leaving it stale
+    served an old plan to every reader of the file.
 
     Deciding this here without the hook is not possible: after the mutation,
     "the last cook of this week was just deleted" (its ``[[X]] x1`` line is the
@@ -194,12 +212,18 @@ def write_week_markdown(week: str, *, links_imported: bool = False) -> None:
         if current == content:
             return
         if current is not None and real_links(current) - real_links(content):
-            if not links_imported:
+            # A week with cooks of its own (by week or date) is the ledger's: its
+            # file is a generated mirror by definition (a link added to it by hand
+            # was never a plan), so it is replaced — a stale mirror is what the
+            # connector's get_meal_plan would serve. Only a week with no cooks of
+            # its own can hold meals the ledger has never seen.
+            if not links_imported and not day_summary.has_own_cooks(week):
                 logging.getLogger(__name__).warning(
                     "week view %s left alone: it holds meals the ledger has not "
                     "imported (the import hook did not run for this write)", week)
                 return
-            create_backup(plan_file)
+            if backup:
+                create_backup(plan_file)
 
         plan_file.write_text(content, encoding="utf-8")
 
@@ -220,6 +244,45 @@ def recipe_base_servings(recipe_name: str) -> float:
         return float(servings) if servings else 4.0
     except Exception:
         return 4.0
+
+
+def _legacy_entries(week: str):
+    """(date, meal, entry) for each slot entry of the week's file that
+    ``import_legacy_week`` would turn into a cook: ``(leftover`` lines and
+    written-back placements (``stored_twice``) excluded, first entry per slot."""
+    from lib.meal_plan_parser import parse_meal_plan
+    plan_file = paths.meal_plans_dir() / f"{week}.md"
+    if not plan_file.exists():
+        return
+    year, week_num = int(week[:4]), int(week.split("-W")[1])
+    content = plan_file.read_text(encoding="utf-8")
+    content = "\n".join(line for line in content.splitlines()
+                        if "(leftover" not in line)
+    unmatched = stored_twice.placed(serving_ledger.placements_for_week(week))
+    for day_data in parse_meal_plan(content, year, week_num, all_entries=True):
+        date_iso = day_data["date"].isoformat()
+        for meal in MEALS:
+            kept = stored_twice.drop_written_back(
+                day_data.get(meal) or [], date_iso, meal, unmatched)
+            if kept:
+                yield date_iso, meal, kept[0]
+
+
+def unimported_meals(week: str) -> list[dict]:
+    """The meals a mixed week's file holds that the ledger has not imported.
+
+    Only for a week with slot placements (a foreign leftover) and no cooks of
+    its own — the planner draws that week on the board, where these lines
+    would otherwise be invisible. Read only: nothing is written on a page
+    load. ``POST /api/week-board/<week>/convert`` imports exactly these."""
+    if day_summary.has_own_cooks(week):
+        return []
+    if not any(p.get("destination") == "slot"
+               for p in serving_ledger.placements_for_week(week)):
+        return []
+    return [{"date": d, "meal": m, "name": e.name, "kind": e.kind,
+             "servings": float(e.servings)}
+            for d, m, e in _legacy_entries(week)]
 
 
 def import_legacy_week(week: str) -> list[int]:
@@ -245,52 +308,36 @@ def import_legacy_week(week: str) -> list[int]:
     Returns the created cook ids.
     """
     from lib import meal_bundle, meal_loader
-    from lib.meal_plan_parser import parse_meal_plan, flatten_to_recipes
-    plan_file = paths.meal_plans_dir() / f"{week}.md"
+    from lib.meal_plan_parser import flatten_to_recipes
     imported: list[int] = []
-    if not plan_file.exists():
-        return imported
-    year, week_num = int(week[:4]), int(week.split("-W")[1])
-    content = plan_file.read_text(encoding="utf-8")
-    content = "\n".join(line for line in content.splitlines()
-                        if "(leftover" not in line)
-    unmatched = stored_twice.placed(serving_ledger.placements_for_week(week))
-    for day_data in parse_meal_plan(content, year, week_num, all_entries=True):
-        date_iso = day_data["date"].isoformat()
-        for meal in MEALS:
-            kept = stored_twice.drop_written_back(
-                day_data.get(meal) or [], date_iso, meal, unmatched)
-            entry = kept[0] if kept else None
-            if entry is None:
+    for date_iso, meal, entry in _legacy_entries(week):
+        if entry.kind == "meal":
+            meal_def = meal_loader.load_meal(entry.name,
+                                             meals_dir=paths.meals_dir())
+            if meal_def is not None and meal_def.sub_recipes:
+                # Each member is placed at its SHARE, not at its whole batch
+                # like the plain path below. That difference is the point: a
+                # plate of a 4-serving main and a half-batch side is one
+                # plate, and placing everything reported 4 + 1 servings'
+                # worth of macros where the plate is 1 + 0.5. This is a
+                # visible number change on any legacy week holding a plate.
+                bundle = serving_ledger.create_bundle(
+                    meal_def.name,
+                    meal_bundle.plan_bundle(meal_def, entry.servings),
+                    week, date=date_iso, meal=meal)
+                imported.extend(c["id"] for c in bundle["cooks"])
                 continue
+            # Unknown or empty meal: fall through, so it lands as one plain
+            # cook named after the bundle — what flatten_to_recipes already
+            # does with an unresolvable [[Meal: X]].
 
-            if entry.kind == "meal":
-                meal_def = meal_loader.load_meal(entry.name,
-                                                 meals_dir=paths.meals_dir())
-                if meal_def is not None and meal_def.sub_recipes:
-                    # Each member is placed at its SHARE, not at its whole batch
-                    # like the plain path below. That difference is the point: a
-                    # plate of a 4-serving main and a half-batch side is one
-                    # plate, and placing everything reported 4 + 1 servings'
-                    # worth of macros where the plate is 1 + 0.5. This is a
-                    # visible number change on any legacy week holding a plate.
-                    bundle = serving_ledger.create_bundle(
-                        meal_def.name,
-                        meal_bundle.plan_bundle(meal_def, entry.servings),
-                        week, date=date_iso, meal=meal)
-                    imported.extend(c["id"] for c in bundle["cooks"])
-                    continue
-                # Unknown or empty meal: fall through, so it lands as one plain
-                # cook named after the bundle — what flatten_to_recipes already
-                # does with an unresolvable [[Meal: X]].
-
-            for sub in flatten_to_recipes(entry, meals_dir=paths.meals_dir()):
-                scale = float(sub.servings)
-                servings_produced = recipe_base_servings(sub.name) * scale
-                cook = serving_ledger.create_cook(
-                    recipe=sub.name, week=week, scale=scale,
-                    servings_produced=servings_produced,
-                    date=date_iso, meal=meal,
-                    initial_placement_count=servings_produced)
-                imported.append(cook["id"])
+        for sub in flatten_to_recipes(entry, meals_dir=paths.meals_dir()):
+            scale = float(sub.servings)
+            servings_produced = recipe_base_servings(sub.name) * scale
+            cook = serving_ledger.create_cook(
+                recipe=sub.name, week=week, scale=scale,
+                servings_produced=servings_produced,
+                date=date_iso, meal=meal,
+                initial_placement_count=servings_produced)
+            imported.append(cook["id"])
     return imported

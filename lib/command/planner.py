@@ -281,6 +281,24 @@ def describe(action: Action, kitchen: Kitchen) -> str:
     return f"Opening {a['page']}"
 
 
+def placement_weeks(cook_id, bundle_id=None) -> set:
+    """Every week holding a slot placement of this cook (or of every member of
+    its plate). Removing or moving the cook changes those weeks' views too — a
+    leftover placed in another week used to stay there as a phantom line."""
+    from lib import serving_ledger
+    ids = [cook_id]
+    if bundle_id:
+        bundle = serving_ledger.get_bundle(bundle_id)
+        ids = [c["id"] for c in bundle["cooks"]] if bundle else ids
+    weeks = set()
+    for cid in ids:
+        cook = serving_ledger.get_cook(cid)
+        for p in (cook or {}).get("placements") or []:
+            if p.get("destination") == "slot" and p.get("date"):
+                weeks.add(iso_week(date.fromisoformat(p["date"])))
+    return weeks
+
+
 def weeks_touched(plan: Plan) -> set:
     weeks = set()
     for action in plan.actions:
@@ -290,4 +308,6 @@ def weeks_touched(plan: Plan) -> set:
             weeks.add(iso_week(date.fromisoformat(action.args["date"])))
         if action.args.get("cook_week"):
             weeks.add(action.args["cook_week"])
+        if action.type in ("remove_cook", "move_cook") and action.args.get("cook_id"):
+            weeks |= placement_weeks(action.args["cook_id"], action.args.get("bundle_id"))
     return weeks
