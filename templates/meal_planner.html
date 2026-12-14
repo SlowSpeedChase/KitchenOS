@@ -1177,6 +1177,7 @@
             flex-direction: column;
             justify-content: center;
         }
+        .old-format-card.not-carried-over { border-color: var(--danger); }
         .old-format-card .old-format-tag {
             font-size: 10px;
             text-transform: uppercase;
@@ -3581,18 +3582,23 @@
             const meals = (boardMode && weekBoard && weekBoard.unimported_meals) || [];
             const notice = document.getElementById('old-format-notice');
             notice.hidden = meals.length === 0;
+            const dropped = meals.filter(m => m.carried_over === false).length;
             document.getElementById('old-format-text').textContent =
-                `This week has ${meals.length} meal${meals.length === 1 ? '' : 's'} in the old format`;
+                `This week has ${meals.length} meal${meals.length === 1 ? '' : 's'} in the old format`
+                + (dropped ? `; Convert keeps only the first meal in a slot, so ${dropped} will not carry over` : '');
             meals.forEach(m => {
                 const cell = findCell(m.date, m.meal);
                 if (!cell) return;
                 const card = document.createElement('div');
                 card.className = 'old-format-card';
                 card.dataset.name = m.name;
-                card.title = 'Old format: read-only until this week is converted';
+                const keeps = m.carried_over !== false;
+                if (!keeps) card.classList.add('not-carried-over');
+                card.title = keeps ? 'Old format: read-only until this week is converted'
+                                   : 'Old format: converting will not carry this one over (only the first meal in a slot is)';
                 const tag = document.createElement('span');
                 tag.className = 'old-format-tag';
-                tag.textContent = 'Old format';
+                tag.textContent = keeps ? 'Old format' : "Old format · won't carry over";
                 const name = document.createElement('span');
                 name.textContent = m.servings && m.servings !== 1 ? `${m.name} ×${m.servings}` : m.name;
                 card.append(tag, name);
@@ -5401,8 +5407,13 @@
                 const resp = await realFetch(...args);
                 const weeks = resp.headers && resp.headers.get('X-KitchenOS-Converted-Weeks');
                 if (weeks) {
-                    showToast(`Week ${weeks.split(',').join(', ')}: its meals were converted from the old format, so servings may have changed.`,
-                              'converted', 6000);
+                    // The server's sentence names any meal it did not carry over.
+                    let message = '';
+                    try {
+                        message = decodeURIComponent(resp.headers.get('X-KitchenOS-Converted-Message') || '');
+                    } catch (_) { message = ''; }
+                    showToast(`Week ${message || weeks.split(',').join(', ') + ': its meals were converted from the old format, so servings may have changed.'}`,
+                              'converted', message.includes('Not carried over') ? 10000 : 6000);
                 }
                 return resp;
             };

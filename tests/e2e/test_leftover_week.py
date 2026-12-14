@@ -293,3 +293,38 @@ def test_binning_a_leftover_that_converts_the_week_says_so(totals_server, page, 
         assert page_errors == []
     finally:
         _cleanup(totals_server, None)
+
+
+@covers("/meal-planner", "/api/week-board/<week>", "/api/week-board/<week>/convert")
+def test_a_second_meal_in_a_slot_is_shown_as_not_carried_over(totals_server, page,
+                                                               page_errors):
+    """Convert keeps only the first meal in a slot (the import rule, unchanged).
+    The one it drops is marked on its card, and the toast names it."""
+    placement = _place_leftover(totals_server, _wrap_cook(totals_server)["id"])
+    plan = _mixed_week_b(totals_server)
+    plan.write_text(plan.read_text(encoding="utf-8").replace(
+        "[[Total Oats]]\n", "[[Total Oats]]\n[[Total Chili]]\n", 1), encoding="utf-8")
+    try:
+        _open(page, totals_server)
+        dinner = page.locator('.grid-cell[data-day="Monday"][data-meal="dinner"]')
+        dinner.locator(".old-format-card").nth(1).wait_for(timeout=15_000)
+        cards = dinner.locator(".old-format-card")
+        assert cards.count() == 2
+        assert "Total Oats" in cards.nth(0).inner_text()
+        assert "carry over" not in cards.nth(0).inner_text().lower()
+        assert "Total Chili" in cards.nth(1).inner_text()
+        assert "won't carry over" in cards.nth(1).inner_text().lower()
+        assert page.locator("#old-format-notice").inner_text().startswith(
+            "This week has 2 meals in the old format")
+        assert "1 will not carry over" in page.locator("#old-format-notice").inner_text()
+
+        page.get_by_role("button", name="Convert this week").click()
+        page.wait_for_function(
+            "document.getElementById('toast').textContent.includes('Not carried over')",
+            timeout=10_000)
+        toast = page.locator("#toast").inner_text()
+        assert f"Week {WEEK_B}" in toast and "Total Chili" in toast and "history" in toast
+        dinner.locator(".cook-card").wait_for(timeout=10_000)
+        assert page_errors == []
+    finally:
+        _cleanup(totals_server, placement["id"])
