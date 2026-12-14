@@ -18,6 +18,7 @@ import traceback
 from datetime import datetime
 from pathlib import Path
 
+from lib import paths
 from lib.failure_logger import classify_error, log_failures, cleanup_old_failure_logs, FAILURES_DIR_NAME
 from lib.reminders_url import urls_by_identifier
 
@@ -39,7 +40,7 @@ from main import route_url
 
 RUNS_LOG_DIR = Path(__file__).parent / "logs" / "runs"
 _RETRY_TRACKER_PATH = Path(__file__).parent / "logs" / "retry_tracker.json"
-_DEAD_LETTER_PATH = Path(__file__).parent / "logs" / "dead_letter.json"
+_DEAD_LETTER_PATH = paths.dead_letter_path()
 
 # Configuration
 REMINDERS_LIST_NAME = "Recipies to Process"
@@ -175,7 +176,7 @@ def _cleanup_run_logs(runs_dir: Path, max_age_days: int = 30) -> int:
 
 
 def _write_run_log(total, succeeded, skipped, failed, invalid, start_time,
-                   dead_lettered=None):
+                   dead_lettered=None, flagged_held=None):
     RUNS_LOG_DIR.mkdir(parents=True, exist_ok=True)
     _cleanup_run_logs(RUNS_LOG_DIR)
     filename = datetime.now().strftime("%Y-%m-%d-%H%M%S") + ".json"
@@ -188,6 +189,7 @@ def _write_run_log(total, succeeded, skipped, failed, invalid, start_time,
         "failed": len(failed),
         "invalid": len(invalid),
         "dead_lettered": len(dead_lettered) if dead_lettered else 0,
+        "flagged_held": len(flagged_held) if flagged_held else 0,
         "invalid_urls": [url for url, _ in invalid],
         "succeeded_urls": succeeded,
     }
@@ -289,11 +291,28 @@ def _should_dead_letter(tracker: dict, url: str, error_category: str) -> bool:
     return entry["attempts"] >= MAX_RETRIES
 
 
-def _dead_letter(url: str, title: str, error: str, category: str, attempts: int):
+def _read_dead_letters() -> list:
     try:
         items = json.loads(_DEAD_LETTER_PATH.read_text(encoding="utf-8"))
     except (FileNotFoundError, json.JSONDecodeError):
-        items = []
+        return []
+    return items if isinstance(items, list) else []
+
+
+def _write_dead_letters(items: list):
+    if not items:
+        _DEAD_LETTER_PATH.unlink(missing_ok=True)
+        return
+    _DEAD_LETTER_PATH.parent.mkdir(parents=True, exist_ok=True)
+    _DEAD_LETTER_PATH.write_text(
+        json.dumps(items, indent=2), encoding="utf-8")
+
+
+def _dead_letter(url: str, title: str, error: str, category: str, attempts: int):
+    # One record per URL: a link the user re-enabled and that gave up again
+    # replaces its old record instead of listing twice on /recent.
+    items = [i for i in _read_dead_letters()
+             if not (isinstance(i, dict) and i.get("url") == url)]
     entry = {
         "url": url,
         "title": title,
@@ -303,32 +322,75 @@ def _dead_letter(url: str, title: str, error: str, category: str, attempts: int)
         "dead_lettered_at": datetime.now().isoformat(timespec="seconds"),
     }
     items.append(entry)
-    _DEAD_LETTER_PATH.parent.mkdir(parents=True, exist_ok=True)
-    _DEAD_LETTER_PATH.write_text(
-        json.dumps(items, indent=2), encoding="utf-8")
+    _write_dead_letters(items)
     return entry
 
 
-def _rollback_dead_letter(entry: dict):
-    items = json.loads(_DEAD_LETTER_PATH.read_text(encoding="utf-8"))
-    items.remove(entry)
-    if items:
-        _DEAD_LETTER_PATH.write_text(
-            json.dumps(items, indent=2), encoding="utf-8")
-    else:
-        _DEAD_LETTER_PATH.unlink()
+def _clear_dead_letter(url: str):
+    """Best effort: a link that finally imported is no longer 'couldn't import'."""
+    try:
+        items = _read_dead_letters()
+        kept = [i for i in items
+                if not (isinstance(i, dict) and i.get("url") == url)]
+        if len(kept) != len(items):
+            _write_dead_letters(kept)
+    except OSError as e:
+        print(f"       Warning: could not clear dead letter: {e}", file=sys.stderr)
+
+
+#: Prefix that marks a reminder whose import gave up. The user removes it to
+#: make the link eligible again.
+FLAG_PREFIX = "\u26a0 "
+_FLAG_NOTE_MARKER = "KitchenOS: import gave up"
+_NOTE_ERROR_MAX = 300
+
+
+def is_flagged(title) -> bool:
+    return (title or "").lstrip().startswith(FLAG_PREFIX.strip())
+
+
+def flag_reminder_failed(store, reminder, error: str) -> bool:
+    """Mark a reminder as given-up WITHOUT completing it.
+
+    Prefixes the title with the flag (once) and appends the last error and
+    today's date to the notes, keeping whatever the notes held (the link may
+    live there). URLs in the error are masked so they can never shadow the real
+    one when the notes are re-read after the user removes the flag.
+    """
+    old_title, old_notes = reminder.title(), reminder.notes()
+    try:
+        if not is_flagged(old_title):
+            reminder.setTitle_(FLAG_PREFIX + (old_title or ""))
+        base = (old_notes or "").split(_FLAG_NOTE_MARKER)[0].rstrip()
+        reason = _URL_RE.sub("[link]", str(error or "unknown error"))
+        reason = " ".join(reason.split())[:_NOTE_ERROR_MAX]
+        note = (f"{_FLAG_NOTE_MARKER} on {datetime.now().date().isoformat()}. "
+                f"Last error: {reason}\n"
+                f"Remove the warning sign from the title to try again.")
+        reminder.setNotes_((base + "\n\n" if base else "") + note)
+        success, err = store.saveReminder_commit_error_(reminder, True, None)
+        if not success:
+            print(f"       Warning: Failed to flag reminder: {err}", file=sys.stderr)
+    except Exception as e:  # EventKit raises ObjC errors as plain exceptions
+        print(f"       Warning: Failed to flag reminder: {e}", file=sys.stderr)
+        success = False
+    if not success:
+        reminder.setTitle_(old_title)
+        reminder.setNotes_(old_notes)
+    return bool(success)
 
 
 def _move_to_dead_letter(store, reminder, url: str, title: str, error: str,
                          category: str, attempts: int, dry_run: bool) -> bool:
-    """Persist the dead letter, then complete the reminder or roll it back."""
+    """Persist the dead letter, then flag the reminder. Never completes it.
+
+    Returns False when flagging failed: the reminder is still unchecked (so
+    nothing is lost) but the user has not been told anything.
+    """
     if dry_run:
         return True
-    entry = _dead_letter(url, title, error, category, attempts)
-    if not mark_reminder_complete(store, reminder):
-        _rollback_dead_letter(entry)
-        return False
-    return True
+    _dead_letter(url, title, error, category, attempts)
+    return flag_reminder_failed(store, reminder, error)
 
 
 def _cleanup_failure_logs_for_run(failures_dir: Path, dry_run: bool) -> int:
@@ -344,6 +406,7 @@ def _mark_complete_and_clear_retry(store, reminder, tracker: dict, url: str,
     if not mark_reminder_complete(store, reminder):
         return False
     tracker.pop(url, None)
+    _clear_dead_letter(url)
     return True
 
 
@@ -405,6 +468,7 @@ def main():
     failed = []
     invalid = []
     dead_lettered = []
+    flagged_held = []
 
     retry_tracker = _load_retry_tracker()
 
@@ -416,6 +480,13 @@ def main():
     # Process each reminder
     for i, reminder in enumerate(reminders, 1):
         title = reminder.title()
+        if is_flagged(title):
+            # Import gave up earlier; waits for the user to remove the flag.
+            print(f"[{i}/{len(reminders)}] {title}")
+            print("       ⚠ Import gave up earlier — skipping until the "
+                  "warning sign is removed from the title")
+            flagged_held.append(title)
+            continue
         # Resolve the URL from the title / URL field / notes first, then fall
         # back to the rich-link attachment recovered from the Reminders store.
         url = resolve_reminder_url(title, reminder.URL(), reminder.notes())
@@ -500,14 +571,16 @@ def main():
                     args.dry_run)
                 if moved:
                     if args.dry_run:
-                        print("       ○ Would mark complete (dead-lettered)")
+                        print("       ○ Would flag reminder (gave up)")
                     else:
                         retry_tracker.pop(url, None)
                         dead_lettered.append(url)
-                        print(f"       ✗ Dead-lettered after {attempts} attempts")
-                        print("       ✓ Marked complete (dead-lettered)")
+                        print(f"       ✗ Gave up after {attempts} attempts")
+                        print("       ⚠ Flagged in Reminders, left unchecked "
+                              "(error and date are in its notes)")
                 else:
-                    print("       ⚠ Failed to mark complete; left queued")
+                    print("       ⚠ Could not flag the reminder; left unchecked "
+                          "and queued")
                     failed.append({
                         "url": url,
                         "error": error,
@@ -546,7 +619,9 @@ def main():
     print(f"Skipped (duplicates): {len(skipped)}")
     print(f"Failed: {len(failed)}")
     if dead_lettered:
-        print(f"Dead-lettered: {len(dead_lettered)}")
+        print(f"Gave up and flagged (left unchecked): {len(dead_lettered)}")
+    if flagged_held:
+        print(f"Held (flagged earlier, not retried): {len(flagged_held)}")
     if invalid:
         print(f"Invalid URLs: {len(invalid)}")
 
@@ -579,6 +654,7 @@ def main():
             invalid=invalid,
             start_time=run_start,
             dead_lettered=dead_lettered,
+            flagged_held=flagged_held,
         )
 
 

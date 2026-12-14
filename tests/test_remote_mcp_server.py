@@ -193,6 +193,13 @@ class TestExtract:
         gate.set()
 
     @patch("mcp_server._require_api", return_value=None)
+    @patch("mcp_server._extract_recipe", return_value={"status": "exists", "recipe": "Soup"})
+    def test_existing_recipe_is_not_reported_as_saved(self, *_):
+        out = mcp_server.extract_recipe("https://x")
+        assert "already in the library: Soup" in out
+        assert "saved" not in out.lower().replace("nothing new was saved", "")
+
+    @patch("mcp_server._require_api", return_value=None)
     @patch("mcp_server._extract_recipe", return_value={"status": "error", "message": "FutureWarning: You are using Python"})
     def test_warning_only_reads_as_probably_duplicate(self, *_):
         assert "already" in mcp_server.extract_recipe("https://x")

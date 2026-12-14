@@ -22,10 +22,12 @@ that 500s is strictly worse than the canvas it replaces.
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass
 from datetime import date, datetime
 from html import escape
+from pathlib import Path
 from typing import Callable, Optional
 from urllib.parse import quote
 
@@ -596,6 +598,68 @@ def render_recent_html(recipes: Optional[list[dict]] = None,
             + (f'<span class="desc">{escape(meta)}</span>' if meta else '')
             + '</span><span class="chev" aria-hidden="true">›</span></a>'
         )
+    return "\n".join(out)
+
+
+_REASON_MAX = 160
+
+
+def import_failures(path=None) -> list[dict]:
+    """Links the batch importer gave up on, newest first, for ``/recent``.
+
+    Reads ``dead_letter.json`` (see ``paths.dead_letter_path`` for where that
+    lives). A missing, unreadable or malformed file is an empty list, never an
+    error: this feeds a page that must render regardless.
+    """
+    try:
+        if path is None:
+            from lib import paths
+            path = paths.dead_letter_path()
+        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    if not isinstance(raw, list):
+        return []
+    out = []
+    for item in raw:
+        if not isinstance(item, dict) or not isinstance(item.get("url"), str) \
+                or not item["url"].strip():
+            continue
+        reason = " ".join(str(item.get("error") or "").split())
+        if len(reason) > _REASON_MAX:
+            reason = reason[:_REASON_MAX - 1].rstrip() + "\u2026"
+        out.append({
+            "url": item["url"].strip(),
+            "date": str(item.get("dead_lettered_at") or "")[:10],
+            "reason": reason,
+        })
+    out.sort(key=lambda i: i["date"], reverse=True)
+    return out
+
+
+def render_import_failures_html(failures: Optional[list[dict]] = None,
+                                today: Optional[date] = None) -> str:
+    """The "Couldn't import" section for ``/recent``; empty when there are none."""
+    today = today or date.today()
+    if failures is None:
+        failures = import_failures()
+    if not failures:
+        return ""
+    out = ['<section class="failed" aria-labelledby="failed-h">',
+           "<h2 id=\"failed-h\">Couldn't import</h2>",
+           '<p class="failed-note">These links gave up after repeated tries. '
+           'Each is flagged in Reminders; remove the warning sign from its '
+           'title to try again.</p>']
+    for f in failures:
+        when = arrival_word(f["date"], today) if f.get("date") else "Undated"
+        out.append(
+            '<div class="card failed-card"><span class="text">'
+            f'<span class="title">{escape(f["url"])}</span>'
+            f'<span class="desc">{escape(when)}'
+            + (f' \u00b7 {escape(f["reason"])}' if f.get("reason") else "")
+            + '</span></span></div>'
+        )
+    out.append("</section>")
     return "\n".join(out)
 
 

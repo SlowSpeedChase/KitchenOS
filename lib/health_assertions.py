@@ -118,18 +118,21 @@ def check_capture_queue(run_logs: list) -> dict:
     recent = run_logs[:JAMMED_RUN_THRESHOLD]
     stuck = [r for r in recent
              if (r.get("succeeded") or 0) == 0
-             and (r.get("dead_lettered") or 0) == 0
              and (r.get("total") or 0) > 0]
     if len(stuck) >= min(JAMMED_RUN_THRESHOLD, len(recent)) and stuck:
         worked = sum(r.get("total") or 0 for r in stuck)
+        gave = sum(r.get("dead_lettered") or 0 for r in stuck)
+        gave_up = f"; {gave} gave up and were flagged" if gave else ""
         return _check(
             "capture_queue", "Extraction queue is draining",
             FAILING,
-            f"last {len(stuck)} run(s) captured nothing from {worked} attempt(s)",
-            "The same items are being retried every hour and will never "
-            "succeed. Real failures are buried in the repetition.",
-            "Resolve the underlying capture fault, then give the queue a "
-            "retry cap and a dead-letter path so dead items leave it.",
+            f"last {len(stuck)} run(s) captured nothing from {worked} attempt(s)"
+            f"{gave_up}",
+            "Nothing is importing. Items are retried every hour, and one that "
+            "gave up is flagged in Reminders and listed under 'Couldn't "
+            "import' on /recent, but it is still not in the library.",
+            "Resolve the underlying capture fault, then remove the warning "
+            "sign from any flagged reminder to retry it.",
         )
     return _check("capture_queue", "Extraction queue is draining", OK,
                   f"{len(run_logs)} recent run(s), most recent captured "

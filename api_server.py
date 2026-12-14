@@ -1530,9 +1530,19 @@ def extract_recipe():
             filepath = saved_line.split('SAVED:')[1].strip()
             recipe_name = Path(filepath).stem
             return jsonify({'status': 'success', 'recipe': recipe_name})
-        else:
-            error_msg = result.stderr.strip() if result.stderr else 'Extraction failed'
-            return jsonify({'status': 'error', 'message': error_msg}), 500
+        # A duplicate is not a failure: the script exits 0 and says so on stdout.
+        exists = re.search(r'Recipe already exists:\s*(.+)', result.stdout or '')
+        if result.returncode == 0 and exists:
+            existing = exists.group(1).strip()
+            return jsonify({'status': 'exists', 'recipe': Path(existing).stem})
+
+        # Real failure: keep its real reason. stderr first, then the last thing
+        # the script said, and only then the generic words.
+        stdout_lines = [l.strip() for l in (result.stdout or '').splitlines() if l.strip()]
+        error_msg = ((result.stderr or '').strip()
+                     or (stdout_lines[-1] if stdout_lines else '')
+                     or 'Extraction failed')
+        return jsonify({'status': 'error', 'message': error_msg}), 500
 
     except subprocess.TimeoutExpired:
         return jsonify({'status': 'error', 'message': 'Extraction timed out (5 min)'}), 504
@@ -5249,6 +5259,7 @@ def recent_page():
            if newest else "nothing extracted yet")
     html = _serve_page('recent.html', [
         ('<!--SUB-->', sub),
+        ('<!--FAILED-->', kitchen_today.render_import_failures_html()),
         ('<!--RECENT-->', kitchen_today.render_recent_html(recipes)),
     ])
     return html, 200, {'Content-Type': 'text/html'}

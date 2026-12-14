@@ -30,6 +30,26 @@ def vault_root() -> Path:
     return Path.home() / "KitchenOS" / "KitchenOS_Vault"
 
 
+def batch_logs_dir() -> Path:
+    """Directory holding the batch importer's logs (``dead_letter.json`` etc).
+
+    ``KITCHENOS_BATCH_LOGS`` names it. The hourly batch job runs from the main
+    checkout, but the API runs from a staged release directory, whose own
+    ``logs/`` is a different, empty folder — so the API can only find what the
+    batch job wrote if it is told where to look. Unset, this checkout's
+    ``logs/`` is used, which is correct for the batch job itself and for dev.
+    """
+    raw = os.environ.get("KITCHENOS_BATCH_LOGS")
+    if raw:
+        return Path(os.path.expanduser(raw))
+    return Path(__file__).resolve().parents[1] / "logs"
+
+
+def dead_letter_path() -> Path:
+    """Imports that gave up, written by batch_extract, read by ``/recent``."""
+    return batch_logs_dir() / "dead_letter.json"
+
+
 def recipes_dir() -> Path:
     return vault_root() / "Recipes"
 

@@ -780,3 +780,85 @@ class TestPrepWindowWrongShapeSidecar:
         with caplog.at_level("ERROR"):
             kt.prep_tasks_for_window(date(2026, 12, 11))
         assert any(r.exc_info for r in caplog.records)
+
+
+class TestImportFailures:
+    def _write(self, tmp_path, items):
+        import json
+        p = tmp_path / "dead_letter.json"
+        p.write_text(json.dumps(items))
+        return p
+
+    def test_reads_url_date_and_short_reason_newest_first(self, tmp_path):
+        p = self._write(tmp_path, [
+            {"url": "https://a.example/1", "error": "old failure",
+             "dead_lettered_at": "2026-07-01T06:00:00"},
+            {"url": "https://b.example/2",
+             "error": "Instagram refused the Reel\n" + "x" * 500,
+             "dead_lettered_at": "2026-07-29T06:00:00"},
+        ])
+        got = kt.import_failures(p)
+        assert [g["url"] for g in got] == ["https://b.example/2",
+                                           "https://a.example/1"]
+        assert got[0]["date"] == "2026-07-29"
+        assert len(got[0]["reason"]) <= 160
+        assert "\n" not in got[0]["reason"]
+
+    @pytest.mark.parametrize("content", [None, "", "{not json", "{}", "[1, 2]",
+                                         '[{"error": "no url"}]'])
+    def test_missing_or_malformed_file_is_empty_not_an_error(
+            self, tmp_path, content):
+        p = tmp_path / "dead_letter.json"
+        if content is not None:
+            p.write_text(content)
+        assert kt.import_failures(p) == []
+
+    def test_unreadable_path_is_empty(self, tmp_path):
+        assert kt.import_failures(tmp_path) == []  # a directory
+
+    def test_section_is_absent_when_there_is_nothing(self):
+        assert kt.render_import_failures_html([], today=TODAY) == ""
+
+    def test_section_escapes_everything(self):
+        html = kt.render_import_failures_html(
+            [{"url": 'https://x.example/"><script>alert(1)</script>',
+              "reason": "<img src=x onerror=1>", "date": "2026-07-29"}],
+            today=TODAY)
+        assert "Couldn" in html and "import" in html
+        assert "<script>" not in html and "<img" not in html
+        assert "&lt;script&gt;" in html
+        assert "Yesterday" in html
+
+
+class TestRecentRouteImportFailures:
+    @pytest.fixture
+    def client(self, monkeypatch):
+        import api_server
+        monkeypatch.setattr(kt, "recent_recipes", lambda *a, **k: [])
+        with api_server.app.test_client() as c:
+            yield c
+
+    def test_recent_lists_failures_from_the_configured_batch_logs(
+            self, client, monkeypatch, tmp_path):
+        import json
+        (tmp_path / "dead_letter.json").write_text(json.dumps([
+            {"url": "https://www.instagram.com/reel/zzz/",
+             "error": "Instagram refused the Reel <b>x</b>",
+             "dead_lettered_at": "2026-07-29T06:00:00"}]))
+        monkeypatch.setenv("KITCHENOS_BATCH_LOGS", str(tmp_path))
+        body = client.get("/recent").get_data(as_text=True)
+        assert "instagram.com/reel/zzz" in body
+        assert "Instagram refused the Reel" in body
+        assert "&lt;b&gt;x&lt;/b&gt;" in body
+        assert "<!--FAILED-->" not in body
+
+    def test_recent_has_no_section_without_failures(
+            self, client, monkeypatch, tmp_path):
+        monkeypatch.setenv("KITCHENOS_BATCH_LOGS", str(tmp_path))
+        body = client.get("/recent").get_data(as_text=True)
+        assert "failed-h" not in body
+
+    def test_recent_survives_a_malformed_file(self, client, monkeypatch, tmp_path):
+        (tmp_path / "dead_letter.json").write_text("{oops")
+        monkeypatch.setenv("KITCHENOS_BATCH_LOGS", str(tmp_path))
+        assert client.get("/recent").status_code == 200
