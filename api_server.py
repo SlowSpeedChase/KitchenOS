@@ -2008,10 +2008,21 @@ def api_meal_plan_put(week):
         return jsonify({"error": "Invalid week format. Expected YYYY-WNN"}), 400
 
     # Fail closed at the legacy/board boundary: this payload carries no
-    # scale/placement info and would clobber ledger-authored Markdown.
-    from lib import serving_ledger
-    if serving_ledger.cooks_for_week(week):
-        return jsonify({"error": "week is ledger-managed"}), 409
+    # scale/placement info and would clobber ledger-authored Markdown. ONE owner
+    # per week: a week with any cook of its own OR any serving placed on its
+    # dates (a leftover from another week's cook) belongs to the ledger, and its
+    # file is a generated mirror. Letting a grid save write it turned the
+    # leftover into a plain [[X]] line beside meals the ledger never saw — the
+    # "mixed" week every ledger reader then got wrong.
+    from lib import day_summary, serving_ledger
+    if (serving_ledger.cooks_for_week(week) or serving_ledger.placements_for_week(week)
+            or day_summary.has_own_cooks(week)):
+        return jsonify({
+            "error": "week is ledger-managed",
+            "detail": ("This week has cooks or a placed leftover in the serving "
+                       "ledger, so its plan is edited on the board (POST /api/cooks), "
+                       "not by saving the grid. Reload the week."),
+        }), 409
 
     data = request.get_json(force=True, silent=True)
     if not data or "days" not in data:
@@ -2395,14 +2406,28 @@ def _touches_living_window(weeks) -> bool:
         return False
 
 
+def _links_imported_weeks() -> set:
+    """Weeks the import hook ran for during this request (see
+    ``_import_legacy_if_first_write``). Outside a request: none."""
+    if not has_request_context():
+        return set()
+    # On the request, not on `g`: an app context (and so `g`) can outlive one
+    # request, and a week cleared then must not count for the next.
+    return request.environ.setdefault("kitchenos.links_imported_weeks", set())
+
+
 def _regen_weeks(*weeks):
     from lib import week_view
     weeks = {w for w in weeks if w}
     if _touches_living_window(weeks):
         _sync_shopping_list_async(ROLLING)
+    imported = _links_imported_weeks()
     for wk in weeks:
         try:
-            week_view.write_week_markdown(wk)
+            # No wipe (week_view.write_week_markdown): a file whose meals the
+            # new view would drop is only replaced for a week the import hook
+            # ran for, before this request's mutation.
+            week_view.write_week_markdown(wk, links_imported=wk in imported)
         except Exception as e:
             print(f"Warning: week view regen failed for {wk}: {e}", file=sys.stderr)
         # The plan just changed, so the prep tasks are stale. Rebuild them now,
@@ -2465,14 +2490,29 @@ def _import_legacy_if_first_write(*weeks):
     is therefore keyed on cooks only, not placements.
 
     Must run BEFORE the mutation: afterwards the week has a cook row and
-    the no-cooks guard can never fire again.
+    the no-cooks guard can never fire again — and, for a delete, the
+    placement a written-back ``[[X]]`` line duplicates is gone, so the line
+    could no longer be recognised (``stored_twice``).
+
+    **No wipe (the one rule).** Every route that regenerates a week calls
+    this first for that week, deletes and moves included. Each week it
+    clears — no file, nothing to import, a week with cooks of its own (its
+    file is the ledger's mirror), or an import that succeeded — is recorded
+    for this request, and ``_regen_weeks`` lets ``write_week_markdown``
+    replace real links only for those weeks. A route that forgets the call,
+    or a failed backup or import, leaves the file alone instead of wiping it.
+    "Cooks of its own" is ``day_summary.has_own_cooks``: by ``cooks.week`` OR
+    ``cooks.date``, so a week holding another week's cook by date (whose file
+    shows that cook as a plain ``[[X]] xN`` anchor) is not imported again.
     """
-    from lib import serving_ledger, week_view, paths
+    from lib import day_summary, serving_ledger, week_view, paths
+    cleared = _links_imported_weeks()
     for wk in {w for w in weeks if w}:
         if not re.match(r'^\d{4}-W\d{2}$', wk):
             continue
         plan_file = paths.meal_plans_dir() / f"{wk}.md"
         if not plan_file.exists():
+            cleared.add(wk)
             continue
         try:
             create_backup(plan_file)
@@ -2480,11 +2520,14 @@ def _import_legacy_if_first_write(*weeks):
             print(f"Warning: legacy backup failed for {wk}: {e}", file=sys.stderr)
             continue
         if "[[" not in plan_file.read_text(encoding="utf-8"):
+            cleared.add(wk)
             continue
-        if serving_ledger.cooks_for_week(wk):
+        if day_summary.has_own_cooks(wk):
+            cleared.add(wk)
             continue
         try:
             week_view.import_legacy_week(wk)
+            cleared.add(wk)
             # The import creates cooks in bulk, bypassing the per-cook hook in
             # api_cook_create — so without this the converted week's recipes
             # never learn their yield, and the notes look untouched even though
@@ -2516,6 +2559,7 @@ def api_week_board_import_legacy(week):
         return jsonify({"error": "week already has ledger rows"}), 409
 
     imported = week_view.import_legacy_week(week)
+    _links_imported_weeks().add(week)
     _regen_weeks(week)
     _sync_cook_history(*[c["recipe"] for c in serving_ledger.cooks_for_week(week)])
     return jsonify({"imported": imported})
@@ -2658,6 +2702,15 @@ def api_cook_update(cook_id):
     # use-stamped, and `POST /api/cook` had been called four times in the
     # system's life.
     data = request.get_json(force=True, silent=True) or {}
+    from lib import serving_ledger
+    current = serving_ledger.get_cook(cook_id)
+    if current is not None and data.get("date"):
+        # A new date can take the cook's line out of a week's view (no wipe).
+        # Only then: a verdict tap must not snapshot the week each time.
+        _import_legacy_if_first_write(
+            current["week"],
+            _iso_week_of(current["date"]) if current.get("date") else None,
+            _iso_week_of(data["date"]) if isinstance(data["date"], str) else None)
     try:
         before, updated, consumption = _apply_cook_patch(cook_id, data)
     except LookupError:
@@ -2802,6 +2855,7 @@ def api_bundle_delete(bundle_id):
     affected = [bundle["week"]] + [
         _iso_week_of(p["date"]) for c in bundle["cooks"]
         for p in c["placements"] if p.get("date")]
+    _import_legacy_if_first_write(*affected)   # no wipe: before the delete
     removed = serving_ledger.delete_bundle(bundle_id)
     _regen_weeks(*affected)
     _sync_cook_history(*[c["recipe"] for c in removed])
@@ -2868,6 +2922,9 @@ def api_cook_delete(cook_id):
         return jsonify({"error": "cook not found"}), 404
     affected = [cook["week"]] + [_iso_week_of(p["date"])
                                  for p in cook["placements"] if p.get("date")]
+    # No wipe: a week holding one of its leftovers beside meals of its own is
+    # imported while the placement still exists (stored_twice needs it).
+    _import_legacy_if_first_write(*affected)
     serving_ledger.delete_cook(cook_id)
     _regen_weeks(*affected)
     _sync_cook_history(cook["recipe"])
@@ -3046,6 +3103,7 @@ def api_command_undo(command_id):
         return jsonify({"error": "command not found"}), 404
     if command["status"] != "done" or not executor.undoable(command["undo"]):
         return jsonify({"error": "Nothing to undo."}), 409
+    _import_legacy_if_first_write(*command["undo"].get("weeks", []))   # no wipe
     ok, reason = executor.undo(command["undo"])
     if not ok:
         return jsonify({"status": "refused", "reason": reason}), 409
@@ -3110,8 +3168,10 @@ def api_placement_update(pid):
     # C1: patching a serving's date into a hand-edited legacy week converts
     # it first (same wiring as create/move — this was the one mutating
     # ledger route missing it).
-    if data.get('date'):
-        _import_legacy_if_first_write(_iso_week_of(data['date']))
+    # The week it leaves is regenerated too (no wipe).
+    _import_legacy_if_first_write(
+        _iso_week_of(data['date']) if data.get('date') else None,
+        _iso_week_of(before["date"]) if before["date"] else None)
     p = serving_ledger.update_placement(pid, **data)
     cook = serving_ledger.get_cook(p["cook_id"])
     _regen_weeks(cook["week"],
@@ -3133,9 +3193,12 @@ def api_placement_delete(pid):
     if row is None:
         return jsonify({"error": "placement not found"}), 404
     cook = serving_ledger.get_cook(row["cook_id"])
+    week = _iso_week_of(row["date"]) if row["date"] else None
+    # No wipe: before the delete, while the placement still explains a
+    # written-back [[X]] line in that week (stored_twice).
+    _import_legacy_if_first_write(cook["week"], week)
     serving_ledger.delete_placement(pid)
-    _regen_weeks(cook["week"],
-                 _iso_week_of(row["date"]) if row["date"] else None)
+    _regen_weeks(cook["week"], week)
     return jsonify({"status": "deleted"})
 
 
@@ -3152,15 +3215,19 @@ def api_placement_move(pid):
         conn.close()
     if before is None:
         return jsonify({"error": "placement not found"}), 404
-    # C1: moving a serving into a hand-edited legacy week converts it first.
-    if data.get('date'):
-        _import_legacy_if_first_write(_iso_week_of(data['date']))
+    # C1: moving a serving into a hand-edited legacy week converts it first;
+    # so does the week it leaves (no wipe), while the placement still exists.
+    left = _iso_week_of(before["date"]) if before["date"] else None
+    _import_legacy_if_first_write(
+        _iso_week_of(data['date']) if data.get('date') else None, left)
     result = serving_ledger.move_servings(
         pid, count=float(data.get('count', 0)),
         destination=data.get('destination'),
         date=data.get('date'), meal=data.get('meal'))
     cook = serving_ledger.get_cook(result["to"]["cook_id"])
-    weeks = [cook["week"]]
+    # The week it left, always: a whole placement moved to the freezer
+    # returns "from": None, and that week's view used to go stale.
+    weeks = [cook["week"], left]
     for part in (result.get("from"), result.get("to")):
         if part and part.get("date"):
             weeks.append(_iso_week_of(part["date"]))

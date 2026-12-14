@@ -986,9 +986,17 @@ def day_totals(week: str, recipes_dir) -> dict:
 
 
 def week_board(week: str, recipes_dir) -> dict:
+    cooks = cooks_for_week(week)
+    own = {cook["id"] for cook in cooks}
     return {
         "week": week,
-        "cooks": cooks_for_week(week),
+        "cooks": cooks,
+        # Servings of OTHER weeks' cooks placed on this week's dates (leftovers),
+        # one per placement row: what the planner draws as a chip, and why a week
+        # with no cooks of its own still opens on the board (one owner per week).
+        "foreign_placements": [
+            {k: p[k] for k in ("id", "cook_id", "recipe", "date", "meal", "count")}
+            for p in placements_for_week(week) if p["cook_id"] not in own],
         "planned_meals": planned_meals_for_week(week),
         "freezer": freezer_contents(),
         # Raw float sums; the meal calendar still reads them until Track T slice T2.
