@@ -231,12 +231,16 @@ def test_a_slow_refresh_cannot_overwrite_a_newer_one(totals_server, page, page_e
 
 
 @covers("/meal-planner", "/api/day-macros", "/api/week-board/<week>")
-def test_a_markdown_week_with_a_leftover_from_another_week(totals_server, page, page_errors):
+@pytest.mark.parametrize("lunch", ["", "[[Total Oats]]\n"], ids=["placed-only", "stored-twice"])
+def test_a_markdown_week_with_a_leftover_from_another_week(totals_server, page, page_errors,
+                                                          lunch):
     """W52 has no cooks of its own and a plan file (breakfast + dinner on Mon Dec 21);
     the spare W50 Total Oats serving is placed on its lunch through the ledger API.
     The day counts both: Oats 301/21/31/11 (md) + Wrap 450/30/40/15 (md)
     + Oats 301/21/31/11 (placed) = 1052 / 72 / 102 / 37, 3 of 4 meals; protein
-    72 < 0.9 x 150 = 135 with breakfast, lunch and dinner planned -> low."""
+    72 < 0.9 x 150 = 135 with breakfast, lunch and dinner planned -> low.
+    "stored-twice" is the normal-use state: the grid save wrote the leftover back as
+    a plain [[Total Oats]] on that lunch too; it is the same serving, counted once."""
     plan = totals_server.vault / "Meal Plans" / "2026-W52.md"
     cooks = requests.get(totals_server.url("/api/week-board/2026-W50"), timeout=30).json()["cooks"]
     oats = next(c for c in cooks if c["recipe"] == "Total Oats")   # 2 made, 1 placed
@@ -246,7 +250,7 @@ def test_a_markdown_week_with_a_leftover_from_another_week(totals_server, page, 
     assert made.status_code == 201, made.text
     try:
         plan.write_text("# Meal Plan - Week 52\n\n## Monday (Dec 21)\n### Breakfast\n"
-                        "[[Total Oats]]\n### Lunch\n\n### Snack\n\n### Dinner\n[[Total Wrap]]\n"
+                        "[[Total Oats]]\n### Lunch\n" + lunch + "\n### Snack\n\n### Dinner\n[[Total Wrap]]\n"
                         "### Notes\n\n")
         source = read_day_macros(totals_server, week="2026-W52")
         mon = source["2026-12-21"]

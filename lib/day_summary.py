@@ -108,7 +108,8 @@ def _ledger_days(week: str, wanted: set, recipes_dir: Path, cache: dict) -> dict
 
 
 def _markdown_days(week: str, wanted: set, vault_path: Path, recipes_dir: Path,
-                   cache: dict, *, drop_leftover_lines: bool = False) -> dict:
+                   cache: dict, *, drop_leftover_lines: bool = False,
+                   placed: frozenset = frozenset()) -> dict:
     """A markdown week: every entry in every slot, bundles flattened,
     per-serving macros x the entry's servings, same label rule as the ledger.
 
@@ -116,6 +117,15 @@ def _markdown_days(week: str, wanted: set, vault_path: Path, recipes_dir: Path,
     too, a ``[[X]] (leftover xN)`` line is ``week_view``'s rendering of a ledger
     placement the ledger part already counts, so it is skipped (the rule
     ``week_view.import_legacy_week`` uses for the same reason).
+
+    ``placed``: ``(date, slot, recipe)`` of every ledger placement on this week
+    (only when the ledger part is counted too). A plain ``[[X]]`` recipe entry
+    with the same date, slot and name is that placement written back as a link
+    (the legacy grid save drops the ``(leftover`` marker), so it is skipped and
+    the placement's servings count. Judgment call: if the line says ``x2`` and
+    the placement holds 1, the placement still wins, because the ledger is
+    where servings are tracked. A ``[[Meal: P]]`` entry is never matched: it
+    stands for the whole plate, and a placement is one member's cook.
     """
     from lib.meal_plan_parser import flatten_to_recipes, parse_meal_plan
 
@@ -130,7 +140,9 @@ def _markdown_days(week: str, wanted: set, vault_path: Path, recipes_dir: Path,
             continue
         acc = _acc()
         for slot in SLOTS:
-            entries = flatten_to_recipes(day[slot], meals_dir=vault_path / "Meals")
+            kept = [e for e in day[slot]
+                    if not (e.kind == "recipe" and (iso, slot, e.name) in placed)]
+            entries = flatten_to_recipes(kept, meals_dir=vault_path / "Meals")
             if entries:
                 acc["slots"].add(slot)
             for entry in entries:
@@ -277,8 +289,12 @@ def for_dates(dates: list[date], vault_path: Path, recipes_dir: Path) -> dict:
     for week, wanted in by_week.items():
         try:
             markdown, ledger = week_parts(week, vault_path / "Meal Plans")
+            placed = frozenset()
+            if markdown and ledger:
+                placed = frozenset((p["date"], p["meal"], p["recipe"])
+                                   for p in serving_ledger.placements_for_week(week))
             week_accs = (_markdown_days(week, wanted, vault_path, recipes_dir, cache,
-                                        drop_leftover_lines=ledger)
+                                        drop_leftover_lines=ledger, placed=placed)
                          if markdown else {})
             if ledger:
                 for iso, acc in _ledger_days(week, wanted, recipes_dir, cache).items():

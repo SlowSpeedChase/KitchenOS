@@ -226,3 +226,73 @@ class TestOtherWeekKinds:
         assert _totals(days["2026-12-22"]) == (900, 60, 80, 30)
         # The same day alone or in the window is the same record.
         assert _one(vault, MON) == days[MON]
+
+
+class TestALeftoverStoredTwice:
+    """The normal-use state: a leftover chip dropped into a week with no plan file,
+    then meals added in the grid. The save rewrote "[[X]] (leftover x1)" as a plain
+    "[[X]]", so the serving is both a ledger placement and a markdown line in the
+    same date + slot. Identity: a markdown *recipe* entry whose name equals the
+    placement's recipe (``cooks.recipe``), same date, same slot. The placement counts."""
+
+    def _week(self, vault, lunch):
+        _plan(vault, W52, {"Monday (Dec 21)": {"breakfast": "[[Oatmeal]]",
+                                               "lunch": lunch,
+                                               "dinner": "[[Chicken Rice]]"}})
+        _leftover(_w51_cook("Beef Bowl"), MON, "lunch")
+
+    def test_the_leftover_counts_once(self, vault):
+        self._week(vault, "[[Beef Bowl]]")
+        # Oatmeal 301/21/31/11 + Beef Bowl once (placed) 600/40/50/20
+        # + Chicken Rice 450/30/40/15 = 1351 / 91 / 121 / 46 (not 1951: Beef twice)
+        day = _one(vault, MON)
+        assert _totals(day) == (1351, 91, 121, 46)
+        assert day["meals_planned"] == 3
+
+    def test_the_placement_wins_over_a_different_multiplier(self, vault):
+        self._week(vault, "[[Beef Bowl]] x2")
+        # the placement holds 1 serving: 301 + 600 + 450 = 1351 / 91 / 121 / 46
+        # (counting the x2 line instead would give 1951; both would give 2551)
+        assert _totals(_one(vault, MON)) == (1351, 91, 121, 46)
+
+    def test_the_same_recipe_in_another_slot_or_day_is_counted(self, vault):
+        (vault / "Meal Plans" / f"{W52}.md").write_text(
+            "## Monday (Dec 21)\n### breakfast\n[[Beef Bowl]]\n### dinner\n[[Chicken Rice]]\n\n"
+            "## Tuesday (Dec 22)\n### lunch\n[[Beef Bowl]]\n\n")
+        _leftover(_w51_cook("Beef Bowl"), MON, "lunch")
+        days = _run(vault, [date(2026, 12, 21), date(2026, 12, 22)])
+        # Mon: Beef (md breakfast) 600/40/50/20 + Beef (placed lunch) 600/40/50/20
+        #      + Chicken Rice 450/30/40/15 = 1650 / 110 / 140 / 55, 3 meals
+        assert _totals(days[MON]) == (1650, 110, 140, 55)
+        assert days[MON]["meals_planned"] == 3
+        # Tue: Beef (md lunch) = 600 / 40 / 50 / 20
+        assert _totals(days["2026-12-22"]) == (600, 40, 50, 20)
+
+    def test_a_plate_is_not_one_of_its_members(self, vault):
+        # A [[Meal: Plate]] entry is the whole plate, not its Beef Bowl member, so a
+        # placed Beef Bowl does not cancel it (skipping it would drop Chicken Rice too).
+        (vault / "Meals" / "Plate.meal.md").write_text(
+            "---\ntype: meal\nname: Plate\nslot: lunch\nsub_recipes:\n"
+            '  - recipe: "Beef Bowl"\n    servings: 1\n'
+            '  - recipe: "Chicken Rice"\n    servings: 1.5\n---\n')
+        _plan(vault, W52, {"Monday (Dec 21)": {"lunch": "[[Meal: Plate]]"}})
+        _leftover(_w51_cook("Beef Bowl"), MON, "lunch")
+        # Plate: Beef x1 600/40/50/20 + Chicken Rice x1.5 675/45/60/22.5
+        #      = 1275 / 85 / 110 / 42.5; + placed Beef 600/40/50/20
+        #      = 1875 / 125 / 160 / 62.5 -> 63 (half up, once)
+        day = _one(vault, MON)
+        assert _totals(day) == (1875, 125, 160, 63)
+        assert day["meals_planned"] == 1
+
+    def test_labels_stay_consistent(self, vault):
+        _plan(vault, W52, {"Monday (Dec 21)": {"breakfast": "[[Oatmeal]]",
+                                               "lunch": "[[Stew]]\n[[Batch]]"}})
+        _leftover(_w51_cook("Stew"), MON, "lunch")
+        _leftover(_w51_cook("Batch"), MON, "lunch")
+        # Oatmeal 301/21/31/11 + Stew once (placed, rough) 500/30/50/15
+        #   = 801 / 51 / 81 / 26; Batch left out, named once
+        day = _one(vault, MON)
+        assert _totals(day) == (801, 51, 81, 26)
+        assert day["rough_recipes"] == ["Stew"] and day["incomplete"] is True
+        assert [e["recipe"] for e in day["excluded"]] == ["Batch"]
+        assert day["meals_planned"] == 2
