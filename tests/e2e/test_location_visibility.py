@@ -57,6 +57,24 @@ def _row(page, name: str):
     ).first
 
 
+def _open_menu(page, row) -> None:
+    """Open a row's menu and leave it open.
+
+    Any scroll closes the menu (review.html: window 'scroll' -> closeMenu). When
+    the list is long, Playwright's own click scrolls the page a little to reach
+    the kebab, and that scroll event lands just after the menu opens and shuts
+    it. A second click needs no scroll, so it stays open.
+    """
+    kebab = row.locator(".kebab")
+    kebab.scroll_into_view_if_needed()
+    for _ in range(3):
+        kebab.click()
+        page.wait_for_timeout(300)
+        if page.locator("#menu.show").count():
+            return
+    raise AssertionError("the row menu did not stay open")
+
+
 @covers("/review", "/api/inventory")
 def test_an_explicit_location_is_not_marked_unsure(live_server, page, page_errors):
     """A location supplied in the request is the caller's choice, so `manual` —
@@ -135,8 +153,7 @@ def test_a_moved_row_lands_in_its_new_block(live_server, page, page_errors):
     row.scroll_into_view_if_needed()
     before = row.locator(".sub").inner_text().lower()
 
-    row.locator(".kebab").click()
-    page.wait_for_selector("#menu.show", timeout=5_000)
+    _open_menu(page, row)
     chips = page.locator("#menu .chips").first.locator("button")
     # Exclude the "✓ <loc>" confirm chip, which is offered on an unsure row and
     # is not a destination — it re-asserts the row's current shelf.
@@ -216,8 +233,7 @@ def test_an_unsure_row_can_confirm_its_current_shelf(live_server, page, page_err
     row.scroll_into_view_if_needed()
     assert "?" in row.locator(".sub").inner_text(), "row was not unsure to begin with"
 
-    row.locator(".kebab").click()
-    page.wait_for_selector("#menu.show", timeout=5_000)
+    _open_menu(page, row)
     # The current shelf is offered, marked as a confirmation rather than a move.
     confirm = page.locator("#menu .chips").first.locator("button", has_text="✓")
     assert confirm.count() == 1, "no confirm-current-shelf chip offered"
@@ -241,8 +257,7 @@ def test_a_confirmed_row_offers_no_confirm_chip(live_server, page, page_errors):
     row = _row(page, name)
     row.scroll_into_view_if_needed()
     assert "?" not in row.locator(".sub").inner_text()
-    row.locator(".kebab").click()
-    page.wait_for_selector("#menu.show", timeout=5_000)
+    _open_menu(page, row)
     chips = page.locator("#menu .chips").first
     assert chips.locator("button", has_text="✓").count() == 0
     labels = [chips.locator("button").nth(i).inner_text().strip().lower()
