@@ -296,3 +296,42 @@ class TestALeftoverStoredTwice:
         assert day["rough_recipes"] == ["Stew"] and day["incomplete"] is True
         assert [e["recipe"] for e in day["excluded"]] == ["Batch"]
         assert day["meals_planned"] == 2
+
+
+class TestRound3:
+    def test_a_cook_dated_inside_the_week_makes_it_ledger_only(self, vault):
+        # A cook can carry week W51 but date Mon Dec 21 (W52): nothing checks the date
+        # falls in the week. Its one serving is moved to Tue Dec 22 lunch, and the
+        # generated W52 view writes the cook's anchor "[[Beef Bowl]] x1" on Mon dinner.
+        from lib import week_view
+        cook = sl.create_cook(recipe="Beef Bowl", week=W51, servings_produced=1.0,
+                              date=MON, meal="dinner")
+        sl.move_servings(cook["placements"][0]["id"], 1.0, "slot",
+                         date="2026-12-22", meal="lunch")
+        week_view.write_week_markdown(W52)
+        assert "[[Beef Bowl]] x1" in (vault / "Meal Plans" / f"{W52}.md").read_text()
+        days = _run(vault, [date(2026, 12, 21), date(2026, 12, 22)])
+        # W52 holds a cook (by date): ledger only. Mon: nothing placed -> not planned.
+        assert days[MON]["planned"] is False
+        # Tue: Beef Bowl x1 placed = 600 / 40 / 50 / 20
+        assert _totals(days["2026-12-22"]) == (600, 40, 50, 20)
+
+    def test_one_markdown_line_per_placement(self, vault):
+        _plan(vault, W52, {"Monday (Dec 21)": {"lunch": "[[Beef Bowl]]\n[[Beef Bowl]]"}})
+        _leftover(_w51_cook("Beef Bowl"), MON, "lunch")
+        # one md line is the placement written back (skipped), the other is a real
+        # second serving: md Beef 600/40/50/20 + placed Beef 600/40/50/20
+        #   = 1200 / 80 / 100 / 40, 1 meal
+        day = _one(vault, MON)
+        assert _totals(day) == (1200, 80, 100, 40)
+        assert day["meals_planned"] == 1
+
+    def test_the_name_match_ignores_case_and_surrounding_space(self, vault):
+        _plan(vault, W52, {"Monday (Dec 21)": {"lunch": "[[beef bowl]]",
+                                               "dinner": "[[Chicken Rice]]"}})
+        _leftover(_w51_cook("Beef Bowl"), MON, "lunch")
+        # [[beef bowl]] is the placed Beef Bowl: 600/40/50/20 once
+        #   + Chicken Rice 450/30/40/15 = 1050 / 70 / 90 / 35 (not 1650)
+        day = _one(vault, MON)
+        assert _totals(day) == (1050, 70, 90, 35)
+        assert day["excluded"] == [] and day["meals_planned"] == 2
