@@ -72,6 +72,7 @@ def get_recipe_index(recipes_dir: Path, include_ingredients: bool = False) -> li
             entry["servings_inferred"] = bool(fm.get("servings_inferred"))
             entry["servings"] = fm.get("servings") or None
             entry["short_title"] = fm.get("short_title") or None
+            entry["source_url"] = fm.get("source_url") or None
             # Parsed here rather than at each consumer: `total_time` is prose
             # ("(estimated) 10-15 minutes for the meatballs…") and 147 of 254
             # recipes have none, so every caller would otherwise reimplement the
@@ -96,6 +97,7 @@ def get_recipe_index(recipes_dir: Path, include_ingredients: bool = False) -> li
             entry.setdefault("servings_inferred", False)
             entry.setdefault("servings", None)
             entry.setdefault("short_title", None)
+            entry.setdefault("source_url", None)
             entry.setdefault("total_time", None)
             entry.setdefault("total_time_minutes", None)
             entry.setdefault("freezes_well", None)

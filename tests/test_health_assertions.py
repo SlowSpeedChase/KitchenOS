@@ -42,14 +42,16 @@ class TestCaptureQueue:
     def test_no_logs_is_unknown_not_ok(self):
         assert ha.check_capture_queue([])["status"] == ha.UNKNOWN
 
-    def test_dead_lettered_runs_are_not_stuck(self):
-        """A run that dead-lettered its only item drained the queue."""
+    def test_given_up_runs_are_not_progress(self):
+        """Giving up on an item flags it for the user; it does not drain it."""
         logs = [
             {"total": 1, "succeeded": 0, "failed": 0, "dead_lettered": 1},
             {"total": 1, "succeeded": 0, "failed": 0, "dead_lettered": 1},
             {"total": 1, "succeeded": 0, "failed": 0, "dead_lettered": 1},
         ]
-        assert ha.check_capture_queue(logs)["status"] == ha.OK
+        c = ha.check_capture_queue(logs)
+        assert c["status"] == ha.FAILING
+        assert "gave up" in c["detail"]
 
 
 class TestInstagramCookies:
@@ -275,3 +277,20 @@ class TestApiBilling:
 
     def test_unrelated_failures_are_ok(self):
         assert ha.check_api_billing([{"categories": {"network": 3}}])["status"] == ha.OK
+
+
+class TestCaptureQueueHeldItems:
+    def test_ok_result_still_names_links_waiting_on_the_user(self):
+        logs = [{"total": 0, "succeeded": 0, "dead_lettered": 0, "flagged_held": 2}]
+        c = ha.check_capture_queue(logs)
+        assert c["status"] == ha.OK
+        assert "2 flagged" in c["detail"]
+
+    def test_stuck_result_names_them_too(self):
+        run = {"total": 1, "succeeded": 0, "dead_lettered": 0, "flagged_held": 3}
+        c = ha.check_capture_queue([run, run, run])
+        assert c["status"] == ha.FAILING and "3 flagged" in c["detail"]
+
+    def test_no_held_items_adds_nothing(self):
+        c = ha.check_capture_queue([{"total": 1, "succeeded": 1}])
+        assert "flagged" not in c["detail"]

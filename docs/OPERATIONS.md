@@ -837,9 +837,28 @@ Process" iOS Reminders list. Runs `batch_extract.py` hourly, at `:10` past
 each hour (`RunAtLoad: true`).
 
 Failed URLs remain queued for up to five attempts. After the fifth failure,
-the agent marks the reminder complete and records the item in
-`logs/dead_letter.json`; attempt state lives in `logs/retry_tracker.json`.
-`--dry-run` writes neither file and never changes Reminders.
+the agent **leaves the reminder unchecked**, prefixes its title with `⚠ ` and
+writes the last error and the date into its notes, and records the item in
+`logs/dead_letter.json` (one record per URL); attempt state lives in
+`logs/retry_tracker.json`. A flagged reminder is skipped on later runs (not
+retried, not counted in the run's `total`) until you remove the `⚠ ` from its
+title, which gives it a fresh retry count. If flagging itself fails the reminder
+stays unchecked and is retried. A link that later imports is dropped from the
+dead-letter file. `--dry-run` writes neither file and never changes Reminders.
+The API reads the dead-letter file for `/recent`'s "Couldn't import" section;
+because the API runs from a release directory, set `KITCHENOS_BATCH_LOGS` in
+`.env` to the batch job's `logs/` directory (an absolute path; only
+`dead_letter.json` follows it, the retry tracker and `logs/runs` do not). Each
+record notes whether the reminder was flagged. A record is cleared when the
+link imports in a later run or through `POST /extract`, and `/recent` hides any
+whose URL is already some recipe's `source_url`. A malformed dead-letter file
+is read as empty and moved aside to `dead_letter.json.corrupt-<time>` on the
+next write.
+
+Known limits: any reminder whose title starts with `⚠` is skipped until the
+prefix is removed; whether saving a title/notes change keeps a share-sheet
+reminder's rich-link attachment is unverified (check once by hand); an empty
+"Untitled Recipe" save from a wrong-page match still counts as success.
 
 ```bash
 cp ops/com.kitchenos.batch-extract.plist ~/Library/LaunchAgents/

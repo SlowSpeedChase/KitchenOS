@@ -131,6 +131,9 @@
                 if (res.ok && data.status === 'success') {
                     setStatus('ok', 'Saved.', data.recipe);
                     input.value = '';
+                } else if (res.ok && data.status === 'exists') {
+                    setStatus('ok', 'Already in your library. Nothing new was saved.', data.recipe);
+                    input.value = '';
                 } else if (res.status === 504) {
                     setStatus('error', 'It took longer than 5 minutes and stopped. Try again, or try a different link to the same recipe.');
                 } else {

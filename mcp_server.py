@@ -98,9 +98,12 @@ _extract_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="extract")
 def _extract_message(result: dict) -> str:
     if result.get("status") == "success":
         return f"Recipe saved: {result['recipe']}"
+    if result.get("status") == "exists":
+        return f"Recipe already in the library: {result['recipe']}. Nothing new was saved."
     msg = result.get("message", "Unknown error")
-    # The extractor exits cleanly without a SAVED line when the recipe exists,
-    # and the API then reports its stderr — usually just library warnings.
+    # Older API builds reported a duplicate as an error carrying only library
+    # warnings; the API now answers "exists" itself (above), so this stays only
+    # as a fallback for a release that predates it.
     if "Warning" in msg and "Error" not in msg and "Traceback" not in msg:
         return ("Extraction finished without saving a new recipe — most likely it is already "
                 "in the library. Check with search_recipes.")

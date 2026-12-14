@@ -41,6 +41,7 @@ class LiveServer:
     vault: Path
     db: Path
     log: Path
+    batch_logs: Path | None = None
 
     def url(self, path: str) -> str:
         return f"{self.base_url}{path}"
@@ -86,6 +87,11 @@ def live_server(tmp_path_factory) -> LiveServer:
     storage_table = root / "storage_locations.json"
     shutil.copy2(REPO / "config" / "storage_locations.json", storage_table)
 
+    # The batch importer's logs (dead_letter.json). A throwaway dir, so /recent
+    # never reads the developer's real list of failed imports.
+    batch_logs = root / "batch-logs"
+    batch_logs.mkdir()
+
     port = _free_port()
     log = root / "server.log"
     env = {
@@ -93,6 +99,7 @@ def live_server(tmp_path_factory) -> LiveServer:
         "KITCHENOS_VAULT": str(vault),
         "KITCHENOS_DB": str(db),
         "KITCHENOS_STORAGE_TABLE": str(storage_table),
+        "KITCHENOS_BATCH_LOGS": str(batch_logs),
         "PORT": str(port),
         # Never let a test hit the paid APIs or a live LLM. Blank keys alone did
         # not achieve this: Ollama needs no key, so /prep and /recipe-card kept
@@ -111,7 +118,8 @@ def live_server(tmp_path_factory) -> LiveServer:
     base_url = f"http://127.0.0.1:{port}"
     try:
         _await_health(proc, base_url, log)
-        yield LiveServer(base_url=base_url, vault=vault, db=db, log=log)
+        yield LiveServer(base_url=base_url, vault=vault, db=db, log=log,
+                         batch_logs=batch_logs)
     finally:
         proc.terminate()
         try:

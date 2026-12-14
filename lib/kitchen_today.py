@@ -22,10 +22,13 @@ that 500s is strictly worse than the canvas it replaces.
 
 from __future__ import annotations
 
+import json
 import logging
+import re
 from dataclasses import dataclass
 from datetime import date, datetime
 from html import escape
+from pathlib import Path
 from typing import Callable, Optional
 from urllib.parse import quote
 
@@ -596,6 +599,87 @@ def render_recent_html(recipes: Optional[list[dict]] = None,
             + (f'<span class="desc">{escape(meta)}</span>' if meta else '')
             + '</span><span class="chev" aria-hidden="true">›</span></a>'
         )
+    return "\n".join(out)
+
+
+_REASON_MAX = 160
+
+
+_URL_IN_TEXT = re.compile(r'https?://[^\s<>"\')]+')
+
+
+def import_failures(path=None, known_urls=None) -> list[dict]:
+    """Links the batch importer gave up on, newest first, for ``/recent``.
+
+    Reads ``dead_letter.json`` (see ``paths.dead_letter_path`` for where that
+    lives). A missing, unreadable or malformed file is an empty list, never an
+    error: this feeds a page that must render regardless. ``known_urls`` are
+    links the library already holds (a recipe's ``source_url``); those are
+    dropped, because the link did get imported by some other route. URLs inside
+    the reason text are masked so a signed CDN link or token never shows.
+    """
+    from lib import dead_letter
+    try:
+        if path is None:
+            from lib import paths
+            path = paths.dead_letter_path()
+        raw = dead_letter.read(path)
+    except Exception:
+        return []
+    have = {dead_letter.norm_url(u) for u in (known_urls or ())}
+    out = []
+    for item in raw:
+        if not isinstance(item, dict) or not isinstance(item.get("url"), str) \
+                or not item["url"].strip():
+            continue
+        if dead_letter.norm_url(item["url"]) in have:
+            continue
+        reason = _URL_IN_TEXT.sub("[link]", str(item.get("error") or ""))
+        reason = " ".join(reason.split())
+        if len(reason) > _REASON_MAX:
+            reason = reason[:_REASON_MAX - 1].rstrip() + "\u2026"
+        flagged = item.get("flagged")
+        out.append({
+            "url": item["url"].strip(),
+            "date": str(item.get("dead_lettered_at") or "")[:10],
+            "reason": reason,
+            # True / False when this version recorded it; None for a record an
+            # older version wrote (it checked the reminder off).
+            "flagged": flagged if isinstance(flagged, bool) else None,
+        })
+    out.sort(key=lambda i: i["date"], reverse=True)
+    return out
+
+
+_FATE = {
+    True: "Flagged in Reminders. Remove the warning sign from its title to try again.",
+    False: ("The reminder could not be flagged; it is still in Reminders and "
+            "will be retried."),
+    None: ("The reminder was already checked off. Add the link again to retry."),
+}
+
+
+def render_import_failures_html(failures: Optional[list[dict]] = None,
+                                today: Optional[date] = None) -> str:
+    """The "Couldn't import" section for ``/recent``; empty when there are none."""
+    today = today or date.today()
+    if failures is None:
+        failures = import_failures()
+    if not failures:
+        return ""
+    out = ['<section class="failed" aria-labelledby="failed-h">',
+           "<h2 id=\"failed-h\">Couldn't import</h2>"]
+    for f in failures:
+        when = arrival_word(f["date"], today) if f.get("date") else "Undated"
+        fate = _FATE[f.get("flagged") if isinstance(f.get("flagged"), bool) else None]
+        out.append(
+            '<div class="card failed-card"><span class="text">'
+            f'<span class="title">{escape(f["url"])}</span>'
+            f'<span class="desc">{escape(when)}'
+            + (f' \u00b7 {escape(f["reason"])}' if f.get("reason") else "")
+            + f'</span><span class="desc">{escape(fate)}</span></span></div>'
+        )
+    out.append("</section>")
     return "\n".join(out)
 
 
