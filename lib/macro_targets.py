@@ -2,7 +2,7 @@
 
 ``read_targets`` is the one reader. A target that is absent, empty, zero,
 negative or not a plain number is None: an unreadable number is "not set",
-never guessed, and there are no default targets anywhere.
+never guessed, and no number is ever filled in for a target the user did not set.
 """
 
 from __future__ import annotations

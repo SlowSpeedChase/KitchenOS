@@ -928,8 +928,8 @@ def day_totals(week: str, recipes_dir) -> dict:
       added; ``excluded_reasons`` maps each to why, in plain words;
     - ``incomplete`` — True when either list is non-empty, i.e. the total is an
       approximation;
-    - ``slots`` — the meal slots that have something placed, which is what
-      ``lib/day_summary`` compares the total against.
+    - ``slots`` — the meal slots that have something placed, which
+      ``lib/day_summary`` counts as the day's meals planned.
 
     **This replaced an exclude-and-name rule (2026-12).** Until then a recipe
     failing ``nutrition_quality.eligible_macros`` was left out of the sum and
@@ -990,12 +990,10 @@ def week_board(week: str, recipes_dir) -> dict:
         "cooks": cooks_for_week(week),
         "planned_meals": planned_meals_for_week(week),
         "freezer": freezer_contents(),
+        # Raw float sums; the meal calendar still reads them until Track T slice T2.
         "day_totals": day_totals(week, recipes_dir),
-        # The same totals in the cook's terms: vs the planned slots' target,
-        # what is short, what is rough and why. See lib/day_summary.
-        "day_summary": _day_summaries(week, recipes_dir),
-        # The one source's Day records (lib/day_summary.for_dates): what the
-        # planner day row prints. None when they could not be built.
+        # The one source's Day records (lib/day_summary): what the planner day row
+        # prints. None when they could not be built.
         "day_macros": _day_macros(week, recipes_dir),
     }
 
@@ -1003,22 +1001,13 @@ def week_board(week: str, recipes_dir) -> dict:
 def _day_macros(week: str, recipes_dir):
     """The week's Day records, or None so a bad targets note or plan never takes
     the board down (the planner then says it could not read the plan)."""
-    from lib import day_summary, paths
+    from lib import day_summary
     try:
-        out = day_summary.for_dates(day_summary.week_dates(week), paths.vault_root(),
-                                    recipes_dir)
+        out = day_summary.for_week(week, recipes_dir)
     except Exception:
         logging.getLogger(__name__).exception("week_board: day macros failed for %s", week)
         return None
     return {"targets": out["targets"], "days": out["days"]}
-
-
-def _day_summaries(week: str, recipes_dir) -> dict:
-    from lib import day_summary
-    try:
-        return day_summary.for_week(week, recipes_dir)
-    except Exception:
-        return {}        # a bad targets file must not take the board down
 
 
 def schedule_cook(cook_id: int, *, date: str, meal: str, start: str,

@@ -84,8 +84,7 @@ def render_week_markdown(week: str, recipes_dir) -> str:
     days: dict = {}
     if cooks:
         try:
-            days = day_summary.for_dates(
-                day_summary.week_dates(week), paths.vault_root(), recipes_dir)["days"]
+            days = day_summary.for_week(week, recipes_dir)["days"]
         except Exception:
             days = {}   # a bad targets note or recipe must not stop the note being written
 
