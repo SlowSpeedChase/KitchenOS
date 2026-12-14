@@ -5408,10 +5408,19 @@
                 const weeks = resp.headers && resp.headers.get('X-KitchenOS-Converted-Weeks');
                 if (weeks) {
                     // The server's sentence names any meal it did not carry over.
+                    // The JSON body has it in full; the header is capped (~1 KB).
                     let message = '';
-                    try {
-                        message = decodeURIComponent(resp.headers.get('X-KitchenOS-Converted-Message') || '');
-                    } catch (_) { message = ''; }
+                    if ((resp.headers.get('Content-Type') || '').includes('json')) {
+                        try {
+                            const body = await resp.clone().json();
+                            message = (body && body.converted_message) || '';
+                        } catch (_) { message = ''; }
+                    }
+                    if (!message) {
+                        try {
+                            message = decodeURIComponent(resp.headers.get('X-KitchenOS-Converted-Message') || '');
+                        } catch (_) { message = ''; }
+                    }
                     showToast(`Week ${message || weeks.split(',').join(', ') + ': its meals were converted from the old format, so servings may have changed.'}`,
                               'converted', message.includes('Not carried over') ? 10000 : 6000);
                 }

@@ -2447,6 +2447,26 @@ CONVERTED_MESSAGE = ("{weeks}: its meals were converted from the old format, "
                      "so servings may have changed.")
 
 
+HEADER_MESSAGE_LIMIT = 1024
+
+
+def _header_message(message: str, limit: int = HEADER_MESSAGE_LIMIT) -> str:
+    """``message`` percent-encoded in at most ``limit`` characters. Cut on a
+    character boundary before encoding (so no escape is split), ending "…"."""
+    encoded = quote(message)
+    if len(encoded) <= limit:
+        return encoded
+    ellipsis = quote("…")
+    out, size = [], len(ellipsis)
+    for ch in message:
+        piece = quote(ch)
+        if size + len(piece) > limit:
+            break
+        out.append(piece)
+        size += len(piece)
+    return "".join(out) + ellipsis
+
+
 def converted_message(weeks, skipped) -> str:
     msg = CONVERTED_MESSAGE.format(weeks=", ".join(weeks))
     if skipped:
@@ -2465,7 +2485,9 @@ def report_converted_weeks(response):
     message = converted_message(weeks, skipped)
     response.headers["X-KitchenOS-Converted-Weeks"] = ",".join(weeks)
     # Percent-encoded: a header is latin-1, a recipe name need not be.
-    response.headers["X-KitchenOS-Converted-Message"] = quote(message)
+    # Percent-encoded and capped (the full text is in the JSON body): a long
+    # header can be refused by the proxies in front of the app.
+    response.headers["X-KitchenOS-Converted-Message"] = _header_message(message)
     if response.is_json and not response.direct_passthrough:
         body = response.get_json(silent=True)
         if isinstance(body, dict):
@@ -2537,6 +2559,19 @@ def api_week_board(week):
     return jsonify(board)
 
 
+def _real_iso_week(week: str) -> bool:
+    """``YYYY-Www`` naming a week that exists (not W00, W54+, or W53 of a
+    52-week year)."""
+    match = re.match(r'^(\d{4})-W(\d{2})$', week)
+    if not match:
+        return False
+    try:
+        date.fromisocalendar(int(match.group(1)), int(match.group(2)), 1)
+    except ValueError:
+        return False
+    return True
+
+
 @app.route('/api/week-board/<week>/convert', methods=['POST'])
 @require_token
 @_ledger_error
@@ -2545,12 +2580,7 @@ def api_week_board_convert(week):
     on that week runs, without a write of its own. Its markdown meals become
     cooks at whole batches; the response says so (``converted_weeks``)."""
     from lib import paths
-    match = re.match(r'^(\d{4})-W(\d{2})$', week)
-    try:
-        if not match:
-            raise ValueError
-        date.fromisocalendar(int(match.group(1)), int(match.group(2)), 1)
-    except ValueError:
+    if not _real_iso_week(week):
         # W00, W54+, or W53 of a 52-week year: no such week, nothing queued.
         return jsonify({"error": f"No such week: {week}. Expected an ISO week, YYYY-WNN"}), 400
     plan_file = paths.meal_plans_dir() / f"{week}.md"
@@ -2661,8 +2691,8 @@ def api_week_board_import_legacy(week):
     already has ledger rows (cooks or placements).
     """
     from lib import serving_ledger, week_view
-    if not re.match(r'^\d{4}-W\d{2}$', week):
-        return jsonify({"error": "Invalid week format. Expected YYYY-WNN"}), 400
+    if not _real_iso_week(week):
+        return jsonify({"error": f"No such week: {week}. Expected an ISO week, YYYY-WNN"}), 400
     if serving_ledger.cooks_for_week(week) or serving_ledger.placements_for_week(week):
         return jsonify({"error": "week already has ledger rows"}), 409
 

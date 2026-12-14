@@ -1727,3 +1727,97 @@ class TestFixRound2(TestOneOwnerPerWeek):
         assert client.post(f"/api/command/{body['command_id']}/undo").get_json() == {"status": "undone"}
         assert "[[Stew]] (leftover x1)" in plan.read_text(encoding="utf-8")
         assert self._day(vault, TUE_B) == (500, 30, 40, 20)
+
+
+class TestFixRound3(TestFixRound2):
+    """Review round 3."""
+
+    BAD = b"# Meal Plan\n## Tuesday (Dec 15)\n### Dinner\n[[Rice Bowl]] \xff\xfe\n"
+
+    # 1: a ledger week's mirror that cannot be decoded or read is regenerated
+
+    def test_an_own_cook_week_with_a_corrupt_mirror_is_regenerated(self, client, vault):
+        _create_cook(client, recipe="Salad", week=WEEK_B, scale=1.0,
+                     servings_produced=1.0, date=WED_B, meal="dinner")
+        plan = vault / "Meal Plans" / f"{WEEK_B}.md"
+        plan.write_bytes(self.BAD)
+        _create_cook(client, recipe="Oats", week=WEEK_B, scale=1.0,
+                     servings_produced=1.0, date=TUE_B, meal="breakfast")
+        text = plan.read_bytes().decode("utf-8")              # a valid mirror again
+        assert "[[Salad]] x1" in text and "[[Oats]] x1" in text
+        assert any(b.read_bytes() == self.BAD for b in self._backups(vault))
+
+    def test_an_own_cook_week_whose_mirror_cannot_be_read_is_regenerated(
+            self, client, vault, monkeypatch):
+        from lib import backup
+        _create_cook(client, recipe="Salad", week=WEEK_B, scale=1.0,
+                     servings_produced=1.0, date=WED_B, meal="dinner")
+        plan = vault / "Meal Plans" / f"{WEEK_B}.md"
+        plan.write_bytes(self.BAD)
+        self._unreadable_read(monkeypatch, plan)
+
+        def no_backup(path):
+            raise OSError("simulated: cannot copy")
+        monkeypatch.setattr(backup, "create_backup", no_backup)
+        resp = _create_cook(client, recipe="Oats", week=WEEK_B, scale=1.0,
+                            servings_produced=1.0, date=TUE_B, meal="breakfast")
+        assert resp.status_code == 201
+        assert "[[Oats]] x1" in plan.read_bytes().decode("utf-8")
+
+    def test_a_failed_mirror_write_does_not_fail_the_request(self, client, vault, monkeypatch):
+        import pathlib
+        _create_cook(client, recipe="Salad", week=WEEK_B, scale=1.0,
+                     servings_produced=1.0, date=WED_B, meal="dinner")
+        plan = vault / "Meal Plans" / f"{WEEK_B}.md"
+        plan.write_bytes(self.BAD)
+        real = pathlib.Path.write_text
+
+        def write_text(self, *a, **kw):
+            if self == plan:
+                raise OSError("simulated: read-only file")
+            return real(self, *a, **kw)
+        monkeypatch.setattr(pathlib.Path, "write_text", write_text)
+        resp = _create_cook(client, recipe="Oats", week=WEEK_B, scale=1.0,
+                            servings_produced=1.0, date=TUE_B, meal="breakfast")
+        assert resp.status_code == 201
+
+    def test_a_week_without_own_cooks_keeps_its_corrupt_file(self, client, vault):
+        _, placement = self._leftover_into_b(client)
+        plan = vault / "Meal Plans" / f"{WEEK_B}.md"
+        plan.write_bytes(self.BAD)
+        client.patch(f"/api/placements/{placement['id']}", json={"count": 1})
+        client.delete(f"/api/placements/{placement['id']}")
+        assert plan.read_bytes() == self.BAD
+
+    # 2: the conversion header is capped
+
+    def test_the_converted_message_header_is_capped(self, client, vault):
+        from urllib.parse import unquote
+        _, placement, plan = self._mixed_week_b(client, vault)
+        lines = plan.read_text(encoding="utf-8").splitlines()
+        i = next(n for n, line in enumerate(lines) if "[[Rice Bowl]]" in line)
+        extra = [f"[[Crème brûlée façon grand-mère numéro {n} — été]]" for n in range(60)]
+        lines[i + 1:i + 1] = extra
+        plan.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        resp = client.delete(f"/api/placements/{placement['id']}")
+        header = resp.headers["X-KitchenOS-Converted-Message"]
+        assert len(header) <= 1024
+        decoded = unquote(header, errors="strict")
+        assert decoded.endswith("…")
+        assert len(resp.get_json()["skipped_meals"]) == 60   # the body keeps everything
+        assert "numéro 59" in resp.get_json()["converted_message"]
+
+    def test_capping_never_cuts_an_escape(self):
+        import api_server
+        from urllib.parse import unquote
+        for n in range(1, 400):
+            message = "é" * n + "€" * n + "x" * n
+            header = api_server._header_message(message)
+            assert len(header) <= 1024
+            assert unquote(header, errors="strict").rstrip("…") in message
+
+    # also: import-legacy validates the week like Convert
+
+    @pytest.mark.parametrize("week", ["2026-W00", "2026-W54", "2025-W53"])
+    def test_import_legacy_refuses_a_week_that_does_not_exist(self, client, vault, week):
+        assert client.post(f"/api/week-board/{week}/import-legacy").status_code == 400

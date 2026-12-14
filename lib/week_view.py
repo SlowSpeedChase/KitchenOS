@@ -208,10 +208,23 @@ def write_week_markdown(week: str, *, links_imported: bool = False,
         try:
             current = plan_file.read_text(encoding="utf-8") if plan_file.exists() else None
         except (OSError, UnicodeDecodeError) as e:
-            # Unreadable or not UTF-8: what it holds cannot be known, so it is
-            # left alone (no wipe), never replaced blind.
-            logging.getLogger(__name__).warning(
-                "week view %s left alone: plan file unreadable (%s)", week, e)
+            log = logging.getLogger(__name__)
+            # Unreadable or not UTF-8: what it holds cannot be known. A week
+            # with no cooks of its own may hold the only copy of a plan, so it
+            # is left alone (no wipe). A week with cooks of its own has a
+            # generated mirror: leaving it would serve a stale plan forever,
+            # so it is snapshotted byte for byte (create_backup copies bytes)
+            # and regenerated — even when no snapshot is possible.
+            if not day_summary.has_own_cooks(week):
+                log.warning("week view %s left alone: plan file unreadable (%s)", week, e)
+                return
+            if backup:
+                try:
+                    create_backup(plan_file)
+                except OSError as be:
+                    log.warning("week view %s: unreadable mirror replaced with no "
+                                "backup possible (%s; %s)", week, e, be)
+            plan_file.write_text(content, encoding="utf-8")
             return
         if current == content:
             return
