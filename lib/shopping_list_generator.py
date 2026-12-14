@@ -610,10 +610,12 @@ def generate_shopping_list_for_dates(dates, pantry: Optional[list[dict]] = None,
     pairs: list[tuple[str, float]] = []
     week_sources: dict[str, str] = {}
     for week in weeks:
-        cooks = serving_ledger.cooks_for_week(week)
-        if cooks or serving_ledger.placements_for_week(week):
-            week_sources[week] = "ledger"
-            for c in cooks:
+        owner = serving_ledger.week_owner(week)
+        if owner is None:
+            continue  # no plan for this week: it contributes nothing
+        week_sources[week] = owner
+        if owner == "ledger":
+            for c in serving_ledger.cooks_for_week(week):
                 if _cook_counts_for_dates(c, wanted):
                     pair = (c["recipe"], float(c["scale"]))
                     sources.append(("cook", c["id"], [pair]))
@@ -623,9 +625,6 @@ def generate_shopping_list_for_dates(dates, pantry: Optional[list[dict]] = None,
         # Resolved per call, not via parse_week_string's import-time
         # MEAL_PLANS_PATH, so a vault override is honoured.
         path = paths.meal_plans_dir() / f"{week}.md"
-        if not path.exists():
-            continue  # no plan for this week: it contributes nothing
-        week_sources[week] = "links"
         year, num = int(week[:4]), int(week.split("-W")[1])
         for day in parse_meal_plan(path.read_text(encoding="utf-8"), year, num,
                                    all_entries=True):

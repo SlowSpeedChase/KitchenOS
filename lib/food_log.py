@@ -336,20 +336,12 @@ def _editing(d: date):
 def load_targets() -> dict:
     """Daily targets from ``My Macros.md`` (calories/protein/carbs/fat/fiber/water_oz).
 
-    Missing keys come back as None, never 0, so "no target" isn't mistaken for "target 0".
+    Read by ``macro_targets.read_targets``, the one reader: a key that is absent,
+    empty, zero or not a number is None, never a default.
     """
-    p = paths.vault_root() / "My Macros.md"
-    out = {k: None for k in ("calories", "protein", "carbs", "fat", "fiber", "water_oz")}
-    if not p.exists():
-        return out
-    fm, _ = _split_frontmatter(p.read_text(encoding="utf-8"))
-    for key in out:
-        try:
-            v = float(fm.get(key)) if fm.get(key) not in (None, "") else None
-        except (TypeError, ValueError):
-            v = None
-        out[key] = (int(v) if v is not None and v == int(v) else v)
-    return out
+    from lib.macro_targets import read_targets
+    return read_targets(paths.vault_root(),
+                        ("calories", "protein", "carbs", "fat", "fiber", "water_oz"))
 
 
 def compare(totals: dict, targets: dict) -> dict:

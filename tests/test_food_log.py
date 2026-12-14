@@ -39,6 +39,12 @@ class TestTargets:
         t = fl.load_targets()
         assert t["calories"] == 2300 and t["fiber"] is None and t["water_oz"] is None
 
+    def test_zero_and_bad_values_are_none(self, vault):
+        (vault / "My Macros.md").write_text(
+            "---\ncalories: 0\nprotein: lots\nfat: -3\nwater_oz: 64.5\n---\n")
+        assert fl.load_targets() == {"calories": None, "protein": None, "carbs": None,
+                                     "fat": None, "fiber": None, "water_oz": 64.5}
+
     def test_tool_output(self, vault):
         out = mcp_server.get_nutrition_targets()
         assert "fiber: 38 g" in out and "water: 100 oz" in out

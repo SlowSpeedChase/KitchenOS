@@ -14,6 +14,8 @@
          a phone. A local-first kitchen tool on a private tailnet must not need the
          public internet to draw a page. See static/README.md to update. -->
     <script src="/static/sortable.min.js"></script>
+    <link rel="stylesheet" href="/static/day-macros.css">
+    <script src="/static/day-macros.js"></script>
     <script>
         // Touch mode: real touch devices via pointer:coarse, or force with ?touch=1
         // (lets desktop Playwright exercise the touch UI). Gates the html.touch
@@ -669,36 +671,6 @@
             text-align: center;
             padding: 6px 4px;
             border-top: 1px solid var(--border);
-        }
-
-        .totals-cell .totals-empty {
-            color: var(--text-muted);
-            font-size: 12px;
-        }
-
-        .totals-cell .totals-kcal {
-            font-weight: 600;
-            font-size: 13px;
-            color: var(--text);
-        }
-
-        .totals-cell .totals-macros {
-            font-size: 11px;
-            color: var(--text-muted);
-            margin-top: 1px;
-        }
-
-        .totals-cell .totals-warn {
-            color: var(--danger);
-        }
-
-        /* Named exclusions. The ⚠ alone said "something is off somewhere";
-           this says which recipe, because the fix is a per-recipe one. */
-        .totals-cell .totals-excluded {
-            font-size: 10px;
-            line-height: 1.25;
-            color: var(--danger);
-            margin-top: 2px;
         }
 
         .cooking-opportunity {
@@ -2061,8 +2033,9 @@
                 text-align: left; border-top: none;
                 padding: 2px 4px 6px;
             }
-            #grid > .totals-cell .totals-kcal { font-size: 14px; }
-            #grid > .totals-cell .totals-macros { font-size: 13px; }
+            #grid > .totals-cell .day-macros-line[data-macro="calories"] { font-size: 14px; }
+            #grid > .totals-cell .day-macros-line { font-size: 13px; }
+            #grid > .totals-cell .day-macros-note { font-size: 12px; }
             .search-input { font-size: 16px; }
             /* One line instead of three; the action sheet on each card says
                the same thing at the moment it matters. */
@@ -2450,7 +2423,7 @@
         // shown rather than one being invented.
         let macroTargets = null;
         let pendingShoppingPreview = null;  // result of /api/shopping-list/preview during pantry modal flow
-        let weekBoard = null;           // { week, cooks, freezer, day_totals } from GET /api/week-board/<week>
+        let weekBoard = null;           // { week, cooks, freezer, day_macros, ... } from GET /api/week-board/<week>
         let boardMode = false;          // true when weekBoard.cooks.length > 0 — board wins over legacy grid cards
         let chipSortables = [];         // Sortable instances for the 'servings' chip-drag group
         let armedRecipe = null;         // card awaiting a slot tap (tap-to-assign); null = idle
@@ -2676,7 +2649,8 @@
                 const cell = document.createElement('div');
                 cell.className = 'totals-cell';
                 cell.dataset.day = day;
-                cell.innerHTML = '<span class="totals-empty">—</span>';
+                cell.dataset.date = dayDates[day] || '';
+                cell.innerHTML = '<span class="day-macros-empty">—</span>';
                 grid.appendChild(cell);
             });
         }
@@ -3456,44 +3430,19 @@
             });
         }
 
+        // The day row prints the Day records the week board carries
+        // (lib/day_summary, through static/day-macros.js): no arithmetic, no rounding.
         function renderDayTotals() {
-            const totals = (weekBoard && weekBoard.day_totals) || {};
+            const records = weekBoard && weekBoard.day_macros ? weekBoard.day_macros.days : null;
             DAYS.forEach(day => {
                 const cell = document.querySelector(`.totals-cell[data-day="${day}"]`);
                 if (!cell) return;
-                const t = totals[dayDates[day]];
-                const sum = ((weekBoard && weekBoard.day_summary) || {})[dayDates[day]];
-                const excluded = (t && t.excluded) || [];
-                const rough = (t && t.rough) || [];
-                const noMacros = !t || (!t.calories && !t.protein && !t.carbs && !t.fat);
-                // A day whose only recipe has no number totals zero — but it is
-                // not an empty day, and rendering "—" would hide the one thing
-                // worth saying about it.
-                if (noMacros && !excluded.length) {
-                    cell.innerHTML = '<span class="totals-empty">—</span>';
-                    return;
-                }
-                // Rough estimates are counted and marked "~", never left out.
-                const mark = t.incomplete ? '~' : '';
-                const notes = [];
-                if (sum && sum.target && !noMacros) {
-                    const short = [];
-                    if (sum.short.calories) short.push(`${sum.short.calories} kcal`);
-                    if (sum.short.protein) short.push(`${sum.short.protein}g protein`);
-                    notes.push(`${sum.planned.join(' + ')} target ${sum.target.calories} kcal · ${sum.target.protein}g` +
-                        (short.length ? ` — short ${short.join(', ')}` : ' — on target'));
-                }
-                rough.forEach(r => notes.push(`rough: ${r.recipe}${r.reason ? ` (${r.reason})` : ''}`));
-                const why = (t && t.excluded_reasons) || {};
-                excluded.forEach(n => notes.push(`not counted: ${n}${why[n] ? ` (${why[n]})` : ''}`));
-                if (sum && sum.planned.length && sum.unplanned.length) {
-                    notes.push(`not planned: ${sum.unplanned.join(', ')}`);
-                }
-                const note = notes.map(n => `<div class="totals-excluded">${escapeHtml(n)}</div>`).join('');
-                cell.innerHTML = (noMacros ? '' :
-                    `<div class="totals-kcal">${mark}${Math.round(t.calories)} kcal</div>` +
-                    `<div class="totals-macros">${Math.round(t.protein)}p · ${Math.round(t.carbs)}c · ${Math.round(t.fat)}f</div>`) +
-                    note;
+                const iso = dayDates[day];
+                cell.dataset.date = iso || '';
+                // No board (the fetch failed) or a board without records: the day may well
+                // have meals, so "—" (nothing planned) would be a lie. renderDay(null)
+                // says it could not read the plan.
+                cell.innerHTML = window.KitchenDayMacros.renderDay(records ? records[iso] : null);
             });
         }
 
@@ -3609,6 +3558,26 @@
             renderBoardIfActive();
             renderDayTotals();
             focusGridDate();
+        }
+
+        // A markdown-week save changes the day's numbers but does not reload the
+        // board. Refetch it and repaint ONLY the totals row: no cards, no board-mode
+        // flip, no focus change. A failed or superseded refresh changes nothing.
+        let refreshSeq = 0;   // orders refreshes: only the newest one may paint
+        async function refreshDayTotals(week) {
+            const gen = boardLoadGen;
+            const seq = ++refreshSeq;
+            try {
+                const resp = await fetch(`/api/week-board/${week}`);
+                if (!resp.ok) return;
+                const fresh = await resp.json();
+                if (seq !== refreshSeq || gen !== boardLoadGen || week !== currentWeek || !weekBoard) return;
+                if (fresh && fresh.cooks && fresh.cooks.length > 0) return;  // now board-backed: a full load decides
+                weekBoard.day_macros = fresh.day_macros;
+                renderDayTotals();
+            } catch (err) {
+                console.warn('day totals refresh failed', err);
+            }
         }
 
         // --- Board mutations ---
@@ -4307,6 +4276,7 @@
                 });
 
                 showToast(response.ok ? 'Saved' : 'Failed to save', response.ok ? 'success' : 'error');
+                if (response.ok) refreshDayTotals(currentWeek);
             } catch (err) {
                 console.error('Save failed:', err);
                 showToast('Failed to save', 'error');
@@ -5671,6 +5641,16 @@
                 showToast(isUpdate ? 'Meal updated' : 'Meal created');
                 closeMealEditor();
                 await loadMeals();
+                // A plate's macros come from the source; a planned plate's day row may
+                // have changed. Ledger weeks reload the board like every other ledger
+                // mutation; markdown weeks repaint just the row.
+                if (isUpdate && !boardStateUnknown) {
+                    if (weekBoard && weekBoard.cooks && weekBoard.cooks.length > 0) {
+                        await loadWeekBoard(currentWeek);
+                    } else {
+                        refreshDayTotals(currentWeek);
+                    }
+                }
             } catch (err) {
                 console.error(err);
                 showToast('Failed to save meal', 'error');

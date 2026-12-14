@@ -16,6 +16,8 @@ is a page that fails in exactly the situation it exists for.
 | `tokens.css` | v1.1 (`~/Dev/design-system` @ `140881e`) | `~/Dev/design-system/tokens.css` | `e81400c434b630f4a5b46bf9fdd32927790298ab740ee66d7340871d16fe2bf4` |
 | `dashboard.css` | — | written here (the `/` calendar) | — |
 | `dashboard.js` | — | written here (the `/` calendar) | — |
+| `day-macros.js` | — | written here (one renderer for a day's macros, Track T) | — |
+| `day-macros.css` | — | written here (its look) | — |
 
 ## `tokens.css`
 

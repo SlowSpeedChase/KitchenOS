@@ -427,8 +427,17 @@ in `docs/setup/`.
   and a gram weight, `validate` checks both, and nothing the model says becomes
   a calorie directly. `lib/nutrition_store` is the one writer of `nutrition_*`
   frontmatter for every save path. `nutrition_quality.estimate_label` then
-  labels each recipe solid / rough / none, and `lib/day_summary` compares a
-  day's total with the target for the slots actually planned.
+  labels each recipe solid / rough / none, and `lib/day_summary.for_dates`
+  is the one source for each day's calories, protein, carbs and fat against the
+  **whole-day** targets (`macro_targets.read_targets`, never a default), rounded
+  once, with the two flags, the rough mark, meals planned and what was left out.
+  Per ISO week `day_summary.week_parts` picks what it counts: the ledger when
+  the week has cooks of its own; markdown plus other weeks' leftovers placed
+  there when it has none and a plan file exists; placements only otherwise.
+  Today the planner day row (via `/api/week-board/<week>` and `/api/day-macros`),
+  the week note's `Totals:` line and the connector's week text print it; print,
+  plan-week, the meal calendar, the shopping list and the other day surfaces
+  move to it in later Track T slices (T2/T3).
 - **Serving ledger & board mode** — `lib/serving_ledger.py` models a week as
   *cooks* (one preparation of a recipe at a fractional scale) and *placements*
   (where each cook's servings go: a date/meal slot, freezer, etc.), stored in

@@ -454,10 +454,11 @@ def test_a_plate_lands_in_the_day_totals_row(live_server, page, page_errors):
     page.wait_for_selector(".bundle-card", timeout=15_000)
 
     # unique_week() puts the date on the Wednesday of its week.
-    cell = page.locator('.totals-cell[data-day="Wednesday"] .totals-kcal')
+    cell = page.locator('.totals-cell[data-day="Wednesday"] .day-macros-line[data-macro="calories"]')
     cell.wait_for(timeout=15_000)
     text = cell.inner_text()
-    actual = int("".join(ch for ch in text.split("kcal")[0] if ch.isdigit()))
+    actual = int(cell.get_attribute("data-total"))
+    assert text.split(" / ")[0].strip() == str(actual), f"data-total {actual} is not what the row shows: {text!r}"
     assert abs(actual - expected) <= 1, (
         f"plate reports {expected} kcal on its card but the day row says {text!r}"
     )

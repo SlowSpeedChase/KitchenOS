@@ -106,6 +106,26 @@ class TestGetMealWindow:
         assert mock_get.call_args.kwargs["params"] == {"start": "today"}
 
     @patch('lib.mcp_tools.requests.get')
+    def test_week_text_comes_from_the_one_source(self, mock_get):
+        import mcp_server
+
+        def answer(url, **kwargs):
+            if url.endswith("/api/day-macros"):
+                assert kwargs["params"] == {"week": "2026-W11"}
+                body = {"days": {"2026-03-09": {"text": "1901 / 2000 kcal · 3 of 4 meals planned"},
+                                 "2026-03-10": {"text": ""}}}
+            else:
+                body = {"week": "2026-W11"}
+            return MagicMock(status_code=200, json=lambda: body)
+
+        mock_get.side_effect = answer
+        with patch.object(mcp_server, "_require_api", return_value=None):
+            out = json.loads(mcp_server.get_meal_plan(week="2026-W11"))
+        assert out["nutrition_by_day"] == {"2026-03-09": "1901 / 2000 kcal · 3 of 4 meals planned"}
+        urls = [c.args[0] for c in mock_get.call_args_list]
+        assert not any("/api/week-board/" in u for u in urls)
+
+    @patch('lib.mcp_tools.requests.get')
     def test_api_400_is_an_error(self, mock_get):
         mock_get.return_value = MagicMock(status_code=400, json=lambda: {"error": "bad start"})
         assert get_meal_window("nope") == {"error": "bad start"}

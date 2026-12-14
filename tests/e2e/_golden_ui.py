@@ -13,7 +13,7 @@ ASSIGN_BAR_OPEN = "#assign-bar:not([hidden])"
 CARD = ".grid-card"
 COOK_CARD = ".cook-card"
 CARD_MENU = ".card-menu-btn"  # mouse only; under ?touch=1 it is hidden and tapping the card opens the sheet
-TOTALS_KCAL = ".totals-kcal"
+TOTALS_KCAL = '.day-macros-line[data-macro="calories"]'
 FREEZER_TAB = "#tab-freezer"
 FREEZER_CHIP = "#freezer-tray .freezer-chip"
 

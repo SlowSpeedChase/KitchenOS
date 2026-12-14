@@ -28,6 +28,7 @@ commit or roll back explicitly in a try/except/finally.
 from __future__ import annotations
 
 import contextlib
+import logging
 import math
 import re
 import sqlite3
@@ -811,6 +812,25 @@ def placements_for_week(week: str) -> list[dict]:
         conn.close()
 
 
+def week_owner(week: str, plans_dir=None) -> Optional[str]:
+    """Who owns an ISO week's plan: ``"ledger"``, ``"links"`` (markdown) or ``None``.
+
+    The shopping list's classing rule. (``lib/day_summary.week_parts`` has its
+    own: a day total adds a markdown week's meals and other weeks' leftovers
+    placed there, where this says "ledger" and the list reads cooks only.) A week with any ledger cook or slot placement is ledger-owned, and its
+    markdown file, if any, is only a mirror that is never read as a plan. Any
+    other week is markdown-owned when its plan file exists, and ``None``
+    (nothing planned) when it does not. ``plans_dir`` defaults to the vault's
+    ``Meal Plans``, resolved per call so a vault override is honoured.
+    """
+    if cooks_for_week(week) or placements_for_week(week):
+        return "ledger"
+    if plans_dir is None:
+        from lib import paths
+        plans_dir = paths.meal_plans_dir()
+    return "links" if (plans_dir / f"{week}.md").exists() else None
+
+
 def planned_meals_for_week(week: str) -> list[dict]:
     """Read planned preparation plus every serving placed in this week's slots.
 
@@ -909,8 +929,8 @@ def day_totals(week: str, recipes_dir) -> dict:
       added; ``excluded_reasons`` maps each to why, in plain words;
     - ``incomplete`` — True when either list is non-empty, i.e. the total is an
       approximation;
-    - ``slots`` — the meal slots that have something placed, which is what
-      ``lib/day_summary`` compares the total against.
+    - ``slots`` — the meal slots that have something placed, which
+      ``lib/day_summary`` counts as the day's meals planned.
 
     **This replaced an exclude-and-name rule (2026-12).** Until then a recipe
     failing ``nutrition_quality.eligible_macros`` was left out of the sum and
@@ -971,19 +991,24 @@ def week_board(week: str, recipes_dir) -> dict:
         "cooks": cooks_for_week(week),
         "planned_meals": planned_meals_for_week(week),
         "freezer": freezer_contents(),
+        # Raw float sums; the meal calendar still reads them until Track T slice T2.
         "day_totals": day_totals(week, recipes_dir),
-        # The same totals in the cook's terms: vs the planned slots' target,
-        # what is short, what is rough and why. See lib/day_summary.
-        "day_summary": _day_summaries(week, recipes_dir),
+        # The one source's Day records (lib/day_summary): what the planner day row
+        # prints. None when they could not be built.
+        "day_macros": _day_macros(week, recipes_dir),
     }
 
 
-def _day_summaries(week: str, recipes_dir) -> dict:
+def _day_macros(week: str, recipes_dir):
+    """The week's Day records, or None so a bad targets note or plan never takes
+    the board down (the planner then says it could not read the plan)."""
     from lib import day_summary
     try:
-        return day_summary.for_week(week, recipes_dir)
+        out = day_summary.for_week(week, recipes_dir)
     except Exception:
-        return {}        # a bad targets file must not take the board down
+        logging.getLogger(__name__).exception("week_board: day macros failed for %s", week)
+        return None
+    return {"targets": out["targets"], "days": out["days"]}
 
 
 def schedule_cook(cook_id: int, *, date: str, meal: str, start: str,

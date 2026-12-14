@@ -759,3 +759,28 @@ def test_find_recent_bundle_absorbs_a_double_tap(tmp_db, tmp_vault):
     # A different slot is a different plate.
     assert sl.find_recent_bundle("Osso Buco Plate", "2026-W28",
                                  "2026-07-07", "lunch", window_s=10) is None
+
+
+# --- week_owner: the shopping list's classing rule (day totals use day_summary.week_parts)
+
+def test_week_owner_is_links_then_ledger_then_none(tmp_db, tmp_vault):
+    plans = tmp_vault / "Meal Plans"
+    plans.mkdir(parents=True)
+    assert sl.week_owner("2026-W50") is None                       # nothing planned
+    (plans / "2026-W50.md").write_text("## Monday (Dec 7)\n### Dinner\n[[Chili]]\n")
+    assert sl.week_owner("2026-W50") == "links"                    # hand-written plan
+    sl.create_cook(recipe="Chili", week="2026-W50", servings_produced=2.0,
+                   date="2026-12-07", meal="dinner")
+    assert sl.week_owner("2026-W50") == "ledger"                   # file is now a mirror
+
+
+def test_week_owner_counts_a_leftover_from_another_week(tmp_db, tmp_vault):
+    cook = sl.create_cook(recipe="Chili", week="2026-W49", servings_produced=4.0,
+                          date="2026-12-06", meal="dinner")
+    sl.add_placement(cook["id"], "slot", 1.0, date="2026-12-08", meal="lunch")
+    assert sl.week_owner("2026-W50") == "ledger"
+
+
+def test_week_owner_takes_a_plans_dir(tmp_db, tmp_path):
+    (tmp_path / "2026-W50.md").write_text("x")
+    assert sl.week_owner("2026-W50", tmp_path) == "links"
