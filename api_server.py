@@ -2416,6 +2416,44 @@ def _links_imported_weeks() -> set:
     return request.environ.setdefault("kitchenos.links_imported_weeks", set())
 
 
+def _request_set(key: str) -> set:
+    if not has_request_context():
+        return set()
+    return request.environ.setdefault(key, set())
+
+
+def _converted_weeks() -> set:
+    """Weeks whose markdown meals the import hook turned into cooks during this
+    request. The import is at whole batches, so servings can change; every
+    response that ran one says so (``report_converted_weeks``)."""
+    return _request_set("kitchenos.converted_weeks")
+
+
+def _backed_up_weeks() -> set:
+    """Weeks whose plan file was already snapshotted during this request: one
+    snapshot per week per request (the hook's and the regen's were two)."""
+    return _request_set("kitchenos.backed_up_weeks")
+
+
+CONVERTED_MESSAGE = ("{weeks}: its meals were converted from the old format, "
+                     "so servings may have changed.")
+
+
+@app.after_request
+def report_converted_weeks(response):
+    weeks = sorted(_converted_weeks())
+    if not weeks:
+        return response
+    response.headers["X-KitchenOS-Converted-Weeks"] = ",".join(weeks)
+    if response.is_json and not response.direct_passthrough:
+        body = response.get_json(silent=True)
+        if isinstance(body, dict) and "converted_weeks" not in body:
+            body["converted_weeks"] = weeks
+            body["converted_message"] = CONVERTED_MESSAGE.format(weeks=", ".join(weeks))
+            response.set_data(json.dumps(body))
+    return response
+
+
 def _regen_weeks(*weeks):
     from lib import week_view
     weeks = {w for w in weeks if w}
@@ -2427,7 +2465,8 @@ def _regen_weeks(*weeks):
             # No wipe (week_view.write_week_markdown): a file whose meals the
             # new view would drop is only replaced for a week the import hook
             # ran for, before this request's mutation.
-            week_view.write_week_markdown(wk, links_imported=wk in imported)
+            week_view.write_week_markdown(wk, links_imported=wk in imported,
+                                          backup=wk not in _backed_up_weeks())
         except Exception as e:
             print(f"Warning: week view regen failed for {wk}: {e}", file=sys.stderr)
         # The plan just changed, so the prep tasks are stale. Rebuild them now,
@@ -2468,7 +2507,26 @@ def api_week_board(week):
     from lib import serving_ledger
     if not re.match(r'^\d{4}-W\d{2}$', week):
         return jsonify({"error": "Invalid week format. Expected YYYY-WNN"}), 400
-    return jsonify(serving_ledger.week_board(week, _resolve_recipes_dir()))
+    from lib import week_view
+    board = serving_ledger.week_board(week, _resolve_recipes_dir())
+    # A mixed week (a foreign leftover beside markdown meals) opens on the
+    # board; its markdown meals are listed read-only until it is converted.
+    board["unimported_meals"] = week_view.unimported_meals(week)
+    return jsonify(board)
+
+
+@app.route('/api/week-board/<week>/convert', methods=['POST'])
+@require_token
+@_ledger_error
+def api_week_board_convert(week):
+    """Convert a mixed week: the same import hook and regen every ledger write
+    on that week runs, without a write of its own. Its markdown meals become
+    cooks at whole batches; the response says so (``converted_weeks``)."""
+    if not re.match(r'^\d{4}-W\d{2}$', week):
+        return jsonify({"error": "Invalid week format. Expected YYYY-WNN"}), 400
+    _import_legacy_if_first_write(week)
+    _regen_weeks(week)
+    return jsonify({"status": "ok", "converted_weeks": sorted(_converted_weeks())})
 
 
 def _import_legacy_if_first_write(*weeks):
@@ -2514,19 +2572,25 @@ def _import_legacy_if_first_write(*weeks):
         if not plan_file.exists():
             cleared.add(wk)
             continue
-        try:
-            create_backup(plan_file)
-        except Exception as e:
-            print(f"Warning: legacy backup failed for {wk}: {e}", file=sys.stderr)
-            continue
-        if "[[" not in plan_file.read_text(encoding="utf-8"):
+        text = plan_file.read_text(encoding="utf-8")
+        if wk not in _backed_up_weeks() and week_view.holds_hand_content(wk, text):
+            # `.history` has no pruning: a file the ledger would render
+            # line for line (a skeleton, an up-to-date mirror) is not snapshotted.
+            try:
+                create_backup(plan_file)
+            except Exception as e:
+                print(f"Warning: legacy backup failed for {wk}: {e}", file=sys.stderr)
+                continue
+            _backed_up_weeks().add(wk)
+        if "[[" not in text:
             cleared.add(wk)
             continue
         if day_summary.has_own_cooks(wk):
             cleared.add(wk)
             continue
         try:
-            week_view.import_legacy_week(wk)
+            if week_view.import_legacy_week(wk):
+                _converted_weeks().add(wk)
             cleared.add(wk)
             # The import creates cooks in bulk, bypassing the per-cook hook in
             # api_cook_create — so without this the converted week's recipes

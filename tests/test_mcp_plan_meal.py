@@ -86,6 +86,50 @@ class TestRemove:
         assert mcp_server.remove_meal_from_plan("2026-12-04", "dinner") == "Nothing planned for 2026-12-04 dinner."
 
 
+def _foreign_board():
+    """A week holding only another week's leftover (cook #50 lives in W49)."""
+    return {"cooks": [], "foreign_placements": [
+        {"id": 77, "cook_id": 50, "recipe": "Stew", "date": "2026-12-15", "meal": "lunch", "count": 1.0}]}
+
+
+class TestForeignLeftovers:
+    @patch("lib.mcp_tools.delete_cook")
+    @patch("lib.mcp_tools.delete_placement", return_value={"status": "deleted"})
+    @patch("lib.mcp_tools.week_board", return_value=_foreign_board())
+    def test_removes_the_placement_not_the_source_cook(self, board, placement, cook):
+        out = mcp_server.remove_meal_from_plan("2026-12-15", "lunch")
+        board.assert_called_once_with("2026-W51")
+        placement.assert_called_once_with(77)
+        assert cook.call_count == 0
+        assert out == "Removed the leftover Stew serving from 2026-12-15 lunch."
+
+    @patch("lib.mcp_tools.delete_placement")
+    @patch("lib.mcp_tools.week_board", return_value=_foreign_board())
+    def test_recipe_filter_applies_to_foreign_leftovers(self, _, placement):
+        out = mcp_server.remove_meal_from_plan("2026-12-15", "lunch", recipe="Oats")
+        assert out.startswith("Nothing planned") and placement.call_count == 0
+
+
+class TestConversionReported:
+    MSG = "2026-W51: its meals were converted from the old format, so servings may have changed."
+
+    @patch("lib.mcp_tools.delete_placement",
+           return_value={"status": "deleted", "converted_weeks": ["2026-W51"], "converted_message": MSG})
+    @patch("lib.mcp_tools.week_board", return_value=_foreign_board())
+    def test_remove_says_the_week_was_converted(self, *_):
+        out = mcp_server.remove_meal_from_plan("2026-12-15", "lunch")
+        assert out == ("Removed the leftover Stew serving from 2026-12-15 lunch. "
+                       "Note: week " + self.MSG)
+
+    @patch("lib.mcp_tools.place_leftover", return_value={"id": 7})
+    @patch("lib.mcp_tools.plan_cook")
+    def test_add_says_the_week_was_converted(self, plan, _):
+        plan.return_value = {"id": 92, "date": "2026-12-15", "meal": "dinner", "servings_produced": 1.0,
+                             "converted_weeks": ["2026-W51"], "converted_message": self.MSG}
+        out = mcp_server.add_meal_to_plan(RECIPE, "2026-12-15")
+        assert out.splitlines()[-1] == "Note: week " + self.MSG
+
+
 def test_annotations():
     tools = {t.name: t for t in __import__("asyncio").run(mcp_server.mcp.list_tools())}
     assert tools["add_meal_to_plan"].annotations.readOnlyHint is False

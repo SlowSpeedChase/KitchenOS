@@ -1442,3 +1442,134 @@ class TestOneOwnerPerWeek:
             "date": TUE_B, "meal": "lunch", "count": 1.0}]
         # The cook's own week does not list its own servings as foreign.
         assert client.get(f"/api/week-board/{WEEK_A}").get_json()["foreign_placements"] == []
+
+
+class TestFixRound1(TestOneOwnerPerWeek):
+    """Review round 1. Same fixture as TestOneOwnerPerWeek (its tests run again
+    here too, harmlessly). Hand-computed per-serving numbers are in its header."""
+
+    def _remove_stew_by_command(self, client, monkeypatch):
+        import api_server
+        from datetime import date
+        monkeypatch.setattr(api_server, "_command_today", lambda: date(2026, 12, 9))
+        monkeypatch.setenv("KITCHENOS_NO_LLM", "1")
+        body = client.post("/api/command", json={
+            "text": "take the stew off tuesday",
+            "context": {"screen": "planner", "week": WEEK_A}}).get_json()
+        if body["status"] == "confirm":
+            body = client.post(f"/api/command/{body['command_id']}/answer",
+                               json={"confirm": True}).get_json()
+        assert body["status"] == "done", body
+        assert [a["type"] for a in body["actions"]] == ["remove_cook"]
+        return body
+
+    # 1: the command bar's remove regenerates (and first imports) the leftover's week
+
+    def test_command_remove_cook_clears_the_leftover_week(self, client, vault, monkeypatch):
+        import lib.shopping_list_generator as slg
+        self._leftover_into_b(client)
+        self._remove_stew_by_command(client, monkeypatch)
+        plan = vault / "Meal Plans" / f"{WEEK_B}.md"
+        assert "[[Stew]]" not in plan.read_text(encoding="utf-8")
+        from lib import day_summary
+        # B had only the Stew leftover: Tue is now unplanned (not a phantom 500 kcal)
+        tue = day_summary.for_week(WEEK_B, vault / "Recipes", vault)["days"][TUE_B]
+        assert tue["planned"] is False
+        result = slg.generate_shopping_list(WEEK_B)
+        assert "beef chuck" not in " | ".join(result.get("items") or [])
+
+    def test_command_remove_cook_imports_a_mixed_leftover_week_first(
+            self, client, vault, monkeypatch):
+        self._mixed_week_b(client, vault)
+        self._remove_stew_by_command(client, monkeypatch)
+        names = sorted(c["recipe"] for c in serving_ledger.cooks_for_week(WEEK_B))
+        assert names == ["Oats", "Rice Bowl"]          # Stew not imported
+        # Tue = Oats 300/20/40/8 + Rice Bowl 600/35/70/15 = 900 / 55 / 110 / 23
+        # (before the fix the plain [[Stew]] line stayed: 1400; and the next write
+        #  imported it at its whole batch of 4: 300 + 2000 + 600 = 2900)
+        assert self._day(vault, TUE_B) == (900, 55, 110, 23)
+        _create_cook(client, recipe="Salad", week=WEEK_B, scale=1.0,
+                     servings_produced=1.0, date=WED_B, meal="dinner")
+        assert self._day(vault, TUE_B) == (900, 55, 110, 23)
+
+    def test_command_undo_of_a_remove_restores_the_leftover_week(
+            self, client, vault, monkeypatch):
+        self._leftover_into_b(client)
+        body = self._remove_stew_by_command(client, monkeypatch)
+        undone = client.post(f"/api/command/{body['command_id']}/undo").get_json()
+        assert undone["status"] == "undone"
+        plan = vault / "Meal Plans" / f"{WEEK_B}.md"
+        assert "[[Stew]] (leftover x1)" in plan.read_text(encoding="utf-8")
+
+    # 2: a mixed week shows its unimported meals; Convert imports them
+
+    def test_the_board_lists_unimported_meals_of_a_mixed_week(self, client, vault):
+        self._mixed_week_b(client, vault)
+        board = client.get(f"/api/week-board/{WEEK_B}").get_json()
+        assert board["unimported_meals"] == [
+            {"date": TUE_B, "meal": "breakfast", "name": "Oats", "kind": "recipe", "servings": 1.0},
+            {"date": TUE_B, "meal": "dinner", "name": "Rice Bowl", "kind": "recipe", "servings": 1.0},
+        ]                                               # the written-back Stew is the chip
+
+    def test_no_unimported_meals_on_ordinary_weeks(self, client, vault):
+        self._leftover_into_b(client)                   # B: only the rendered leftover line
+        assert client.get(f"/api/week-board/{WEEK_B}").get_json()["unimported_meals"] == []
+        assert client.get(f"/api/week-board/{WEEK_A}").get_json()["unimported_meals"] == []
+
+    def test_convert_imports_the_week_and_reports_it(self, client, vault):
+        _, _, plan = self._mixed_week_b(client, vault)
+        resp = client.post(f"/api/week-board/{WEEK_B}/convert")
+        assert resp.status_code == 200
+        assert resp.get_json()["converted_weeks"] == [WEEK_B]
+        names = sorted(c["recipe"] for c in serving_ledger.cooks_for_week(WEEK_B))
+        assert names == ["Oats", "Rice Bowl"]
+        assert client.get(f"/api/week-board/{WEEK_B}").get_json()["unimported_meals"] == []
+        text = plan.read_text(encoding="utf-8")
+        assert "[[Oats]] x1" in text and "[[Stew]] (leftover x1)" in text
+        # Tue unchanged by the conversion: 1400 / 85 / 150 / 43
+        assert self._day(vault, TUE_B) == (1400, 85, 150, 43)
+
+    def test_convert_on_a_week_with_nothing_to_convert_converts_nothing(self, client, vault):
+        self._leftover_into_b(client)
+        resp = client.post(f"/api/week-board/{WEEK_B}/convert")
+        assert resp.status_code == 200 and resp.get_json()["converted_weeks"] == []
+
+    # 3: a ledger week's mirror is never left stale
+
+    def test_a_cook_move_rewrites_a_hand_edited_mirror(self, client, vault):
+        salad = _create_cook(client, recipe="Salad", week=WEEK_B, scale=1.0,
+                             servings_produced=1.0, date=WED_B, meal="dinner").get_json()
+        plan = vault / "Meal Plans" / f"{WEEK_B}.md"
+        edited = plan.read_text(encoding="utf-8").replace(
+            "## Tuesday (Dec 15)\n### Breakfast\n", "## Tuesday (Dec 15)\n### Breakfast\n[[Oats]]\n")
+        assert "[[Oats]]" in edited
+        plan.write_text(edited, encoding="utf-8")
+        resp = client.post(f"/api/cooks/{salad['id']}/move",
+                           json={"date": "2026-12-17", "meal": "dinner"})
+        assert resp.status_code == 200
+        text = plan.read_text(encoding="utf-8")
+        thursday = text.split("## Thursday")[1].split("## Friday")[0]
+        assert "[[Salad]] x1" in thursday and "[[Oats]]" not in text
+        assert any(b.read_text(encoding="utf-8") == edited for b in self._backups(vault))
+
+    # 5: a conversion is reported
+
+    def test_a_delete_that_converts_says_so(self, client, vault):
+        _, placement, _ = self._mixed_week_b(client, vault)
+        resp = client.delete(f"/api/placements/{placement['id']}")
+        assert resp.get_json()["converted_weeks"] == [WEEK_B]
+        assert resp.headers["X-KitchenOS-Converted-Weeks"] == WEEK_B
+        assert "old format" in resp.get_json()["converted_message"]
+
+    def test_a_write_that_converts_nothing_does_not_say_so(self, client, vault):
+        _, placement = self._leftover_into_b(client)
+        resp = client.delete(f"/api/placements/{placement['id']}")
+        assert "converted_weeks" not in resp.get_json()
+        assert "X-KitchenOS-Converted-Weeks" not in resp.headers
+
+    # minor: one snapshot per week per request
+
+    def test_one_backup_per_week_per_request(self, client, vault):
+        _, placement, _ = self._mixed_week_b(client, vault)
+        client.delete(f"/api/placements/{placement['id']}")
+        assert len(self._backups(vault)) == 1

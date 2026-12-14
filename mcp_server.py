@@ -1131,14 +1131,27 @@ def add_meal_to_plan(recipe: str, date: str, meal: str = "dinner", servings_made
     out = [("Already on the plan" if cook.get("_duplicate") else "Added")
            + f": {name} — {cook['date']} {cook['meal']} (cook #{cook['id']}, makes "
            f"{cook.get('servings_produced', '?'):g} servings)"]
+    placed_results = []
     for lo in leftovers or []:
         p = mt.place_leftover(cook["id"], lo["date"].strip(), lo["meal"].strip().lower(),
                               float(lo.get("count", 1)))
+        placed_results.append(p)
         out.append(f"- leftover {lo['date']} {lo['meal']}: "
                    + (f"not placed ({p['error']})" if "error" in p else "placed"))
     for hit in cook.get("dislike_hits") or []:
         out.append(f"Heads up — contains something on the dislike list: {hit.get('item')}")
+    if note := _converted_note(cook, *placed_results):
+        out.append(note)
     return "\n".join(out)
+
+
+def _converted_note(*results) -> str:
+    """One sentence when a write converted a week from the old markdown format
+    (its meals became ledger cooks at whole batches): the API reports it as
+    ``converted_message`` on the response."""
+    msgs = [r["converted_message"] for r in results
+            if isinstance(r, dict) and r.get("converted_message")]
+    return f"Note: week {msgs[0]}" if msgs else ""
 
 
 def remove_meal_from_plan(date: str, meal: str, recipe: str = None) -> str:
@@ -1169,6 +1182,14 @@ def remove_meal_from_plan(date: str, meal: str, recipe: str = None) -> str:
         for p in cook.get("placements", []):
             if p.get("destination") == "slot" and p.get("date") == date and p.get("meal") == meal:
                 hits.append((cook, p))
+    # Another week's leftover placed here: only that serving can be removed
+    # here (the cook belongs to its own week), so it is never the cook's slot.
+    for p in board.get("foreign_placements", []):
+        if recipe and p.get("recipe", "").lower() != recipe.strip().lower():
+            continue
+        if p.get("date") == date and p.get("meal") == meal:
+            hits.append(({"id": p.get("cook_id"), "recipe": p.get("recipe", ""),
+                          "foreign": True}, p))
     if not hits:
         return f"Nothing planned for {date} {meal}" + (f" named {recipe!r}." if recipe else ".")
     if len(hits) > 1:
@@ -1177,17 +1198,19 @@ def remove_meal_from_plan(date: str, meal: str, recipe: str = None) -> str:
     cook, p = hits[0]
     if cook.get("cooked_at"):
         return f"Not removed: {cook['recipe']} is already marked cooked; change it in the planner."
-    if cook.get("date") == date and cook.get("meal") == meal:
+    if not cook.get("foreign") and cook.get("date") == date and cook.get("meal") == meal:
         leftovers = [q for q in cook.get("placements", []) if q.get("id") != p.get("id")]
         r = mt.delete_cook(cook["id"])
         if "error" in r:
             return f"Not removed: {r['error']}"
         extra = f" and its {len(leftovers)} leftover/freezer placement(s)" if leftovers else ""
-        return f"Removed {cook['recipe']} from {date} {meal}{extra}."
+        return " ".join(filter(None, [f"Removed {cook['recipe']} from {date} {meal}{extra}.",
+                                      _converted_note(r)]))
     r = mt.delete_placement(p["id"])
     if "error" in r:
         return f"Not removed: {r['error']}"
-    return f"Removed the leftover {cook['recipe']} serving from {date} {meal}."
+    return " ".join(filter(None, [f"Removed the leftover {cook['recipe']} serving from {date} {meal}.",
+                                  _converted_note(r)]))
 
 
 # ----- Registry -----
