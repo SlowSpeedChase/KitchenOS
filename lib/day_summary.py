@@ -166,10 +166,10 @@ def week_parts(week: str, plans_dir: Path) -> tuple[bool, bool]:
       only. Its markdown file is the ledger's generated view; reading it too
       would count every meal twice.
     - no cooks of its own, plan file exists: the markdown, plus the ledger
-      when servings from other weeks' cooks are placed on its dates. That is
-      the week the planner draws from markdown (``board.cooks`` is empty), so
-      dropping its markdown meals because a leftover landed there would print
-      a smaller day than the one on screen.
+      when servings from other weeks' cooks are placed on its dates. With a
+      placement this is the old "mixed" week, which the app no longer creates
+      (the grid PUT 409s once a leftover lands) and which heals on its next
+      ledger write; until then this safety net still counts its markdown meals.
     - no cooks, no plan file: the ledger when it has placements there.
     - nothing: neither (not planned).
 
