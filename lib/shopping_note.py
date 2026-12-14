@@ -17,9 +17,11 @@ from uuid import uuid4
 from lib import paths
 from lib.apple_integration.models import RevisionConflict, canonical_json
 from lib.ingredient_aggregator import (
+    convert_to_base_unit,
     format_ingredient,
     get_unit_family,
     parse_amount_to_float,
+    unit_compatibility,
 )
 from lib.ingredient_normalizer import normalize_name
 from lib.ingredient_parser import parse_ingredient_best
@@ -253,14 +255,7 @@ def save_shopping_note(
     if any(not isinstance(x, str) or "\n" in x for x in inventory_matches):
         raise ValueError("Inventory matches must be single-line text")
     if fallback_items is not None:
-        wanted = {}
-        for f in fallback_items:
-            key, text = (
-                (f.get("key"), f.get("text")) if isinstance(f, dict) else (None, None)
-            )
-            if not isinstance(key, str) or not key or not _single_line(text):
-                raise ValueError("Fallback items need a key and single-line text")
-            wanted.setdefault(key, text)
+        wanted = wanted_from(fallback_items)
 
     def transform(content):
         old = parse_document(content)
@@ -402,7 +397,7 @@ def save_shopping_note(
             if row.tag == FALLBACK_TAG
         }
         if fallback_items is not None:
-            manual, staple_of = _reconcile_fallbacks(manual, staple_of, wanted)
+            manual, staple_of = _reconcile_fallbacks(manual, staple_of, wanted, result)
         result.extend(manual)
         for row in manual:
             if selected is not None and selected[row.text] > 0:
@@ -439,8 +434,135 @@ def _single_line(text) -> bool:
     )
 
 
-def _reconcile_fallbacks(manual, staple_of, wanted):
-    """One fallback row per below-par staple; see save_shopping_note."""
+_TIMES = re.compile(r"\s*×\s*\d+(?:\.\d+)?\s*$")
+
+
+def names_staple(text, key) -> bool:
+    """Does the list line ``text`` name the par staple ``key``?
+
+    Same identity rule as the par check (``normalize_name``), tried on the
+    whole line and on the item parsed out of it, so "frozen potstickers" and
+    "1 bag frozen potstickers" both name the staple "frozen potstickers".
+    """
+    target = normalize_name(key)
+    if not target or not text:
+        return False
+    # The fallback row itself reads "name ×N" when the par is more than one.
+    text = _TIMES.sub("", text)
+    item = parse_ingredient_best(text).get("item") or text
+    return target in (normalize_name(text), normalize_name(item))
+
+
+class Wanted(dict):
+    """``{staple key: fallback row text}``, plus ``shortfalls``: ``{key: (amount, unit)}``.
+
+    The shortfall (par minus on hand) is what the fallback row asks for; it
+    comes from the ``to_buy`` and ``unit`` of each ``fallback_items`` entry and
+    is absent for a caller that sends only key and text.
+    """
+
+    shortfalls: dict
+
+
+def wanted_from(fallback_items) -> Wanted:
+    wanted = Wanted()
+    wanted.shortfalls = {}
+    for f in fallback_items:
+        key, text = (f.get("key"), f.get("text")) if isinstance(f, dict) else (None, None)
+        if not isinstance(key, str) or not key or not _single_line(text):
+            raise ValueError("Fallback items need a key and single-line text")
+        if key in wanted:
+            continue
+        wanted[key] = text
+        amount, unit = f.get("to_buy"), f.get("unit")
+        if (isinstance(amount, (int, float)) and not isinstance(amount, bool)
+                and amount > 0 and amount == amount and amount != float("inf")
+                and isinstance(unit, str)):
+            wanted.shortfalls[key] = (float(amount), unit)
+    return wanted
+
+
+_STARTS_WITH_AMOUNT = re.compile(r"\s*(?:\.?\d|[¼½¾⅓⅔⅛⅜⅝⅞])")
+_LEADING_POINT = re.compile(r"^(\s*)\.(?=\d)")
+# A count with no unit of its own ("3 garlic", "garlic ×3"). Every named count
+# unit (clove, slice, piece, bunch...) is a different thing and is NOT one.
+_BARE_COUNT = {"", "whole", "ct", "count", "ea", "each"}
+
+
+def _row_amount(row):
+    """``(amount, unit)`` a list row asks for, ``"none"`` when it states no
+    amount, or None when it has one that cannot be read."""
+    text = row.text or ""
+    times = _TIMES.search(text)
+    if times:  # "frozen potstickers ×2": a count of the staple itself
+        return float(re.search(r"[\d.]+", times.group()).group()), "ct"
+    if not _STARTS_WITH_AMOUNT.match(text):
+        return "none"
+    parsed = parse_ingredient_best(_LEADING_POINT.sub(r"\g<1>0.", _TIMES.sub("", text)))
+    amount = parse_amount_to_float(parsed.get("amount"))
+    if amount is None:
+        return None
+    return amount, parsed.get("unit") or ""
+
+
+def _covers(wanted, key, rows) -> bool:
+    """Do the non-fallback ``rows`` that name staple ``key`` cover its whole shortfall?
+
+    A manual row with no amount ("frozen potstickers") covers on its own: the
+    shopper listed the item. Otherwise the amounts of the rows naming it, in
+    the shortfall's unit or one the project's own converter reads exactly
+    (``unit_compatibility``), are summed and must reach the shortfall. Units
+    that cannot be compared count for nothing, so the fallback row stays.
+    """
+    named = [r for r in rows if r.tag != FALLBACK_TAG and names_staple(r.text, key)]
+    if not named:
+        return False
+    if any(r.kind == "manual" and _row_amount(r) == "none" for r in named):
+        return True
+    short = getattr(wanted, "shortfalls", {}).get(key)
+    if short is None:
+        return False
+    need, unit = short
+    family = get_unit_family(unit)
+    have = 0.0
+    for r in named:
+        got = _row_amount(r)
+        if not isinstance(got, tuple):
+            continue
+        amount, row_unit = got
+        if unit_compatibility(row_unit, unit) == "convert":
+            have += convert_to_base_unit(amount, row_unit, family) / convert_to_base_unit(
+                1.0, unit, family)
+        elif (row_unit.lower() == unit.lower()
+              or (row_unit.lower() in _BARE_COUNT and unit.lower() in _BARE_COUNT)):
+            # 3 cloves of garlic is not 3 garlic: only the same unit, or a bare
+            # count against a bare-count shortfall, counts. Hiding a staple the
+            # shopper needs is the worse error, so anything else keeps the row.
+            have += amount
+    return have >= need * (1 - 1e-3)  # unit tables round, as in par_staples
+
+
+def covered_staples(wanted, rows) -> set:
+    """Keys of the wanted fallback staples the non-fallback ``rows`` fully cover.
+
+    A checked row still counts: it was bought, and the inventory still reads
+    short until the receipt is confirmed, so a fresh fallback row would only
+    ask for the same thing again.
+    """
+    return {k for k in wanted if _covers(wanted, k, rows)}
+
+
+def _reconcile_fallbacks(manual, staple_of, wanted, others=()):
+    """One fallback row per below-par staple; see save_shopping_note.
+
+    ``others`` are the list's generated rows. A staple whose whole shortfall
+    the non-fallback rows (generated or manual) already cover gets no fallback
+    row, and an unchecked one is dropped; a checked fallback row is never
+    removed. A fallback row that stays beside a partial row keeps asking for
+    the FULL shortfall, not the remainder: the partial row's recipe gets cooked
+    from it, and the staple still has to be restocked to par.
+    """
+    covered = covered_staples(wanted, [*others, *manual])
     kept, seen = [], set()
     for row in manual:
         if row.tag != FALLBACK_TAG:
@@ -450,12 +572,13 @@ def _reconcile_fallbacks(manual, staple_of, wanted):
         if row.completed:
             kept.append(row)
             seen.add(key)
-        elif key in wanted and key not in seen:
+        elif key in wanted and key not in covered and key not in seen:
             kept.append(replace(row, text=wanted[key]))
             seen.add(key)
-        # else: back at par, removed as a staple, or a duplicate — drop it.
+        # else: back at par, removed as a staple, a duplicate, or already
+        # named by a plain row — drop it.
     for key, text in wanted.items():
-        if key not in seen:
+        if key not in seen and key not in covered:
             row = ShoppingRow(
                 "manual:" + uuid4().hex, "manual", text, False, None, FALLBACK_TAG
             )

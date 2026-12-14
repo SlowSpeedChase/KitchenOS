@@ -253,7 +253,7 @@ class TestNextSevenDaysList:
             {"id": "b", "text": "1 lb ground beef", "completed": True}]})
         out = self._call("get_shopping_list", week="rolling")
         assert mock_get.call_args.args[0].endswith("/api/shopping-list/saved/rolling")
-        assert "1 to buy, 1 checked off" in out and "- [x] 1 lb ground beef" in out
+        assert "1 to buy, 1 checked off" in out and "- [x] #2 1 lb ground beef" in out
         assert "rolling" not in out
 
     @patch('lib.mcp_tools.requests.get')
@@ -359,7 +359,7 @@ class TestNextSevenDaysList:
             out = self._call("get_shopping_list", week="rolling")
         assert calls[0] == (calls[0][0], {"week": "rolling"})
         assert calls[0][0].endswith("/generate-shopping-list")
-        assert "- [ ] 2 cups dried beans" in out and "could not update" not in out
+        assert "- [ ] #1 2 cups dried beans" in out and "could not update" not in out
 
     def test_a_failed_rebuild_reads_the_stale_list_and_says_so(self):
         post, calls = self._posts({"success": False, "error": "No meal plan covers these dates"})
@@ -368,7 +368,7 @@ class TestNextSevenDaysList:
             out = self._call("get_shopping_list", week="rolling")
         assert len(calls) == 1
         assert "built for Dec 10 - Dec 16, 2026; could not update: No meal plan covers these dates" in out
-        assert "- [x] 2 cups dried beans" in out
+        assert "- [x] #1 2 cups dried beans" in out
 
     def test_a_fresh_list_is_read_without_a_rebuild(self):
         post, calls = self._posts({})
@@ -376,7 +376,7 @@ class TestNextSevenDaysList:
                 patch('lib.mcp_tools.requests.post', side_effect=post):
             out = self._call("get_shopping_list", week="rolling")
         assert calls == []
-        assert "- [ ] 2 cups dried beans" in out
+        assert "- [ ] #1 2 cups dried beans" in out
 
     def test_check_off_rebuilds_a_stale_list_first(self):
         post, calls = self._posts({"success": True, "item_count": 1})

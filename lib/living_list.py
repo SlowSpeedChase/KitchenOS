@@ -137,6 +137,8 @@ from lib.shopping_note import (
     _id,
     _single_line,
     _text_identity,
+    covered_staples,
+    wanted_from,
     generated_identity,
     parse_document,
     read_shopping_note,
@@ -743,7 +745,7 @@ def _staple_tick_expired(ticked_on, today: date | None) -> bool:
 
 
 def _living_fallbacks(manual, staple_of, rows_meta, wanted, today=None, rolled=False,
-                      forget=False, last_start=None):
+                      forget=False, last_start=None, others=()):
     """``_reconcile_fallbacks`` for a list that never ends.
 
     Differences from the weekly rule, each so an old tick cannot hide a need:
@@ -762,8 +764,15 @@ def _living_fallbacks(manual, staple_of, rows_meta, wanted, today=None, rolled=F
     tick saved before this field existed is stamped the same way, and a tick
     already STAPLE_TICK_DAYS old when first seen expires at that roll.
 
+    A staple whose whole shortfall the non-fallback rows (``others`` are the
+    generated rows, plus the manual ones) already cover gets no new fallback
+    row, and an unchecked fallback row for it is dropped; a ticked one is left
+    to the rules above. A fallback row that stays beside a partial row asks for
+    the FULL shortfall, not the remainder (see ``_reconcile_fallbacks``).
+
     Returns ``(rows, staple_of, extra snapshot keys by row id)``.
     """
+    covered = covered_staples(wanted, [*others, *manual])
     kept, seen, extra = [], set(), {}
     for row in manual:
         if row.tag != FALLBACK_TAG:
@@ -774,6 +783,8 @@ def _living_fallbacks(manual, staple_of, rows_meta, wanted, today=None, rolled=F
         shortfall = snap.get("shortfall") or row.text
         if key not in wanted:
             continue  # back at par or no longer a staple, ticked or not
+        if key in covered and not row.completed:
+            continue  # a plain row names it now
         if key in seen:
             if row.completed:
                 kept.append(row)  # as the weekly rule: a ticked duplicate stays
@@ -799,7 +810,7 @@ def _living_fallbacks(manual, staple_of, rows_meta, wanted, today=None, rolled=F
         else:
             kept.append(replace(row, text=now))
     for key, text in wanted.items():
-        if key not in seen:
+        if key not in seen and key not in covered:
             row = ShoppingRow(
                 "manual:" + uuid4().hex, "manual", text, False, None, FALLBACK_TAG
             )
@@ -900,7 +911,7 @@ def _merge(
         manual, staple_of, fallback_extra = _living_fallbacks(
             manual, staple_of, rows_meta, wanted, today=today, rolled=rolled,
             forget=rolled and dropped_needs is ALL_USED,
-            last_start=window_start if rolled else None,
+            last_start=window_start if rolled else None, others=result,
         )
     else:  # pantry unavailable: fallback rows stay exactly as they are
         fallback_extra = {
@@ -949,13 +960,7 @@ def _inventory_texts(inventory_matches) -> list[str]:
 def _wanted(fallback_items):
     if fallback_items is None:
         return None
-    wanted = {}
-    for f in fallback_items:
-        key, text = (f.get("key"), f.get("text")) if isinstance(f, dict) else (None, None)
-        if not isinstance(key, str) or not key or not _single_line(text):
-            raise ValueError("Fallback items need a key and single-line text")
-        wanted.setdefault(key, text)
-    return wanted
+    return wanted_from(fallback_items)
 
 
 def _write(

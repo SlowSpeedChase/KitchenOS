@@ -1474,3 +1474,121 @@ def test_a_carried_cook_takes_the_ledger_s_details_while_it_exists():
     # Not in what the caller found: kept with its recorded details.
     _, record = _roll_record(stored, counted, date(2026, 12, 14), rolled=False, forget=False)
     assert record["meta"]["a"] == stored["meta"]["a"]
+
+
+# ----- no fallback row for something the list already names -----
+
+POTSTICKERS = {"key": "frozen potstickers", "text": "frozen potstickers"}
+
+
+def _texts_tags(doc):
+    return [(r.text, r.tag, r.completed) for r in doc.rows]
+
+
+def test_living_no_fallback_row_when_a_manual_row_names_the_staple(note):
+    from lib.shopping_note import add_manual_item
+
+    save([])
+    add_manual_item("rolling", "frozen potstickers")
+    doc = save([], fallback=[POTSTICKERS])
+    assert _texts_tags(doc) == [("frozen potstickers", None, False)]
+
+
+def test_living_no_fallback_row_when_a_generated_row_names_the_staple(note):
+    doc = save([line("frozen potstickers", "1", "lb")],
+               fallback=[dict(POTSTICKERS, to_buy=1, unit="lb")])
+    assert [r.tag for r in doc.rows] == [None]
+
+
+def test_living_unchecked_fallback_dropped_but_checked_one_kept(note):
+    from lib.shopping_note import add_manual_item
+
+    doc = save([], fallback=[POTSTICKERS])
+    assert _texts_tags(doc) == [("frozen potstickers", "fallback", False)]
+    add_manual_item("rolling", "frozen potstickers")
+    doc = save([], fallback=[POTSTICKERS])
+    assert _texts_tags(doc) == [("frozen potstickers", None, False)]
+
+    # A ticked fallback row is never removed because of a plain row.
+    other = {"key": "milk", "text": "0.5 gal milk"}
+    doc = save([], fallback=[POTSTICKERS, other])
+    milk = next(r for r in doc.rows if r.tag == "fallback")
+    tick(note, milk.id)
+    add_manual_item("rolling", "milk")
+    doc = save([], fallback=[POTSTICKERS, other])
+    assert ("0.5 gal milk", "fallback", True) in _texts_tags(doc)
+
+
+def test_living_a_ticked_plain_row_covers_the_staple(note):
+    from lib.shopping_note import add_manual_item
+
+    save([])
+    row = add_manual_item("rolling", "frozen potstickers")
+    tick(note, row.id)
+    doc = save([], fallback=[POTSTICKERS])
+    assert _texts_tags(doc) == [("frozen potstickers", None, True)]
+
+
+THIGHS = {"key": "chicken thighs", "text": "3 lb chicken thighs", "to_buy": 3, "unit": "lb"}
+
+
+def _rows(lines, fallback=THIGHS):
+    return [(r.text, r.tag) for r in save(lines, fallback=[fallback]).rows]
+
+
+def test_living_a_smaller_row_keeps_the_fallback_for_the_full_shortfall(note):
+    assert _rows([line("chicken thighs", "1", "lb")]) == [
+        ("1 lb chicken thighs", None), ("3 lb chicken thighs", "fallback")]
+
+
+def test_living_a_full_row_hides_it_and_a_dropped_amount_brings_it_back(note):
+    assert _rows([line("chicken thighs", "3", "lb")]) == [("3 lb chicken thighs", None)]
+    assert _rows([line("chicken thighs", "2", "lb")]) == [
+        ("2 lb chicken thighs", None), ("3 lb chicken thighs", "fallback")]
+
+
+def test_living_rows_are_summed_with_unit_conversion(note):
+    from lib.shopping_note import add_manual_item
+
+    save([])
+    add_manual_item("rolling", "1 lb chicken thighs")
+    add_manual_item("rolling", "32 oz chicken thighs")
+    assert [t for _, t in _rows([])] == [None, None]
+    add_manual_item("rolling", "5 cups chicken thighs")  # volume: not comparable, adds nothing
+    assert [t for _, t in _rows([])] == [None, None, None]
+
+
+def test_living_incomparable_units_keep_the_fallback(note):
+    from lib.shopping_note import add_manual_item
+
+    save([])
+    add_manual_item("rolling", "5 cups chicken thighs")
+    assert ("3 lb chicken thighs", "fallback") in _rows([])
+
+
+def test_living_a_ticked_fallback_is_not_removed_by_a_full_cover(note):
+    doc = save([], fallback=[THIGHS])
+    tick(note, doc.rows[0].id)
+    doc = save([line("chicken thighs", "3", "lb")], fallback=[THIGHS])
+    assert ("3 lb chicken thighs", "fallback", True) in [(r.text, r.tag, r.completed) for r in doc.rows]
+
+
+@pytest.mark.parametrize("item,short,rows,kept", [
+    ("garlic", 2, ["3 cloves garlic"], True),
+    ("bread", 2, ["3 slices bread"], True),
+    ("tortillas", 8, ["10 pieces tortillas"], True),
+    ("garlic", 2, ["3 garlic"], False),
+    ("garlic", 2, ["garlic ×3"], False),
+    ("garlic", 3, ["2 garlic", "1 garlic"], False),
+    ("chicken thighs", 3, [".5 lb chicken thighs"], True),
+])
+def test_living_counted_amounts(note, item, short, rows, kept):
+    from lib.shopping_note import add_manual_item
+
+    save([])
+    for t in rows:
+        add_manual_item("rolling", t)
+    fb = {"key": item, "text": f"{item} ×{short}", "to_buy": short,
+          "unit": "lb" if item == "chicken thighs" else "ct"}
+    doc = save([], fallback=[fb])
+    assert any(r.tag == "fallback" for r in doc.rows) is kept

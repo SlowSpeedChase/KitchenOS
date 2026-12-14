@@ -58,7 +58,7 @@ class TestNewTools:
         saved.return_value = {"rows": [{"text": "eggs", "completed": True},
                                        {"text": "rice", "completed": False}], "content_hash": "h"}
         out = mcp_server.get_shopping_list("2026-W49")
-        assert out.index("[ ] rice") < out.index("[x] eggs") and "1 to buy, 1 checked off" in out
+        assert out.index("[ ] #2 rice") < out.index("[x] #1 eggs") and "1 to buy, 1 checked off" in out
 
     @patch("mcp_server._require_api", return_value=None)
     @patch("mcp_server._search_recipes")
@@ -109,6 +109,167 @@ class TestCheckOff:
         saved.return_value = self.DOC
         post.return_value.json.return_value = {"error": "changed elsewhere"}
         assert set_shopping_item_checked("2026-W49", "lime") == {"error": "changed elsewhere"}
+
+
+class TestDuplicateTextRows:
+    """The W51 report: two rows read "frozen potstickers", one tagged fallback."""
+
+    DOC = {"week": "2026-W51", "content_hash": "b" * 64, "rows": [
+        {"id": "gen:aaa", "text": "2 limes", "completed": True, "tag": None},
+        {"id": "manual:111", "text": "frozen potstickers", "completed": False, "tag": "fallback"},
+        {"id": "manual:222", "text": "frozen potstickers", "completed": False, "tag": None}]}
+
+    def _check(self, item, checked=True, doc=None, **kw):
+        from lib.mcp_tools import set_shopping_item_checked
+        with patch("lib.mcp_tools.requests.post") as post, \
+                patch("lib.mcp_tools.get_saved_shopping_list", return_value=doc or self.DOC):
+            post.return_value.json.return_value = {"rows": []}
+            result = set_shopping_item_checked("2026-W51", item, checked, **kw)
+            return result, post
+
+    def test_bare_text_is_ambiguous_with_distinguishable_candidates(self):
+        result, post = self._check("frozen potstickers")
+        assert "2 rows" in result["error"] and post.call_count == 0
+        handles = [c["handle"] for c in result["candidates"]]
+        assert handles == ["#2", "#3"]
+        assert [c["tag"] for c in result["candidates"]] == ["fallback", None]
+        assert all(c["completed"] is False for c in result["candidates"])
+
+    def test_hash_position_checks_exactly_that_row(self):
+        for handle, row_id in (("#2 frozen potstickers (fallback)", "manual:111"),
+                               ("#3 frozen potstickers", "manual:222"),
+                               (" #3 Frozen Potstickers ", "manual:222")):
+            result, post = self._check(handle)
+            assert result["status"] == "updated", result
+            body = post.call_args.kwargs["json"]
+            assert body["row_id"] == row_id and body["expected_hash"] == "b" * 64
+
+    def test_position_is_in_api_order_not_display_order(self):
+        # "2 limes" is checked, so it prints last, but it is still #1.
+        result, post = self._check("#1 2 limes")
+        assert post.call_args.kwargs["json"]["row_id"] == "gen:aaa"
+
+    def test_out_of_range_position_is_a_clear_error(self):
+        for bad in ("#0", "#4", "#99", "#4 frozen potstickers"):
+            result, post = self._check(bad, list_version="bbbbbbbb")
+            assert "no row #" in result["error"].lower() and "3 rows" in result["error"]
+            assert post.call_count == 0
+
+    def test_full_row_id_still_works(self):
+        result, post = self._check("manual:222")
+        assert post.call_args.kwargs["json"]["row_id"] == "manual:222"
+
+    def test_fallback_tag_selects_the_fallback_row(self):
+        for q in ("frozen potstickers (fallback)", "Frozen Potstickers (FALLBACK)",
+                  "frozen potstickers(fallback)"):
+            result, post = self._check(q)
+            assert result["status"] == "updated", (q, result)
+            assert post.call_args.kwargs["json"]["row_id"] == "manual:111"
+
+    def test_fallback_tag_matches_no_plain_row(self):
+        result, post = self._check("2 limes (fallback)")
+        assert result["error"].startswith("No shopping list row matches") and post.call_count == 0
+
+    def test_plain_text_check_off_is_unchanged(self):
+        result, post = self._check("limes")
+        assert post.call_args.kwargs["json"]["row_id"] == "gen:aaa"
+
+    def test_a_row_text_that_looks_like_a_position_is_not_a_position(self):
+        from lib.mcp_tools import set_shopping_item_checked
+        doc = {"content_hash": "h", "rows": [{"id": "manual:1", "text": "7", "completed": False}]}
+        with patch("lib.mcp_tools.requests.post") as post, \
+                patch("lib.mcp_tools.get_saved_shopping_list", return_value=doc):
+            post.return_value.json.return_value = {"rows": []}
+            assert set_shopping_item_checked("w", "7")["status"] == "updated"
+
+    def test_a_pasted_line_may_keep_its_checkbox(self):
+        for pasted, row_id in (("- [ ] #2 frozen potstickers (fallback)", "manual:111"),
+                               ("- [x] #3 frozen potstickers", "manual:222"),
+                               ("-   [ ]   frozen potstickers (fallback)", "manual:111")):
+            result, post = self._check(pasted)
+            assert result["status"] == "updated", (pasted, result)
+            assert post.call_args.kwargs["json"]["row_id"] == row_id
+
+    def test_a_bare_handle_needs_the_list_version(self):
+        result, post = self._check("#3")
+        assert "list_version" in result["error"] and "#N" in result["error"] and post.call_count == 0
+        result, post = self._check("#3", list_version="deadbeef")
+        assert "changed" in result["error"] and post.call_count == 0
+        result, post = self._check("#3", list_version="BBBBBBBB")
+        assert post.call_args.kwargs["json"]["row_id"] == "manual:222"
+
+    def test_a_stale_handle_with_text_is_refused_not_applied_to_another_row(self):
+        shifted = dict(self.DOC, rows=[
+            {"id": "gen:new", "text": "1 lb ground beef", "completed": False, "tag": None},
+            *self.DOC["rows"]])
+        for stale in ("#3 frozen potstickers", "#2 frozen potstickers (fallback)"):
+            result, post = self._check(stale, doc=shifted)
+            assert "list changed" in result["error"] and "read it again" in result["error"], result
+            assert post.call_count == 0
+        # a bare handle with the old version is refused too
+        result, post = self._check("#3", doc=dict(shifted, content_hash="c" * 64),
+                                   list_version="bbbbbbbb")
+        assert "changed" in result["error"] and post.call_count == 0
+
+    def test_the_tag_in_a_pasted_line_must_match_the_row(self):
+        result, post = self._check("#3 frozen potstickers (fallback)")
+        assert "list changed" in result["error"] and post.call_count == 0
+        result, post = self._check("#2 frozen potstickers")
+        assert "list changed" in result["error"] and post.call_count == 0
+
+    def test_a_plain_row_whose_text_ends_in_the_tag_matches_exactly(self):
+        doc = {"content_hash": "h", "rows": [
+            {"id": "manual:g", "text": "garlic (fallback)", "completed": False, "tag": None},
+            {"id": "manual:f", "text": "garlic", "completed": False, "tag": "fallback"}]}
+        result, post = self._check("garlic (fallback)", doc=doc)
+        assert post.call_args.kwargs["json"]["row_id"] == "manual:g"
+
+    def test_identical_rows_without_ids_get_distinct_handles(self):
+        doc = {"content_hash": "h", "rows": [
+            {"text": "salt", "completed": False}, {"text": "salt", "completed": False}]}
+        result, post = self._check("salt", doc=doc)
+        assert [c["handle"] for c in result["candidates"]] == ["#1", "#2"]
+
+    def test_get_shopping_list_prints_the_list_version(self):
+        with patch("mcp_server._require_api", return_value=None), \
+                patch("mcp_server._refresh_stale_living_list", return_value=None), \
+                patch("mcp_server._get_saved_shopping_list", return_value=self.DOC):
+            out = mcp_server.get_shopping_list("2026-W51")
+        assert "list_version bbbbbbbb" in out.splitlines()[0]
+
+    def test_check_off_tool_passes_the_version_and_documents_the_printed_line(self):
+        seen = {}
+
+        def fake(w, i, checked=True, list_version=None):
+            seen.update(item=i, version=list_version)
+            return {"status": "updated", "item": "x", "checked": True}
+        with patch("mcp_server._require_api", return_value=None), \
+                patch("mcp_server._refresh_stale_living_list", return_value=None), \
+                patch("mcp_server._set_shopping_item_checked", side_effect=fake):
+            mcp_server.check_off_shopping_item("#3", list_version="bbbbbbbb", week="2026-W51")
+        assert seen == {"item": "#3", "version": "bbbbbbbb"}
+        doc = mcp_server.check_off_shopping_item.__doc__
+        assert "copy" in doc.lower() and "list_version" in doc
+
+    def test_get_shopping_list_prints_handles_and_keeps_the_tag(self):
+        with patch("mcp_server._require_api", return_value=None), \
+                patch("mcp_server._refresh_stale_living_list", return_value=None), \
+                patch("mcp_server._get_saved_shopping_list", return_value=self.DOC):
+            out = mcp_server.get_shopping_list("2026-W51")
+        assert "- [ ] #2 frozen potstickers (fallback)" in out
+        assert "- [ ] #3 frozen potstickers" in out
+        assert "- [x] #1 2 limes" in out
+        assert out.index("#2") < out.index("#1")  # unchecked still print first
+
+    def test_check_off_error_lists_candidates_with_handles(self):
+        with patch("mcp_server._require_api", return_value=None), \
+                patch("mcp_server._refresh_stale_living_list", return_value=None), \
+                patch("mcp_server._set_shopping_item_checked",
+                      side_effect=lambda w, i, checked=True, list_version=None: self._check(i, checked)[0]):
+            out = mcp_server.check_off_shopping_item("frozen potstickers", week="2026-W51")
+        assert "#2 frozen potstickers (fallback)" in out and "#3 frozen potstickers" in out
+        assert "#N" in mcp_server.check_off_shopping_item.__doc__
+        assert "#N" in mcp_server.get_shopping_list.__doc__
 
 
 class TestHttpSurface:

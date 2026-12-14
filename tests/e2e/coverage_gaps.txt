@@ -59,7 +59,6 @@
 /api/recipes/save | no interface test at baseline 2026-12-11
 /api/shopping-list/confirm | no interface test at baseline 2026-12-11
 /api/shopping-list/preview | no interface test at baseline 2026-12-11
-/api/shopping-list/saved/<week>/items | no interface test at baseline 2026-12-11
 /api/system-health | no interface test at baseline 2026-12-11
 /api/tasks/<week> | no interface test at baseline 2026-12-11
 /api/tasks/<week>/saved | no interface test at baseline 2026-12-11

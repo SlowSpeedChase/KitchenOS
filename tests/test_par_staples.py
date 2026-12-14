@@ -415,4 +415,219 @@ def test_get_shopping_list_shows_the_fallback_tag(monkeypatch):
         {"text": "1 cup flour", "completed": False, "tag": None},
         {"text": "tuna packets ×4", "completed": False, "tag": "fallback"}]})
     out = mcp_server.get_shopping_list(WEEK)
-    assert "- [ ] 1 cup flour\n- [ ] tuna packets ×4 (fallback)" in out
+    assert "- [ ] #1 1 cup flour\n- [ ] #2 tuna packets ×4 (fallback)" in out
+
+
+# ----- no fallback row for something the list already names -----
+
+POTSTICKERS = {"key": "frozen potstickers", "text": "frozen potstickers"}
+
+
+def test_no_fallback_row_when_a_manual_row_names_the_staple(tmp_vault, tmp_db):
+    from lib.shopping_note import add_manual_item
+
+    save([], lines=[])
+    add_manual_item(WEEK, "frozen potstickers")
+    save([POTSTICKERS], lines=[])
+    assert rows() == [("manual", "frozen potstickers", False, None)]
+
+
+def test_no_fallback_row_when_a_generated_row_names_the_staple(tmp_vault, tmp_db):
+    # The row says 1 lb; the staple is 1 lb short, so the row covers all of it.
+    pots = dict(flour(), item="frozen potstickers",
+                needed={"amount": "1", "unit": "lb"}, to_buy={"amount": "1", "unit": "lb"})
+    save([dict(POTSTICKERS, to_buy=1, unit="lb")], lines=[pots])
+    assert [r[3] for r in rows()] == [None]  # only the generated row
+
+
+def test_an_unchecked_fallback_row_is_dropped_once_a_plain_row_names_the_item(tmp_vault, tmp_db):
+    from lib.shopping_note import add_manual_item
+
+    save([POTSTICKERS], lines=[])
+    assert rows() == [("manual", "frozen potstickers", False, "fallback")]
+    add_manual_item(WEEK, "Frozen Potstickers")
+    save([POTSTICKERS], lines=[])
+    assert rows() == [("manual", "Frozen Potstickers", False, None)]
+
+
+def test_a_checked_fallback_row_survives_a_plain_row_naming_the_item(tmp_vault, tmp_db):
+    from lib.note_mutation import content_hash, mutate_note
+    from lib.shopping_note import add_manual_item, read_shopping_note, set_completed
+
+    save([POTSTICKERS], lines=[])
+    fb = read_shopping_note(WEEK).rows[0]
+    before = note_path().read_text()
+    mutate_note(note_path(), content_hash(before),
+                lambda t: set_completed(t, fb.id, True), "op-check-fallback")
+    add_manual_item(WEEK, "frozen potstickers")
+    save([POTSTICKERS], lines=[])
+    assert rows() == [("manual", "frozen potstickers", True, "fallback"),
+                      ("manual", "frozen potstickers", False, None)]
+
+
+def test_a_checked_plain_row_also_covers_the_staple(tmp_vault, tmp_db):
+    from lib.note_mutation import content_hash, mutate_note
+    from lib.shopping_note import add_manual_item, set_completed
+
+    save([], lines=[])
+    row = add_manual_item(WEEK, "frozen potstickers")
+    before = note_path().read_text()
+    mutate_note(note_path(), content_hash(before),
+                lambda t: set_completed(t, row.id, True), "op-check-plain")
+    save([POTSTICKERS], lines=[])
+    assert rows() == [("manual", "frozen potstickers", True, None)]
+
+
+def test_an_unrelated_row_does_not_cover_a_staple(tmp_vault, tmp_db):
+    from lib.shopping_note import add_manual_item
+
+    save([], lines=[])
+    add_manual_item(WEEK, "frozen peas")
+    save([POTSTICKERS], lines=[])
+    assert [r[1] for r in rows()] == ["frozen peas", "frozen potstickers"]
+
+
+def test_names_staple_reads_the_times_n_form_and_stays_exact():
+    from lib.shopping_note import names_staple
+
+    assert names_staple("frozen potstickers ×2", "frozen potstickers")
+    assert names_staple("Frozen Potstickers ×12", "frozen potstickers")
+    assert names_staple("frozen potstickers", "frozen potstickers")
+    assert not names_staple("frozen potstickers ×2", "frozen peas")
+    # Not widened: these unit forms are still not recognised.
+    assert not names_staple("2 bags frozen potstickers", "frozen potstickers")
+    assert not names_staple("1 pkg frozen potstickers", "frozen potstickers")
+    assert not names_staple("1 gallon milk", "milk")
+
+
+# ----- a plain row hides the fallback row only when it covers the whole shortfall -----
+
+THIGHS = {"key": "chicken thighs", "text": "3 lb chicken thighs", "to_buy": 3, "unit": "lb"}
+
+
+def _gen(item, amount, unit):
+    return dict(flour(), item=item, needed={"amount": amount, "unit": unit},
+                to_buy={"amount": amount, "unit": unit})
+
+
+def _tags(lines, fallback=THIGHS):
+    save([fallback], lines=lines)
+    return [(r[1], r[3]) for r in rows()]
+
+
+def test_fallback_items_carry_the_shortfall_amount_and_unit(tmp_vault, tmp_db, monkeypatch):
+    from lib import par_staples
+    monkeypatch.setattr(par_staples, "below_par", lambda pantry: [
+        {"key": "chicken thighs", "text": "3 lb chicken thighs", "to_buy": 3.0, "unit": "lb",
+         "name": "chicken thighs"}])
+    assert par_staples.fallback_items([]) == [
+        {"key": "chicken thighs", "text": "3 lb chicken thighs", "to_buy": 3.0, "unit": "lb"}]
+
+
+def test_a_smaller_row_keeps_the_fallback_row_for_the_full_shortfall(tmp_vault, tmp_db):
+    # 1 lb < 3 lb short: the fallback stays and still asks for the full 3 lb.
+    assert _tags([_gen("chicken thighs", "1", "lb")]) == [
+        ("1 lb chicken thighs", None), ("3 lb chicken thighs", "fallback")]
+
+
+def test_a_row_for_the_full_shortfall_hides_the_fallback_row(tmp_vault, tmp_db):
+    assert _tags([_gen("chicken thighs", "3", "lb")]) == [("3 lb chicken thighs", None)]
+
+
+def test_several_rows_are_summed_and_units_convert(tmp_vault, tmp_db):
+    from lib.shopping_note import add_manual_item
+
+    save([], lines=[])
+    add_manual_item(WEEK, "1 lb chicken thighs")
+    add_manual_item(WEEK, "32 oz chicken thighs")  # 2 lb
+    assert _tags([]) == [("1 lb chicken thighs", None), ("32 oz chicken thighs", None)]
+
+
+def test_rows_that_sum_short_keep_the_fallback_row(tmp_vault, tmp_db):
+    from lib.shopping_note import add_manual_item
+
+    save([], lines=[])
+    add_manual_item(WEEK, "1 lb chicken thighs")
+    add_manual_item(WEEK, "16 oz chicken thighs")  # 1 lb: 2 lb in all, 1 short
+    assert [t for _, t in _tags([])] == [None, None, "fallback"]
+
+
+def test_units_that_cannot_be_compared_keep_the_fallback_row(tmp_vault, tmp_db):
+    # cups are volume, the shortfall is weight; "2 bags" is not an amount.
+    for text in ("5 cups chicken thighs", "2 bags chicken thighs", "10 chicken thighs"):
+        save([], lines=[])
+        from lib.shopping_note import add_manual_item
+        add_manual_item(WEEK, text)
+        assert ("3 lb chicken thighs", "fallback") in _tags([]), text
+        note_path().unlink()
+
+
+def test_a_dropped_amount_brings_the_fallback_row_back(tmp_vault, tmp_db):
+    assert _tags([_gen("chicken thighs", "3", "lb")]) == [("3 lb chicken thighs", None)]
+    assert _tags([_gen("chicken thighs", "2", "lb")]) == [
+        ("2 lb chicken thighs", None), ("3 lb chicken thighs", "fallback")]
+
+
+def test_a_row_with_an_amount_cannot_cover_without_a_known_shortfall(tmp_vault, tmp_db):
+    assert _tags([_gen("chicken thighs", "9", "lb")], fallback={"key": "chicken thighs",
+                                                                "text": "3 lb chicken thighs"}) == [
+        ("9 lb chicken thighs", None), ("3 lb chicken thighs", "fallback")]
+
+
+def test_a_checked_fallback_row_is_never_removed_by_a_full_cover(tmp_vault, tmp_db):
+    from lib.note_mutation import content_hash, mutate_note
+    from lib.shopping_note import read_shopping_note, set_completed
+
+    save([THIGHS], lines=[])
+    fb = read_shopping_note(WEEK).rows[0]
+    before = note_path().read_text()
+    mutate_note(note_path(), content_hash(before),
+                lambda t: set_completed(t, fb.id, True), "op-check-thighs")
+    save([THIGHS], lines=[_gen("chicken thighs", "3", "lb")])
+    assert ("3 lb chicken thighs", "fallback") in [(r[1], r[3]) for r in rows()]
+
+
+# ----- counted amounts: only the same unit, or a bare count, covers -----
+
+def _count_case(item, text, short, row_texts):
+    from lib.shopping_note import add_manual_item
+
+    save([], lines=[])
+    for t in row_texts:
+        add_manual_item(WEEK, t)
+    fb = {"key": item, "text": f"{item} ×{short}", "to_buy": short, "unit": "ct"}
+    out = _tags([], fallback=fb)
+    note_path().unlink()
+    return any(tag == "fallback" for _, tag in out)  # True = fallback kept
+
+
+@pytest.mark.parametrize("item,short,row", [
+    ("garlic", 2, "3 cloves garlic"),
+    ("bread", 2, "3 slices bread"),
+    ("tortillas", 8, "10 pieces tortillas"),
+    ("onions", 3, "3 slices onions"),
+    ("garlic", 2, "1 garlic"),
+])
+def test_a_named_count_unit_or_too_small_a_count_keeps_the_fallback(
+        tmp_vault, tmp_db, item, short, row):
+    assert _count_case(item, None, short, [row]) is True
+
+
+@pytest.mark.parametrize("item,short,rows", [
+    ("garlic", 2, ["3 garlic"]),
+    ("garlic", 2, ["garlic ×3"]),
+    ("garlic", 3, ["2 garlic", "1 garlic"]),
+])
+def test_a_bare_count_that_reaches_the_shortfall_hides_it(tmp_vault, tmp_db, item, short, rows):
+    assert _count_case(item, None, short, rows) is False
+
+
+def test_a_leading_decimal_point_is_an_amount(tmp_vault, tmp_db):
+    assert _count_case("chicken thighs", None, 3, [".5 lb chicken thighs"]) is True
+    for text in ("1/2 lb chicken thighs", "½ lb chicken thighs", ".5 lb chicken thighs"):
+        from lib.shopping_note import add_manual_item
+
+        save([], lines=[])
+        add_manual_item(WEEK, text)
+        assert ("3 lb chicken thighs", "fallback") in _tags([]), text
+        note_path().unlink()

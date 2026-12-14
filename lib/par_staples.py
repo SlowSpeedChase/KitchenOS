@@ -196,7 +196,10 @@ def fallback_items(pantry: list[dict] | None) -> list[dict] | None:
     if pantry is None:
         return None
     try:
-        return [{"key": s["key"], "text": s["text"]} for s in below_par(pantry)]
+        return [
+            {"key": s["key"], "text": s["text"], "to_buy": s["to_buy"], "unit": s["unit"]}
+            for s in below_par(pantry)
+        ]
     except Exception:  # additive feature: log and degrade
         import logging
 
