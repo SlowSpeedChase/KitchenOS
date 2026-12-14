@@ -1127,7 +1127,7 @@ def add_meal_to_plan(recipe: str, date: str, meal: str = "dinner", servings_made
         return f"Not added: {msg}"
     cook = mt.plan_cook(name, date.strip(), meal.strip().lower(), servings_made, notes)
     if "error" in cook:
-        return f"Not added: {cook['error']}"
+        return " ".join(filter(None, [f"Not added: {cook['error']}", _converted_note(cook)]))
     out = [("Already on the plan" if cook.get("_duplicate") else "Added")
            + f": {name} — {cook['date']} {cook['meal']} (cook #{cook['id']}, makes "
            f"{cook.get('servings_produced', '?'):g} servings)"]
@@ -1154,17 +1154,21 @@ def _converted_note(*results) -> str:
     return f"Note: week {msgs[0]}" if msgs else ""
 
 
-def remove_meal_from_plan(date: str, meal: str, recipe: str = None) -> str:
+def remove_meal_from_plan(date: str, meal: str, recipe: str = None,
+                          leftover: bool = None) -> str:
     """Take a planned meal off the planner. Confirm with the user first.
 
     If the slot is where the dish is cooked, the whole cook is removed, leftovers
-    included. If it is a leftover serving, only that serving is removed. A meal
-    already marked cooked is never removed.
+    included. If it is a leftover serving (from this week's cook or another
+    week's), only that serving is removed. A meal already marked cooked is never
+    removed.
 
     Args:
         date: YYYY-MM-DD.
         meal: breakfast, lunch, snack or dinner.
         recipe: recipe name, when the slot holds more than one dish.
+        leftover: true to pick the leftover serving, false to pick the dish
+            cooked in that slot — for a slot holding both of the same recipe.
     """
     from lib import mcp_tools as mt
     if err := _require_api():
@@ -1190,11 +1194,18 @@ def remove_meal_from_plan(date: str, meal: str, recipe: str = None) -> str:
         if p.get("date") == date and p.get("meal") == meal:
             hits.append(({"id": p.get("cook_id"), "recipe": p.get("recipe", ""),
                           "foreign": True}, p))
+    def is_leftover(cook, p):
+        return cook.get("foreign") or not (cook.get("date") == date and cook.get("meal") == meal)
+    if leftover is not None:
+        hits = [(c, p) for c, p in hits if bool(is_leftover(c, p)) == bool(leftover)]
     if not hits:
         return f"Nothing planned for {date} {meal}" + (f" named {recipe!r}." if recipe else ".")
     if len(hits) > 1:
-        return ("More than one dish in that slot: " + "; ".join(c["recipe"] for c, _ in hits)
-                + ". Pass recipe to choose.")
+        return ("More than one dish in that slot: "
+                + "; ".join(c["recipe"] + (" (leftover)" if is_leftover(c, p) else "")
+                            for c, p in hits)
+                + ". Pass recipe to choose, or leftover=true for the leftover serving"
+                " (leftover=false for the dish cooked there).")
     cook, p = hits[0]
     if cook.get("cooked_at"):
         return f"Not removed: {cook['recipe']} is already marked cooked; change it in the planner."
@@ -1202,13 +1213,13 @@ def remove_meal_from_plan(date: str, meal: str, recipe: str = None) -> str:
         leftovers = [q for q in cook.get("placements", []) if q.get("id") != p.get("id")]
         r = mt.delete_cook(cook["id"])
         if "error" in r:
-            return f"Not removed: {r['error']}"
+            return " ".join(filter(None, [f"Not removed: {r['error']}", _converted_note(r)]))
         extra = f" and its {len(leftovers)} leftover/freezer placement(s)" if leftovers else ""
         return " ".join(filter(None, [f"Removed {cook['recipe']} from {date} {meal}{extra}.",
                                       _converted_note(r)]))
     r = mt.delete_placement(p["id"])
     if "error" in r:
-        return f"Not removed: {r['error']}"
+        return " ".join(filter(None, [f"Not removed: {r['error']}", _converted_note(r)]))
     return " ".join(filter(None, [f"Removed the leftover {cook['recipe']} serving from {date} {meal}.",
                                   _converted_note(r)]))
 

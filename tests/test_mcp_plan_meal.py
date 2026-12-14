@@ -130,6 +130,75 @@ class TestConversionReported:
         assert out.splitlines()[-1] == "Note: week " + self.MSG
 
 
+class TestRound2:
+    MSG = "2026-W51: its meals were converted from the old format, so servings may have changed."
+
+    @patch("lib.mcp_tools.delete_placement",
+           return_value={"error": "placement not found", "converted_message": MSG})
+    @patch("lib.mcp_tools.week_board", return_value=_foreign_board())
+    def test_an_error_reply_keeps_the_conversion_note(self, *_):
+        out = mcp_server.remove_meal_from_plan("2026-12-15", "lunch")
+        assert out == "Not removed: placement not found Note: week " + self.MSG
+
+    @patch("lib.mcp_tools.plan_cook", return_value={"error": "recipe not found", "converted_message": MSG})
+    def test_an_add_error_keeps_the_conversion_note(self, _):
+        out = mcp_server.add_meal_to_plan(RECIPE, "2026-12-15")
+        assert out == "Not added: recipe not found Note: week " + self.MSG
+
+    @pytest.mark.parametrize("fn,method,args", [
+        ("delete_cook", "delete", (5,)), ("delete_placement", "delete", (5,)),
+        ("place_leftover", "post", (5, "2026-12-15", "lunch")),
+        ("plan_cook", "post", ("Stew", "2026-12-15", "lunch"))])
+    def test_api_errors_carry_the_conversion_through(self, fn, method, args):
+        from lib import mcp_tools as mt
+
+        class R:
+            status_code = 409
+            content = b"x"
+
+            def json(self):
+                return {"error": "over capacity", "converted_weeks": ["2026-W51"],
+                        "converted_message": TestRound2.MSG}
+        with patch(f"lib.mcp_tools.requests.{method}", return_value=R()):
+            out = getattr(mt, fn)(*args)
+        assert out["error"] == "over capacity" and out["converted_message"] == self.MSG
+
+    @staticmethod
+    def _same_recipe_board():
+        """Tue lunch holds W51's own Stew cook AND a Stew leftover from W50's cook."""
+        return {"cooks": [{"id": 60, "recipe": "Stew", "date": "2026-12-15", "meal": "lunch",
+                           "cooked_at": None, "placements": [
+                               {"id": 61, "destination": "slot", "date": "2026-12-15", "meal": "lunch"}]}],
+                "foreign_placements": [{"id": 77, "cook_id": 50, "recipe": "Stew",
+                                        "date": "2026-12-15", "meal": "lunch", "count": 1.0}]}
+
+    @patch("lib.mcp_tools.delete_cook")
+    @patch("lib.mcp_tools.delete_placement")
+    def test_same_recipe_twice_asks_for_leftover(self, placement, cook):
+        with patch("lib.mcp_tools.week_board", return_value=self._same_recipe_board()):
+            out = mcp_server.remove_meal_from_plan("2026-12-15", "lunch", recipe="Stew")
+        assert "leftover=true" in out and placement.call_count == 0 and cook.call_count == 0
+
+    @patch("lib.mcp_tools.delete_cook")
+    @patch("lib.mcp_tools.delete_placement", return_value={"status": "deleted"})
+    def test_leftover_true_picks_the_leftover(self, placement, cook):
+        with patch("lib.mcp_tools.week_board", return_value=self._same_recipe_board()):
+            out = mcp_server.remove_meal_from_plan("2026-12-15", "lunch", recipe="Stew", leftover=True)
+        placement.assert_called_once_with(77)
+        assert cook.call_count == 0 and "leftover Stew" in out
+
+    @patch("lib.mcp_tools.delete_cook", return_value={"status": "deleted"})
+    @patch("lib.mcp_tools.delete_placement")
+    def test_leftover_false_picks_the_cook(self, placement, cook):
+        with patch("lib.mcp_tools.week_board", return_value=self._same_recipe_board()):
+            mcp_server.remove_meal_from_plan("2026-12-15", "lunch", leftover=False)
+        cook.assert_called_once_with(60)
+        assert placement.call_count == 0
+
+    def test_docstring_names_the_leftover_parameter(self):
+        assert "leftover" in mcp_server.remove_meal_from_plan.__doc__.split("Args:")[1]
+
+
 def test_annotations():
     tools = {t.name: t for t in __import__("asyncio").run(mcp_server.mcp.list_tools())}
     assert tools["add_meal_to_plan"].annotations.readOnlyHint is False
