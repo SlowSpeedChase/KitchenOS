@@ -1,0 +1,10 @@
+/* static/day-macros.css — the look of static/day-macros.js's output, on any page. */
+.day-macros { overflow-wrap: anywhere; }
+.day-macros-line { font-size: 11px; line-height: 1.3; color: var(--text-muted); }
+.day-macros-line[data-macro="calories"] { font-weight: 600; font-size: 13px; color: var(--text); }
+.day-macros-line.is-low, .day-macros-line.is-over { color: var(--danger); }
+.day-macros-flag { font-weight: 700; }
+.day-macros-warn { color: var(--danger); font-weight: 400; font-size: 10px; }
+.day-macros-note { font-size: 10px; line-height: 1.25; color: var(--text-muted); margin-top: 2px; }
+.day-macros-excluded { color: var(--danger); }
+.day-macros-empty, .day-macros-unreadable { color: var(--text-muted); font-size: 12px; }

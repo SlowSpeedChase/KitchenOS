@@ -78,3 +78,88 @@ def test_the_week_board_carries_the_source_days(totals_server, week):
     assert board["day_macros"]["targets"] == TOTALS_TARGETS
     assert_same_totals(source, on_surface=surface_from_records(board["day_macros"]["days"]))
     assert board["day_macros"]["days"] == source
+
+
+_ROW = ".totals-cell[data-date]"
+_DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+
+
+def _open_planner(page, server, week, *, planned=True):
+    page.goto(server.url(f"/meal-planner?week={week}"), wait_until="domcontentloaded")
+    page.wait_for_function(
+        "document.querySelectorAll('.totals-cell[data-date]').length === 7"
+        + (" && document.querySelector('.totals-cell .day-macros-line')" if planned else ""),
+        timeout=15_000)
+
+
+def _cell_text(page, iso):
+    return page.locator(f'.totals-cell[data-date="{iso}"]').inner_text()
+
+
+@covers("/meal-planner", "/api/day-macros", "/api/week-board/<week>")
+@pytest.mark.parametrize("week", ["2026-W50", "2026-W51"])
+def test_the_planner_day_row_prints_the_source(totals_server, page, page_errors, week):
+    source = read_day_macros(totals_server, week=week)
+    _open_planner(page, totals_server, week)
+    assert_same_totals(source, on_surface=read_rendered_days(page, _ROW))
+    # Each cell sits in its own day's column and says that day's date.
+    pairs = page.evaluate("[...document.querySelectorAll('.totals-cell[data-date]')]"
+                          ".map(c => [c.dataset.day, c.dataset.date])")
+    assert pairs == [list(p) for p in zip(_DAY_NAMES, sorted(source))]
+    if week == "2026-W50":
+        thu = _cell_text(page, "2026-12-10")
+        for words in ("not counted: Total Batch", "⚠ incomplete", "rough: Total Stew",
+                      "no target set: carbs", "2 of 4 meals planned"):
+            assert words in thu, (words, thu)
+        assert "over" in _cell_text(page, "2026-12-12")
+    else:  # markdown-owned: real numbers, not "—"
+        mon = _cell_text(page, "2026-12-14")
+        assert "1803 / 2000" in mon and "low" in mon and "3 of 4 meals planned" in mon
+        assert "Ghost Recipe" in _cell_text(page, "2026-12-16")
+    # The row fits: nothing pushes the grid sideways.
+    assert page.evaluate(
+        "[...document.querySelectorAll('.totals-cell')].every(c => c.scrollWidth <= c.clientWidth + 1)")
+    assert page_errors == []
+
+
+@covers("/meal-planner", "/api/week-board/<week>")
+def test_a_board_without_day_records_says_it_could_not_read_the_plan(totals_server, page, page_errors):
+    def without_records(route):
+        response = route.fetch()
+        body = response.json()
+        body["day_macros"] = None
+        route.fulfill(response=response, json=body)
+
+    page.route("**/api/week-board/**", without_records)
+    _open_planner(page, totals_server, "2026-W50", planned=False)
+    page.wait_for_selector(".totals-cell[data-date='2026-12-09'] .day-macros-unreadable",
+                           timeout=15_000)
+    assert page.locator(".totals-cell .day-macros-line").count() == 0
+    assert page_errors == []
+
+
+@covers("/meal-planner", "/api/meal-plan/<week>", "/api/week-board/<week>", "/api/day-macros")
+def test_a_save_in_a_markdown_week_refreshes_the_day_row(totals_server, page, page_errors):
+    """Keep this LAST in the module: it rewrites W51 (restored afterwards)."""
+    plan = totals_server.vault / "Meal Plans" / "2026-W51.md"
+    original = plan.read_text()
+    try:
+        _open_planner(page, totals_server, "2026-W51")
+        card = page.locator('.grid-cell[data-day="Tuesday"][data-meal="dinner"] .grid-card')
+        assert card.count() == 1
+        card.hover()
+        with page.expect_response(lambda r: r.request.method == "PUT"
+                                  and "/api/meal-plan/2026-W51" in r.url) as saved:
+            card.locator(".remove-btn").click()
+        assert saved.value.ok
+        source = read_day_macros(totals_server, week="2026-W51")
+        assert source["2026-12-15"]["planned"] is False        # the removal emptied Tuesday
+        page.wait_for_function("""() => {
+            const c = document.querySelector('.totals-cell[data-date="2026-12-15"]');
+            return !!c && !c.querySelector('.day-macros-line') && c.innerText.trim() === '\\u2014';
+        }""", timeout=10_000)
+        assert_same_totals(source, on_surface=read_rendered_days(page, _ROW))
+        assert not page.evaluate("document.body.classList.contains('board-mode')")
+        assert page_errors == []
+    finally:
+        plan.write_text(original)
