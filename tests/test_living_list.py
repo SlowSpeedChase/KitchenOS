@@ -1571,3 +1571,24 @@ def test_living_a_ticked_fallback_is_not_removed_by_a_full_cover(note):
     tick(note, doc.rows[0].id)
     doc = save([line("chicken thighs", "3", "lb")], fallback=[THIGHS])
     assert ("3 lb chicken thighs", "fallback", True) in [(r.text, r.tag, r.completed) for r in doc.rows]
+
+
+@pytest.mark.parametrize("item,short,rows,kept", [
+    ("garlic", 2, ["3 cloves garlic"], True),
+    ("bread", 2, ["3 slices bread"], True),
+    ("tortillas", 8, ["10 pieces tortillas"], True),
+    ("garlic", 2, ["3 garlic"], False),
+    ("garlic", 2, ["garlic ×3"], False),
+    ("garlic", 3, ["2 garlic", "1 garlic"], False),
+    ("chicken thighs", 3, [".5 lb chicken thighs"], True),
+])
+def test_living_counted_amounts(note, item, short, rows, kept):
+    from lib.shopping_note import add_manual_item
+
+    save([])
+    for t in rows:
+        add_manual_item("rolling", t)
+    fb = {"key": item, "text": f"{item} ×{short}", "to_buy": short,
+          "unit": "lb" if item == "chicken thighs" else "ct"}
+    doc = save([], fallback=[fb])
+    assert any(r.tag == "fallback" for r in doc.rows) is kept

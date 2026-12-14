@@ -17,12 +17,8 @@ from uuid import uuid4
 from lib import paths
 from lib.apple_integration.models import RevisionConflict, canonical_json
 from lib.ingredient_aggregator import (
-    format_ingredient,
-    get_unit_family,
-    parse_amount_to_float,
-)
-from lib.ingredient_aggregator import (
     convert_to_base_unit,
+    format_ingredient,
     get_unit_family,
     parse_amount_to_float,
     unit_compatibility,
@@ -486,7 +482,11 @@ def wanted_from(fallback_items) -> Wanted:
     return wanted
 
 
-_STARTS_WITH_AMOUNT = re.compile(r"\s*(?:\d|[¼½¾⅓⅔⅛⅜⅝⅞])")
+_STARTS_WITH_AMOUNT = re.compile(r"\s*(?:\.?\d|[¼½¾⅓⅔⅛⅜⅝⅞])")
+_LEADING_POINT = re.compile(r"^(\s*)\.(?=\d)")
+# A count with no unit of its own ("3 garlic", "garlic ×3"). Every named count
+# unit (clove, slice, piece, bunch...) is a different thing and is NOT one.
+_BARE_COUNT = {"", "whole", "ct", "count", "ea", "each"}
 
 
 def _row_amount(row):
@@ -498,7 +498,7 @@ def _row_amount(row):
         return float(re.search(r"[\d.]+", times.group()).group()), "ct"
     if not _STARTS_WITH_AMOUNT.match(text):
         return "none"
-    parsed = parse_ingredient_best(_TIMES.sub("", text))
+    parsed = parse_ingredient_best(_LEADING_POINT.sub(r"\g<1>0.", _TIMES.sub("", text)))
     amount = parse_amount_to_float(parsed.get("amount"))
     if amount is None:
         return None
@@ -530,11 +530,14 @@ def _covers(wanted, key, rows) -> bool:
         if not isinstance(got, tuple):
             continue
         amount, row_unit = got
-        how = unit_compatibility(row_unit, unit)
-        if how == "convert":
+        if unit_compatibility(row_unit, unit) == "convert":
             have += convert_to_base_unit(amount, row_unit, family) / convert_to_base_unit(
                 1.0, unit, family)
-        elif how == "one_to_one":
+        elif (row_unit.lower() == unit.lower()
+              or (row_unit.lower() in _BARE_COUNT and unit.lower() in _BARE_COUNT)):
+            # 3 cloves of garlic is not 3 garlic: only the same unit, or a bare
+            # count against a bare-count shortfall, counts. Hiding a staple the
+            # shopper needs is the worse error, so anything else keeps the row.
             have += amount
     return have >= need * (1 - 1e-3)  # unit tables round, as in par_staples
 

@@ -585,3 +585,49 @@ def test_a_checked_fallback_row_is_never_removed_by_a_full_cover(tmp_vault, tmp_
                 lambda t: set_completed(t, fb.id, True), "op-check-thighs")
     save([THIGHS], lines=[_gen("chicken thighs", "3", "lb")])
     assert ("3 lb chicken thighs", "fallback") in [(r[1], r[3]) for r in rows()]
+
+
+# ----- counted amounts: only the same unit, or a bare count, covers -----
+
+def _count_case(item, text, short, row_texts):
+    from lib.shopping_note import add_manual_item
+
+    save([], lines=[])
+    for t in row_texts:
+        add_manual_item(WEEK, t)
+    fb = {"key": item, "text": f"{item} ×{short}", "to_buy": short, "unit": "ct"}
+    out = _tags([], fallback=fb)
+    note_path().unlink()
+    return any(tag == "fallback" for _, tag in out)  # True = fallback kept
+
+
+@pytest.mark.parametrize("item,short,row", [
+    ("garlic", 2, "3 cloves garlic"),
+    ("bread", 2, "3 slices bread"),
+    ("tortillas", 8, "10 pieces tortillas"),
+    ("onions", 3, "3 slices onions"),
+    ("garlic", 2, "1 garlic"),
+])
+def test_a_named_count_unit_or_too_small_a_count_keeps_the_fallback(
+        tmp_vault, tmp_db, item, short, row):
+    assert _count_case(item, None, short, [row]) is True
+
+
+@pytest.mark.parametrize("item,short,rows", [
+    ("garlic", 2, ["3 garlic"]),
+    ("garlic", 2, ["garlic ×3"]),
+    ("garlic", 3, ["2 garlic", "1 garlic"]),
+])
+def test_a_bare_count_that_reaches_the_shortfall_hides_it(tmp_vault, tmp_db, item, short, rows):
+    assert _count_case(item, None, short, rows) is False
+
+
+def test_a_leading_decimal_point_is_an_amount(tmp_vault, tmp_db):
+    assert _count_case("chicken thighs", None, 3, [".5 lb chicken thighs"]) is True
+    for text in ("1/2 lb chicken thighs", "½ lb chicken thighs", ".5 lb chicken thighs"):
+        from lib.shopping_note import add_manual_item
+
+        save([], lines=[])
+        add_manual_item(WEEK, text)
+        assert ("3 lb chicken thighs", "fallback") in _tags([]), text
+        note_path().unlink()
