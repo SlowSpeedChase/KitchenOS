@@ -64,3 +64,11 @@ def test_blank_batch_logs_setting_is_ignored(monkeypatch):
     from lib import paths
     monkeypatch.setenv("KITCHENOS_BATCH_LOGS", "")
     assert paths.batch_logs_dir().name == "logs"
+
+
+def test_relative_batch_logs_setting_becomes_absolute(monkeypatch, tmp_path):
+    from lib import paths
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("KITCHENOS_BATCH_LOGS", "rel/logs")
+    assert paths.batch_logs_dir().is_absolute()
+    assert paths.batch_logs_dir() == (tmp_path / "rel" / "logs").resolve()

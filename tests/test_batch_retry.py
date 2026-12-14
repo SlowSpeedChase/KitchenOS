@@ -230,7 +230,8 @@ class _LoopReminder(FakeReminder):
         return "id-" + self._title
 
 
-def _run_main(monkeypatch, tmp_path, reminders, extractor, tracker=None):
+def _run_main(monkeypatch, tmp_path, reminders, extractor, tracker=None,
+              dead_letter=None):
     store = FakeStore()
 
     class _EK:
@@ -248,7 +249,8 @@ def _run_main(monkeypatch, tmp_path, reminders, extractor, tracker=None):
     monkeypatch.setattr(be, "extract_single_web_recipe", extractor)
     monkeypatch.setattr(be, "DELAY_BETWEEN_VIDEOS", 0)
     monkeypatch.setattr(be, "_RETRY_TRACKER_PATH", tmp_path / "retry.json")
-    monkeypatch.setattr(be, "_DEAD_LETTER_PATH", tmp_path / "dead_letter.json")
+    monkeypatch.setattr(be, "_DEAD_LETTER_PATH",
+                        dead_letter or tmp_path / "dead_letter.json")
     monkeypatch.setattr(be, "RUNS_LOG_DIR", tmp_path / "runs")
     monkeypatch.setattr(be, "log_failures", lambda *a, **k: tmp_path / "f.json")
     monkeypatch.setattr(be, "trigger_analysis_agent", lambda p: None)
@@ -312,3 +314,97 @@ def test_unflagged_reminder_gets_a_fresh_retry_count(tmp_path, monkeypatch):
     tracker = json.loads((tmp_path / "retry.json").read_text())
     assert tracker[url]["attempts"] == 1
     assert reminder.title() == url
+
+
+# --- fix round 1 -----------------------------------------------------------
+
+def test_dead_letter_records_that_the_reminder_was_flagged(tmp_path, monkeypatch):
+    p = tmp_path / "dead_letter.json"
+    monkeypatch.setattr(be, "_DEAD_LETTER_PATH", p)
+    be._move_to_dead_letter(FakeStore(), FakeReminder("X"), "https://x.example",
+                            "X", "e", "blocked", 5, dry_run=False)
+    assert json.loads(p.read_text())[0]["flagged"] is True
+
+
+def test_dead_letter_records_when_flagging_failed(tmp_path, monkeypatch):
+    p = tmp_path / "dead_letter.json"
+    monkeypatch.setattr(be, "_DEAD_LETTER_PATH", p)
+    be._move_to_dead_letter(FakeStore(ok=False), FakeReminder("X"),
+                            "https://x.example", "X", "e", "blocked", 5,
+                            dry_run=False)
+    assert json.loads(p.read_text())[0]["flagged"] is False
+
+
+def test_unwritable_dead_letter_leaves_reminder_unflagged_and_unchecked(
+        tmp_path, monkeypatch, capsys):
+    blocker = tmp_path / "afile"
+    blocker.write_text("x")
+    monkeypatch.setattr(be, "_DEAD_LETTER_PATH", blocker / "dead_letter.json")
+    _no_completion(monkeypatch)
+    reminder, store = FakeReminder("X"), FakeStore()
+
+    moved = be._move_to_dead_letter(store, reminder, "https://x.example", "X",
+                                    "e", "blocked", 5, dry_run=False)
+
+    assert moved is False
+    assert reminder.title() == "X" and store.saved == []
+    assert "dead letter" in capsys.readouterr().err.lower()
+
+
+def test_main_survives_unwritable_dead_letter_and_saves_state(
+        tmp_path, monkeypatch):
+    url = "https://example.com/a"
+    blocker = tmp_path / "afile"
+    blocker.write_text("x")
+    reminder = _LoopReminder(url)
+    _no_completion(monkeypatch)
+
+    _run_main(monkeypatch, tmp_path, [reminder], _fail,
+              tracker={url: {"attempts": be.MAX_RETRIES - 1}},
+              dead_letter=blocker / "dead_letter.json")
+
+    assert reminder.completed is False and reminder.title() == url
+    assert json.loads((tmp_path / "retry.json").read_text())[url]["attempts"] \
+        == be.MAX_RETRIES
+    assert list((tmp_path / "runs").glob("*.json"))
+
+
+def test_bad_dead_letter_file_cannot_abort_a_successful_run(
+        tmp_path, monkeypatch):
+    bad = tmp_path / "dead_letter.json"
+    bad.write_bytes(b"\xff\xfe not utf8")
+    url = "https://example.com/ok"
+    reminder = _LoopReminder(url)
+    monkeypatch.setattr(be, "mark_reminder_complete",
+                        lambda s, r: setattr(r, "completed", True) or True)
+
+    _run_main(monkeypatch, tmp_path, [reminder],
+              lambda u, **k: {"success": True, "skipped": False, "title": "T",
+                              "source": "web", "filepath": None},
+              dead_letter=bad)
+
+    assert reminder.completed is True
+    assert list((tmp_path / "runs").glob("*.json"))
+    assert bad.read_bytes() == b"\xff\xfe not utf8"  # kept, not overwritten
+
+
+def test_corrupt_retry_tracker_reads_as_empty(tmp_path, monkeypatch):
+    p = tmp_path / "retry.json"
+    p.write_bytes(b"\xff\xfe")
+    monkeypatch.setattr(be, "_RETRY_TRACKER_PATH", p)
+    assert be._load_retry_tracker() == {}
+
+
+def test_reflag_keeps_text_the_user_typed_after_the_note():
+    reminder = FakeReminder("Cake", notes="https://example.com/cake")
+    be.flag_reminder_failed(FakeStore(), reminder, "first error")
+    reminder.setNotes_(reminder.notes() + "\nMy own note: ask Sam")
+    reminder.setTitle_("Cake")
+
+    be.flag_reminder_failed(FakeStore(), reminder, "second error")
+
+    n = reminder.notes()
+    assert "My own note: ask Sam" in n
+    assert "https://example.com/cake" in n
+    assert "first error" not in n and "second error" in n
+    assert n.count("KitchenOS: import gave up") == 1

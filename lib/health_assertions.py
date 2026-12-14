@@ -115,6 +115,8 @@ def check_capture_queue(run_logs: list) -> dict:
                       UNKNOWN, "no run logs found",
                       "Unknown whether captured links are being processed.")
 
+    held = run_logs[0].get("flagged_held") or 0
+    held_note = f"; {held} flagged link(s) waiting on you" if held else ""
     recent = run_logs[:JAMMED_RUN_THRESHOLD]
     stuck = [r for r in recent
              if (r.get("succeeded") or 0) == 0
@@ -127,7 +129,7 @@ def check_capture_queue(run_logs: list) -> dict:
             "capture_queue", "Extraction queue is draining",
             FAILING,
             f"last {len(stuck)} run(s) captured nothing from {worked} attempt(s)"
-            f"{gave_up}",
+            f"{gave_up}{held_note}",
             "Nothing is importing. Items are retried every hour, and one that "
             "gave up is flagged in Reminders and listed under 'Couldn't "
             "import' on /recent, but it is still not in the library.",
@@ -136,7 +138,7 @@ def check_capture_queue(run_logs: list) -> dict:
         )
     return _check("capture_queue", "Extraction queue is draining", OK,
                   f"{len(run_logs)} recent run(s), most recent captured "
-                  f"{run_logs[0].get('succeeded', 0)}", "", "")
+                  f"{run_logs[0].get('succeeded', 0)}{held_note}", "", "")
 
 
 def check_instagram_cookies(failure_logs: list) -> dict:

@@ -38,10 +38,16 @@ def batch_logs_dir() -> Path:
     ``logs/`` is a different, empty folder — so the API can only find what the
     batch job wrote if it is told where to look. Unset, this checkout's
     ``logs/`` is used, which is correct for the batch job itself and for dev.
+
+    Give an absolute path: a relative one is resolved against whichever
+    process's working directory reads it, so the batch job and the API would
+    disagree. Only ``dead_letter.json`` follows this setting; the retry tracker
+    (``logs/retry_tracker.json``) and run logs (``logs/runs``) stay under the
+    running checkout's own ``logs/``.
     """
     raw = os.environ.get("KITCHENOS_BATCH_LOGS")
     if raw:
-        return Path(os.path.expanduser(raw))
+        return Path(os.path.expanduser(raw)).resolve()
     return Path(__file__).resolve().parents[1] / "logs"
 
 

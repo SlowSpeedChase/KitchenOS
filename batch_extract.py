@@ -18,7 +18,7 @@ import traceback
 from datetime import datetime
 from pathlib import Path
 
-from lib import paths
+from lib import dead_letter, paths
 from lib.failure_logger import classify_error, log_failures, cleanup_old_failure_logs, FAILURES_DIR_NAME
 from lib.reminders_url import urls_by_identifier
 
@@ -266,7 +266,7 @@ def trigger_analysis_agent(failure_log_path: Path):
 def _load_retry_tracker() -> dict:
     try:
         return json.loads(_RETRY_TRACKER_PATH.read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError):
+    except (OSError, ValueError):  # missing, unreadable, bad JSON or bad UTF-8
         return {}
 
 
@@ -291,28 +291,10 @@ def _should_dead_letter(tracker: dict, url: str, error_category: str) -> bool:
     return entry["attempts"] >= MAX_RETRIES
 
 
-def _read_dead_letters() -> list:
-    try:
-        items = json.loads(_DEAD_LETTER_PATH.read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError):
-        return []
-    return items if isinstance(items, list) else []
-
-
-def _write_dead_letters(items: list):
-    if not items:
-        _DEAD_LETTER_PATH.unlink(missing_ok=True)
-        return
-    _DEAD_LETTER_PATH.parent.mkdir(parents=True, exist_ok=True)
-    _DEAD_LETTER_PATH.write_text(
-        json.dumps(items, indent=2), encoding="utf-8")
-
-
-def _dead_letter(url: str, title: str, error: str, category: str, attempts: int):
-    # One record per URL: a link the user re-enabled and that gave up again
-    # replaces its old record instead of listing twice on /recent.
-    items = [i for i in _read_dead_letters()
-             if not (isinstance(i, dict) and i.get("url") == url)]
+def _dead_letter(url: str, title: str, error: str, category: str, attempts: int,
+                 flagged: bool = False):
+    """Record a give-up. One record per URL: a link the user re-enabled that
+    gave up again replaces its old record instead of listing twice."""
     entry = {
         "url": url,
         "title": title,
@@ -320,28 +302,21 @@ def _dead_letter(url: str, title: str, error: str, category: str, attempts: int)
         "error_category": category,
         "attempts": attempts,
         "dead_lettered_at": datetime.now().isoformat(timespec="seconds"),
+        "flagged": flagged,
     }
-    items.append(entry)
-    _write_dead_letters(items)
-    return entry
+    return dead_letter.add(_DEAD_LETTER_PATH, entry)
 
 
 def _clear_dead_letter(url: str):
-    """Best effort: a link that finally imported is no longer 'couldn't import'."""
-    try:
-        items = _read_dead_letters()
-        kept = [i for i in items
-                if not (isinstance(i, dict) and i.get("url") == url)]
-        if len(kept) != len(items):
-            _write_dead_letters(kept)
-    except OSError as e:
-        print(f"       Warning: could not clear dead letter: {e}", file=sys.stderr)
+    """A link that finally imported is no longer 'couldn't import'. Never raises."""
+    dead_letter.clear_url(_DEAD_LETTER_PATH, url)
 
 
 #: Prefix that marks a reminder whose import gave up. The user removes it to
 #: make the link eligible again.
 FLAG_PREFIX = "\u26a0 "
 _FLAG_NOTE_MARKER = "KitchenOS: import gave up"
+_FLAG_NOTE_END = "Remove the warning sign from the title to try again."
 _NOTE_ERROR_MAX = 300
 
 
@@ -361,12 +336,15 @@ def flag_reminder_failed(store, reminder, error: str) -> bool:
     try:
         if not is_flagged(old_title):
             reminder.setTitle_(FLAG_PREFIX + (old_title or ""))
-        base = (old_notes or "").split(_FLAG_NOTE_MARKER)[0].rstrip()
+        # Replace only the block KitchenOS wrote; keep every word the user typed.
+        base = re.sub(
+            re.escape(_FLAG_NOTE_MARKER) + r".*?" + re.escape(_FLAG_NOTE_END)
+            + r"\n?", "", old_notes or "", flags=re.DOTALL).strip()
         reason = _URL_RE.sub("[link]", str(error or "unknown error"))
         reason = " ".join(reason.split())[:_NOTE_ERROR_MAX]
         note = (f"{_FLAG_NOTE_MARKER} on {datetime.now().date().isoformat()}. "
                 f"Last error: {reason}\n"
-                f"Remove the warning sign from the title to try again.")
+                f"{_FLAG_NOTE_END}")
         reminder.setNotes_((base + "\n\n" if base else "") + note)
         success, err = store.saveReminder_commit_error_(reminder, True, None)
         if not success:
@@ -389,8 +367,17 @@ def _move_to_dead_letter(store, reminder, url: str, title: str, error: str,
     """
     if dry_run:
         return True
-    _dead_letter(url, title, error, category, attempts)
-    return flag_reminder_failed(store, reminder, error)
+    try:
+        _dead_letter(url, title, error, category, attempts)
+    except Exception as e:
+        # Nothing was recorded, so don't flag either: the reminder stays
+        # unchecked and unflagged and the next run tries again.
+        print(f"       Warning: could not write the dead letter: {e}",
+              file=sys.stderr)
+        return False
+    flagged = flag_reminder_failed(store, reminder, error)
+    dead_letter.set_flagged(_DEAD_LETTER_PATH, url, flagged)
+    return flagged
 
 
 def _cleanup_failure_logs_for_run(failures_dir: Path, dry_run: bool) -> int:

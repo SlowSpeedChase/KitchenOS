@@ -1501,6 +1501,15 @@ def serve_recipe_image(filename):
     return send_file(image_path, mimetype='image/jpeg')
 
 
+def _clear_import_failure(url):
+    """The link is in the library now, so it is no longer a failed import."""
+    try:
+        from lib import dead_letter
+        dead_letter.clear_url(paths.dead_letter_path(), url)
+    except Exception:
+        pass
+
+
 @app.route('/extract', methods=['POST'])
 def extract_recipe():
     """Run full recipe extraction and save to Obsidian."""
@@ -1529,11 +1538,13 @@ def extract_recipe():
             saved_line = [l for l in result.stdout.split('\n') if 'SAVED:' in l][0]
             filepath = saved_line.split('SAVED:')[1].strip()
             recipe_name = Path(filepath).stem
+            _clear_import_failure(url)
             return jsonify({'status': 'success', 'recipe': recipe_name})
         # A duplicate is not a failure: the script exits 0 and says so on stdout.
         exists = re.search(r'Recipe already exists:\s*(.+)', result.stdout or '')
         if result.returncode == 0 and exists:
             existing = exists.group(1).strip()
+            _clear_import_failure(url)
             return jsonify({'status': 'exists', 'recipe': Path(existing).stem})
 
         # Real failure: keep its real reason. stderr first, then the last thing
@@ -5252,14 +5263,21 @@ def recent_page():
     """
     from lib import kitchen_today
 
-    recipes = kitchen_today.recent_recipes()
+    from lib.recipe_index import get_recipe_index
+    try:
+        index = get_recipe_index(paths.recipes_dir())
+    except Exception:
+        index = []
+    recipes = kitchen_today.recent_recipes(recipe_index=index)
+    held = {r.get("source_url") for r in index if r.get("source_url")}
     newest = recipes[0]["added"] if recipes else None
     sub = (f"{len(recipes)} most recent · newest "
            f"{kitchen_today.arrival_word(newest, date.today()).lower()}"
            if newest else "nothing extracted yet")
     html = _serve_page('recent.html', [
         ('<!--SUB-->', sub),
-        ('<!--FAILED-->', kitchen_today.render_import_failures_html()),
+        ('<!--FAILED-->', kitchen_today.render_import_failures_html(
+            kitchen_today.import_failures(known_urls=held))),
         ('<!--RECENT-->', kitchen_today.render_recent_html(recipes)),
     ])
     return html, 200, {'Content-Type': 'text/html'}

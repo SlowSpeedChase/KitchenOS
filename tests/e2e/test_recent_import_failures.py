@@ -31,6 +31,8 @@ def test_recent_lists_links_that_could_not_be_imported(
         text = section.text_content()
         assert "Couldn't import" in text
         assert "instagram.com/reel/E2Etest123" in text
+        # this record has no "flagged" field, i.e. an older version wrote it
+        assert "already checked off" in text
         assert "Instagram refused the Reel" in text
         # escaped, not rendered as markup
         assert "<b>expired</b>" in text

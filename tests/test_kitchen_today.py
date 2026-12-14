@@ -862,3 +862,68 @@ class TestRecentRouteImportFailures:
         (tmp_path / "dead_letter.json").write_text("{oops")
         monkeypatch.setenv("KITCHENOS_BATCH_LOGS", str(tmp_path))
         assert client.get("/recent").status_code == 200
+
+
+class TestImportFailuresFixRound1:
+    def test_urls_in_the_reason_are_masked(self, tmp_path):
+        import json
+        p = tmp_path / "dead_letter.json"
+        p.write_text(json.dumps([{
+            "url": "https://a.example/1",
+            "error": "403 fetching https://cdn.example/x?token=SECRET123 failed",
+            "dead_lettered_at": "2026-07-29T06:00:00"}]))
+        got = kt.import_failures(p)
+        assert "SECRET123" not in got[0]["reason"]
+        assert "[link]" in got[0]["reason"]
+
+    def test_urls_the_library_already_has_are_hidden(self, tmp_path):
+        import json
+        p = tmp_path / "dead_letter.json"
+        p.write_text(json.dumps([
+            {"url": "https://a.example/1/", "error": "x"},
+            {"url": "https://b.example/2", "error": "x"}]))
+        got = kt.import_failures(p, known_urls={"https://a.example/1"})
+        assert [g["url"] for g in got] == ["https://b.example/2"]
+
+    def test_copy_is_true_for_each_kind_of_entry(self):
+        html = kt.render_import_failures_html([
+            {"url": "https://new.example", "reason": "r", "date": "2026-07-29",
+             "flagged": True},
+            {"url": "https://old.example", "reason": "r", "date": "2026-07-29",
+             "flagged": None},
+            {"url": "https://unflagged.example", "reason": "r",
+             "date": "2026-07-29", "flagged": False},
+        ], today=TODAY)
+        assert "Each is flagged" not in html
+        assert html.count("Flagged in Reminders") == 1
+        assert "already checked off" in html and "add the link again" in html.lower()
+        assert "could not be flagged" in html
+
+    def test_flag_value_is_read_from_the_record(self, tmp_path):
+        import json
+        p = tmp_path / "dead_letter.json"
+        p.write_text(json.dumps([
+            {"url": "https://a", "flagged": True},
+            {"url": "https://b", "flagged": False},
+            {"url": "https://c"}]))
+        by = {g["url"]: g["flagged"] for g in kt.import_failures(p)}
+        assert by == {"https://a": True, "https://b": False, "https://c": None}
+
+    def test_recent_route_hides_a_url_already_in_the_library(
+            self, monkeypatch, tmp_path):
+        import json
+        import api_server
+        from lib import recipe_index
+        (tmp_path / "dead_letter.json").write_text(json.dumps([
+            {"url": "https://have.example/r", "error": "x",
+             "dead_lettered_at": "2026-07-29T06:00:00"},
+            {"url": "https://missing.example/r", "error": "x",
+             "dead_lettered_at": "2026-07-29T06:00:00"}]))
+        monkeypatch.setenv("KITCHENOS_BATCH_LOGS", str(tmp_path))
+        monkeypatch.setattr(recipe_index, "get_recipe_index", lambda *a, **k: [
+            {"name": "Have", "added": "2026-07-29",
+             "source_url": "https://have.example/r"}])
+        with api_server.app.test_client() as c:
+            body = c.get("/recent").get_data(as_text=True)
+        assert "missing.example" in body
+        assert "have.example" not in body

@@ -277,3 +277,20 @@ class TestApiBilling:
 
     def test_unrelated_failures_are_ok(self):
         assert ha.check_api_billing([{"categories": {"network": 3}}])["status"] == ha.OK
+
+
+class TestCaptureQueueHeldItems:
+    def test_ok_result_still_names_links_waiting_on_the_user(self):
+        logs = [{"total": 0, "succeeded": 0, "dead_lettered": 0, "flagged_held": 2}]
+        c = ha.check_capture_queue(logs)
+        assert c["status"] == ha.OK
+        assert "2 flagged" in c["detail"]
+
+    def test_stuck_result_names_them_too(self):
+        run = {"total": 1, "succeeded": 0, "dead_lettered": 0, "flagged_held": 3}
+        c = ha.check_capture_queue([run, run, run])
+        assert c["status"] == ha.FAILING and "3 flagged" in c["detail"]
+
+    def test_no_held_items_adds_nothing(self):
+        c = ha.check_capture_queue([{"total": 1, "succeeded": 1}])
+        assert "flagged" not in c["detail"]

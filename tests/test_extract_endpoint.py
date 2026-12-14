@@ -80,3 +80,50 @@ def test_add_recipe_page_handles_exists():
     with api_server.app.test_client() as c:
         body = c.get("/add-recipe").get_data(as_text=True)
     assert "'exists'" in body
+
+
+# --- fix round 1: a saved or existing recipe clears its dead-letter record ---
+
+def _seed(tmp_path, monkeypatch, urls):
+    import json
+    monkeypatch.setenv("KITCHENOS_BATCH_LOGS", str(tmp_path))
+    (tmp_path / "dead_letter.json").write_text(
+        json.dumps([{"url": u, "error": "x"} for u in urls]))
+
+
+def _left(tmp_path):
+    import json
+    return [i["url"] for i in json.loads((tmp_path / "dead_letter.json").read_text())]
+
+
+@patch("api_server.subprocess.run")
+def test_saved_extract_clears_that_urls_dead_letter(run, client, tmp_path, monkeypatch):
+    _seed(tmp_path, monkeypatch, ["https://a.example/1", "https://b.example/2"])
+    run.return_value = _run(stdout="SAVED: /v/Recipes/Soup.md\n")
+    client.post("/extract", json={"url": "https://a.example/1"})
+    assert _left(tmp_path) == ["https://b.example/2"]
+
+
+@patch("api_server.subprocess.run")
+def test_exists_extract_clears_that_urls_dead_letter(run, client, tmp_path, monkeypatch):
+    _seed(tmp_path, monkeypatch, ["https://a.example/1"])
+    run.return_value = _run(stdout="Recipe already exists: /v/Recipes/Soup.md\n")
+    client.post("/extract", json={"url": "https://a.example/1"})
+    assert not (tmp_path / "dead_letter.json").exists() or _left(tmp_path) == []
+
+
+@patch("api_server.subprocess.run")
+def test_failed_extract_keeps_the_dead_letter(run, client, tmp_path, monkeypatch):
+    _seed(tmp_path, monkeypatch, ["https://a.example/1"])
+    run.return_value = _run(returncode=1, stderr="boom")
+    client.post("/extract", json={"url": "https://a.example/1"})
+    assert _left(tmp_path) == ["https://a.example/1"]
+
+
+@patch("api_server.subprocess.run")
+def test_clearing_failure_never_fails_the_request(run, client, tmp_path, monkeypatch):
+    monkeypatch.setenv("KITCHENOS_BATCH_LOGS", str(tmp_path))
+    (tmp_path / "dead_letter.json").write_bytes(b"\xff\xfe")
+    run.return_value = _run(stdout="SAVED: /v/Recipes/Soup.md\n")
+    r = client.post("/extract", json={"url": "https://a.example/1"})
+    assert r.status_code == 200 and r.get_json()["status"] == "success"
