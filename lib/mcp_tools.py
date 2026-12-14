@@ -324,35 +324,62 @@ def add_shopping_item(week: str, text: str) -> dict:
         return {"error": f"API request failed: {e}"}
 
 
+_POSITION = re.compile(r"#\s*(\d+)$")
+_TAG_SUFFIX = re.compile(r"\s*\(\s*(fallback)\s*\)$", re.IGNORECASE)
+
+
+def _candidate(position: int, row: dict) -> dict:
+    """What a caller needs to tell two same-looking rows apart."""
+    return {"handle": f"#{position}", "text": row.get("text"), "tag": row.get("tag"),
+            "completed": bool(row.get("completed"))}
+
+
 def set_shopping_item_checked(week: str, item: str, checked: bool = True) -> dict:
     """Check (or uncheck) one row of the saved shopping list.
 
-    ``item`` is a row id (``gen:…``/``manual:…``) or text that identifies exactly
-    one row (case-insensitive; an exact text match wins over a substring match;
-    a living-list row's trailing "(extra; …)" / "(ticked earlier for …)" note is
-    not searched).
+    ``item`` is ``#N`` (the row's 1-based position in the rows the API returns,
+    as ``get_shopping_list`` prints it), a row id (``gen:…``/``manual:…``), or
+    text that identifies exactly one row (case-insensitive; an exact text match
+    wins over a substring match; a living-list row's trailing "(extra; …)" /
+    "(ticked earlier for …)" note is not searched). Text ending in "(fallback)"
+    matches only staple-fallback rows.
     The write is optimistic: it carries the list's current content hash, so an
-    edit made elsewhere in between is refused (409) rather than overwritten.
+    edit made elsewhere in between (which is what could shift a position) is
+    refused (409) rather than overwritten.
     """
     doc = get_saved_shopping_list(week)
     if "error" in doc:
         return doc
     rows = doc.get("rows", [])
-    needle = item.strip().lower()
-    matches = [r for r in rows if r.get("id") == item.strip()]
-    if not matches:
-        matches = [r for r in rows if (r.get("text") or "").strip().lower() == needle]
-    if not matches:
-        matches = [r for r in rows if _row_match_text(r.get("text")) == needle]
-    if not matches:
-        # Never inside an "(extra; …)" note: "4 cups flour" must not match
-        # "2 cups flour (extra; 4 cups flour already bought)".
-        matches = [r for r in rows if needle and needle in _row_match_text(r.get("text"))]
-    if not matches:
-        return {"error": f"No shopping list row matches '{item}'"}
-    if len(matches) > 1:
-        return {"error": f"'{item}' matches {len(matches)} rows; be more specific",
-                "candidates": [r.get("text") for r in matches[:10]]}
+    query = item.strip()
+    needle = query.lower()
+    by_position = _POSITION.fullmatch(query)
+    if by_position:
+        n = int(by_position.group(1))
+        if not 1 <= n <= len(rows):
+            return {"error": f"No row #{n}; the list has {len(rows)} rows (#1 to #{len(rows)})"}
+        matches = [rows[n - 1]]
+    else:
+        tag_match = _TAG_SUFFIX.search(needle)
+        pool = rows
+        if tag_match and needle[:tag_match.start()].strip():
+            needle = needle[:tag_match.start()].strip()
+            pool = [r for r in rows if r.get("tag") == "fallback"]
+        matches = [r for r in pool if r.get("id") == query] if pool is rows else []
+        if not matches:
+            matches = [r for r in pool if (r.get("text") or "").strip().lower() == needle]
+        if not matches:
+            matches = [r for r in pool if _row_match_text(r.get("text")) == needle]
+        if not matches:
+            # Never inside an "(extra; …)" note: "4 cups flour" must not match
+            # "2 cups flour (extra; 4 cups flour already bought)".
+            matches = [r for r in pool if needle and needle in _row_match_text(r.get("text"))]
+        if not matches:
+            return {"error": f"No shopping list row matches '{item}'"}
+        if len(matches) > 1:
+            return {"error": f"'{item}' matches {len(matches)} rows; be more specific "
+                             "or pass its #N handle",
+                    "candidates": [_candidate(rows.index(r) + 1, r) for r in matches[:10]]}
     row = matches[0]
     if not row.get("id"):
         return {"error": f"Row '{row.get('text')}' has no stable id yet; open the list in KitchenOS once"}

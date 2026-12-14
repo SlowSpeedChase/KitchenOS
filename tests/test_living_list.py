@@ -1474,3 +1474,45 @@ def test_a_carried_cook_takes_the_ledger_s_details_while_it_exists():
     # Not in what the caller found: kept with its recorded details.
     _, record = _roll_record(stored, counted, date(2026, 12, 14), rolled=False, forget=False)
     assert record["meta"]["a"] == stored["meta"]["a"]
+
+
+# ----- no fallback row for something the list already names -----
+
+POTSTICKERS = {"key": "frozen potstickers", "text": "frozen potstickers"}
+
+
+def _texts_tags(doc):
+    return [(r.text, r.tag, r.completed) for r in doc.rows]
+
+
+def test_living_no_fallback_row_when_a_manual_row_names_the_staple(note):
+    from lib.shopping_note import add_manual_item
+
+    save([])
+    add_manual_item("rolling", "frozen potstickers")
+    doc = save([], fallback=[POTSTICKERS])
+    assert _texts_tags(doc) == [("frozen potstickers", None, False)]
+
+
+def test_living_no_fallback_row_when_a_generated_row_names_the_staple(note):
+    doc = save([line("frozen potstickers", "1", "lb")], fallback=[POTSTICKERS])
+    assert [r.tag for r in doc.rows] == [None]
+
+
+def test_living_unchecked_fallback_dropped_but_checked_one_kept(note):
+    from lib.shopping_note import add_manual_item
+
+    doc = save([], fallback=[POTSTICKERS])
+    assert _texts_tags(doc) == [("frozen potstickers", "fallback", False)]
+    add_manual_item("rolling", "frozen potstickers")
+    doc = save([], fallback=[POTSTICKERS])
+    assert _texts_tags(doc) == [("frozen potstickers", None, False)]
+
+    # A ticked fallback row is never removed because of a plain row.
+    other = {"key": "milk", "text": "0.5 gal milk"}
+    doc = save([], fallback=[POTSTICKERS, other])
+    milk = next(r for r in doc.rows if r.tag == "fallback")
+    tick(note, milk.id)
+    add_manual_item("rolling", "milk")
+    doc = save([], fallback=[POTSTICKERS, other])
+    assert ("0.5 gal milk", "fallback", True) in _texts_tags(doc)

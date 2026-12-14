@@ -620,6 +620,9 @@ def get_shopping_list(week: str = None) -> str:
     week="rolling" shows the next-7-days list, rebuilt first if it was built
     for an earlier day.
 
+    Every row starts with a handle "#N" (its position in the list). Give that
+    handle to check_off_shopping_item as `item` when two rows read the same.
+
     Args:
         week: ISO week, e.g. "2026-W49", or "rolling" for the next-7-days list
             (today plus six days). Defaults to the current week.
@@ -636,9 +639,13 @@ def get_shopping_list(week: str = None) -> str:
         return f"The {_label(week)} shopping list is empty." + _stale_note(note)
     todo = [r for r in rows if not r.get("completed")]
     done = [r for r in rows if r.get("completed")]
+    # #N is the row's 1-based position as the API returns it (not its place in
+    # this unchecked-first printout); check_off_shopping_item takes it.
+    position = {id(r): i for i, r in enumerate(rows, 1)}
+
     def _line(r, box):
         tag = f" ({r['tag']})" if r.get("tag") else ""
-        return f"- [{box}] {r['text']}{tag}"
+        return f"- [{box}] #{position[id(r)]} {r['text']}{tag}"
 
     out = [f"Shopping list {_label(week)}: {len(todo)} to buy, {len(done)} checked off"]
     out += [_line(r, " ") for r in todo]
@@ -691,7 +698,11 @@ def check_off_shopping_item(item: str, checked: bool = True, week: str = None) -
 
     Args:
         item: The item's text as shown on the list (e.g., "4 garlic cloves"),
-            or a unique part of it ("garlic").
+            or a unique part of it ("garlic"). When two rows look alike (the same
+            text twice, for example a staple "(fallback)" row and a regular row),
+            pass the row's handle "#N" exactly as get_shopping_list prints it
+            (e.g. "#12"); a full row id also works. Text ending in "(fallback)"
+            targets only the staple-fallback row. A bare number is not a handle.
         checked: True to check it off, False to un-check it (default True)
         week: ISO week, e.g. "2026-W49", or "rolling" for the next-7-days list
             (today plus six days). Defaults to the current week.
@@ -702,7 +713,12 @@ def check_off_shopping_item(item: str, checked: bool = True, week: str = None) -
     note = _refresh_stale_living_list(week)
     result = _set_shopping_item_checked(week, item, checked=checked)
     if "error" in result:
-        extra = ("\nCandidates:\n" + "\n".join(f"- {c}" for c in result["candidates"])
+        def _cand(c):
+            tag = f" ({c['tag']})" if c.get("tag") else ""
+            return f"- {c['handle']} {c['text']}{tag} [{'checked' if c['completed'] else 'unchecked'}]"
+
+        extra = ("\nCandidates (pass the #N handle as item):\n"
+                 + "\n".join(_cand(c) for c in result["candidates"])
                  if result.get("candidates") else "")
         return f"Error: {result['error']}{extra}" + _stale_note(note)
     return (f"{'Checked off' if checked else 'Un-checked'}: {result['item']} ({_label(week)})"

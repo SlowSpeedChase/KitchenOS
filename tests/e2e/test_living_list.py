@@ -350,6 +350,52 @@ def test_the_connector_builds_reads_and_ticks_the_next_7_days_list(window_server
     assert _kidney(window_server)["completed"] is True
 
 
+@covers("/generate-shopping-list", "/api/shopping-list/saved/<week>",
+        "/api/shopping-list/saved/<week>/items", "/api/shopping-list/saved/<week>/completion")
+def test_the_connector_ticks_one_of_two_rows_with_the_same_text_by_handle(window_server):
+    """The W51 report: a staple fallback row and a plain row both read "frozen potstickers"."""
+    from tests.e2e._connector import run_tools
+
+    _reset(window_server)
+    # The scratch inventory is short of the potstickers staple, so the build
+    # has a fallback row; the one-off add lands beside it (no rebuild yet).
+    run_tools(window_server, [["generate_shopping_list", {"week": "rolling"}]])
+    run_tools(window_server, [
+        ["add_shopping_item", {"item": "frozen potstickers", "week": "rolling"}]])
+    (listing,) = run_tools(window_server, [["get_shopping_list", {"week": "rolling"}]])
+    fb = re.search(r"- \[ \] (#\d+) frozen potstickers \(fallback\)", listing)
+    plain = re.search(r"- \[ \] (#\d+) frozen potstickers$", listing, re.M)
+    assert fb and plain, listing
+
+    (ambiguous,) = run_tools(window_server, [
+        ["check_off_shopping_item", {"item": "frozen potstickers", "week": "rolling"}]])
+    assert "matches 2 rows" in ambiguous, ambiguous
+    assert f"- {fb.group(1)} frozen potstickers (fallback) [unchecked]" in ambiguous, ambiguous
+    assert f"- {plain.group(1)} frozen potstickers [unchecked]" in ambiguous, ambiguous
+
+    (ticked, after) = run_tools(window_server, [
+        ["check_off_shopping_item", {"item": plain.group(1), "week": "rolling"}],
+        ["get_shopping_list", {"week": "rolling"}],
+    ])
+    assert ticked.startswith("Checked off: frozen potstickers"), ticked
+    assert f"[x] {plain.group(1)} frozen potstickers\n" in after + "\n", after
+    assert f"[ ] {fb.group(1)} frozen potstickers (fallback)" in after, after
+
+    (by_tag, after_tag) = run_tools(window_server, [
+        ["check_off_shopping_item", {"item": "frozen potstickers (fallback)", "week": "rolling"}],
+        ["get_shopping_list", {"week": "rolling"}],
+    ])
+    assert by_tag.startswith("Checked off: frozen potstickers"), by_tag
+    assert f"[x] {fb.group(1)} frozen potstickers (fallback)" in after_tag, after_tag
+
+    # Rebuilding does not ask for the item twice: the plain row covers the
+    # staple, and the ticked fallback row is never removed.
+    run_tools(window_server, [["generate_shopping_list", {"week": "rolling"}]])
+    pots = [r for r in _saved(window_server)["rows"] if "potstickers" in r["text"]]
+    assert sorted((r["tag"], r["completed"]) for r in pots if r["tag"]) == [("fallback", True)]
+    assert len(pots) == 2
+
+
 @covers("/generate-shopping-list", "/api/shopping-list/saved/<week>")
 def test_the_connector_rebuilds_a_stale_list_before_reading_it(window_server):
     from tests.e2e._connector import run_tools

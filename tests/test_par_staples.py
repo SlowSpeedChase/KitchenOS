@@ -415,4 +415,72 @@ def test_get_shopping_list_shows_the_fallback_tag(monkeypatch):
         {"text": "1 cup flour", "completed": False, "tag": None},
         {"text": "tuna packets ×4", "completed": False, "tag": "fallback"}]})
     out = mcp_server.get_shopping_list(WEEK)
-    assert "- [ ] 1 cup flour\n- [ ] tuna packets ×4 (fallback)" in out
+    assert "- [ ] #1 1 cup flour\n- [ ] #2 tuna packets ×4 (fallback)" in out
+
+
+# ----- no fallback row for something the list already names -----
+
+POTSTICKERS = {"key": "frozen potstickers", "text": "frozen potstickers"}
+
+
+def test_no_fallback_row_when_a_manual_row_names_the_staple(tmp_vault, tmp_db):
+    from lib.shopping_note import add_manual_item
+
+    save([], lines=[])
+    add_manual_item(WEEK, "frozen potstickers")
+    save([POTSTICKERS], lines=[])
+    assert rows() == [("manual", "frozen potstickers", False, None)]
+
+
+def test_no_fallback_row_when_a_generated_row_names_the_staple(tmp_vault, tmp_db):
+    pots = dict(flour(), item="frozen potstickers",
+                needed={"amount": "1", "unit": "lb"}, to_buy={"amount": "1", "unit": "lb"})
+    save([POTSTICKERS], lines=[pots])
+    assert [r[3] for r in rows()] == [None]  # only the generated row
+
+
+def test_an_unchecked_fallback_row_is_dropped_once_a_plain_row_names_the_item(tmp_vault, tmp_db):
+    from lib.shopping_note import add_manual_item
+
+    save([POTSTICKERS], lines=[])
+    assert rows() == [("manual", "frozen potstickers", False, "fallback")]
+    add_manual_item(WEEK, "Frozen Potstickers")
+    save([POTSTICKERS], lines=[])
+    assert rows() == [("manual", "Frozen Potstickers", False, None)]
+
+
+def test_a_checked_fallback_row_survives_a_plain_row_naming_the_item(tmp_vault, tmp_db):
+    from lib.note_mutation import content_hash, mutate_note
+    from lib.shopping_note import add_manual_item, read_shopping_note, set_completed
+
+    save([POTSTICKERS], lines=[])
+    fb = read_shopping_note(WEEK).rows[0]
+    before = note_path().read_text()
+    mutate_note(note_path(), content_hash(before),
+                lambda t: set_completed(t, fb.id, True), "op-check-fallback")
+    add_manual_item(WEEK, "frozen potstickers")
+    save([POTSTICKERS], lines=[])
+    assert rows() == [("manual", "frozen potstickers", True, "fallback"),
+                      ("manual", "frozen potstickers", False, None)]
+
+
+def test_a_checked_plain_row_also_covers_the_staple(tmp_vault, tmp_db):
+    from lib.note_mutation import content_hash, mutate_note
+    from lib.shopping_note import add_manual_item, set_completed
+
+    save([], lines=[])
+    row = add_manual_item(WEEK, "frozen potstickers")
+    before = note_path().read_text()
+    mutate_note(note_path(), content_hash(before),
+                lambda t: set_completed(t, row.id, True), "op-check-plain")
+    save([POTSTICKERS], lines=[])
+    assert rows() == [("manual", "frozen potstickers", True, None)]
+
+
+def test_an_unrelated_row_does_not_cover_a_staple(tmp_vault, tmp_db):
+    from lib.shopping_note import add_manual_item
+
+    save([], lines=[])
+    add_manual_item(WEEK, "frozen peas")
+    save([POTSTICKERS], lines=[])
+    assert [r[1] for r in rows()] == ["frozen peas", "frozen potstickers"]

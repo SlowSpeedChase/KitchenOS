@@ -402,7 +402,7 @@ def save_shopping_note(
             if row.tag == FALLBACK_TAG
         }
         if fallback_items is not None:
-            manual, staple_of = _reconcile_fallbacks(manual, staple_of, wanted)
+            manual, staple_of = _reconcile_fallbacks(manual, staple_of, wanted, result)
         result.extend(manual)
         for row in manual:
             if selected is not None and selected[row.text] > 0:
@@ -439,8 +439,39 @@ def _single_line(text) -> bool:
     )
 
 
-def _reconcile_fallbacks(manual, staple_of, wanted):
-    """One fallback row per below-par staple; see save_shopping_note."""
+def names_staple(text, key) -> bool:
+    """Does the list line ``text`` name the par staple ``key``?
+
+    Same identity rule as the par check (``normalize_name``), tried on the
+    whole line and on the item parsed out of it, so "frozen potstickers" and
+    "1 bag frozen potstickers" both name the staple "frozen potstickers".
+    """
+    target = normalize_name(key)
+    if not target or not text:
+        return False
+    item = parse_ingredient_best(text).get("item") or text
+    return target in (normalize_name(text), normalize_name(item))
+
+
+def covered_staples(wanted, rows) -> set:
+    """Keys of the wanted fallback staples a non-fallback row already names.
+
+    A row that is checked still counts: it was bought, and until the receipt
+    is confirmed the inventory still reads short, so a fresh fallback row would
+    only ask the shopper to buy it again.
+    """
+    texts = [r.text for r in rows if r.tag != FALLBACK_TAG]
+    return {k for k in wanted if any(names_staple(t, k) for t in texts)}
+
+
+def _reconcile_fallbacks(manual, staple_of, wanted, others=()):
+    """One fallback row per below-par staple; see save_shopping_note.
+
+    ``others`` are the list's generated rows. A staple that any non-fallback
+    row (generated or manual) already names gets no fallback row, and an
+    unchecked one is dropped; a checked fallback row is never removed.
+    """
+    covered = covered_staples(wanted, [*others, *manual])
     kept, seen = [], set()
     for row in manual:
         if row.tag != FALLBACK_TAG:
@@ -450,12 +481,13 @@ def _reconcile_fallbacks(manual, staple_of, wanted):
         if row.completed:
             kept.append(row)
             seen.add(key)
-        elif key in wanted and key not in seen:
+        elif key in wanted and key not in covered and key not in seen:
             kept.append(replace(row, text=wanted[key]))
             seen.add(key)
-        # else: back at par, removed as a staple, or a duplicate — drop it.
+        # else: back at par, removed as a staple, a duplicate, or already
+        # named by a plain row — drop it.
     for key, text in wanted.items():
-        if key not in seen:
+        if key not in seen and key not in covered:
             row = ShoppingRow(
                 "manual:" + uuid4().hex, "manual", text, False, None, FALLBACK_TAG
             )
