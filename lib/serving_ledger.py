@@ -811,6 +811,24 @@ def placements_for_week(week: str) -> list[dict]:
         conn.close()
 
 
+def week_owner(week: str, plans_dir=None) -> Optional[str]:
+    """Who owns an ISO week's plan: ``"ledger"``, ``"links"`` (markdown) or ``None``.
+
+    The one classing rule (the shopping list and ``lib/day_summary`` both call
+    it). A week with any ledger cook or slot placement is ledger-owned, and its
+    markdown file, if any, is only a mirror that is never read as a plan. Any
+    other week is markdown-owned when its plan file exists, and ``None``
+    (nothing planned) when it does not. ``plans_dir`` defaults to the vault's
+    ``Meal Plans``, resolved per call so a vault override is honoured.
+    """
+    if cooks_for_week(week) or placements_for_week(week):
+        return "ledger"
+    if plans_dir is None:
+        from lib import paths
+        plans_dir = paths.meal_plans_dir()
+    return "links" if (plans_dir / f"{week}.md").exists() else None
+
+
 def planned_meals_for_week(week: str) -> list[dict]:
     """Read planned preparation plus every serving placed in this week's slots.
 
