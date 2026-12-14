@@ -207,8 +207,12 @@ def write_week_markdown(week: str, *, links_imported: bool = False,
         # without the snapshot generated views don't want.
         try:
             current = plan_file.read_text(encoding="utf-8") if plan_file.exists() else None
-        except OSError:
-            current = None  # unreadable for any reason → fall through and write
+        except (OSError, UnicodeDecodeError) as e:
+            # Unreadable or not UTF-8: what it holds cannot be known, so it is
+            # left alone (no wipe), never replaced blind.
+            logging.getLogger(__name__).warning(
+                "week view %s left alone: plan file unreadable (%s)", week, e)
+            return
         if current == content:
             return
         if current is not None and real_links(current) - real_links(content):
@@ -247,9 +251,11 @@ def recipe_base_servings(recipe_name: str) -> float:
 
 
 def _legacy_entries(week: str):
-    """(date, meal, entry) for each slot entry of the week's file that
-    ``import_legacy_week`` would turn into a cook: ``(leftover`` lines and
-    written-back placements (``stored_twice``) excluded, first entry per slot."""
+    """(date, meal, entry, first) for each slot entry of the week's file:
+    ``(leftover`` lines and written-back placements (``stored_twice``)
+    excluded. ``import_legacy_week`` turns only the ``first`` entry of a slot
+    into a cook (the historical one-entry-per-slot rule); the others are
+    reported as not carried over."""
     from lib.meal_plan_parser import parse_meal_plan
     plan_file = paths.meal_plans_dir() / f"{week}.md"
     if not plan_file.exists():
@@ -264,8 +270,8 @@ def _legacy_entries(week: str):
         for meal in MEALS:
             kept = stored_twice.drop_written_back(
                 day_data.get(meal) or [], date_iso, meal, unmatched)
-            if kept:
-                yield date_iso, meal, kept[0]
+            for i, entry in enumerate(kept):
+                yield date_iso, meal, entry, i == 0
 
 
 def unimported_meals(week: str) -> list[dict]:
@@ -274,18 +280,19 @@ def unimported_meals(week: str) -> list[dict]:
     Only for a week with slot placements (a foreign leftover) and no cooks of
     its own — the planner draws that week on the board, where these lines
     would otherwise be invisible. Read only: nothing is written on a page
-    load. ``POST /api/week-board/<week>/convert`` imports exactly these."""
+    load. ``POST /api/week-board/<week>/convert`` imports those with
+    ``carried_over`` true; every entry is listed, so one it will drop shows."""
     if day_summary.has_own_cooks(week):
         return []
     if not any(p.get("destination") == "slot"
                for p in serving_ledger.placements_for_week(week)):
         return []
     return [{"date": d, "meal": m, "name": e.name, "kind": e.kind,
-             "servings": float(e.servings)}
-            for d, m, e in _legacy_entries(week)]
+             "servings": float(e.servings), "carried_over": first}
+            for d, m, e, first in _legacy_entries(week)]
 
 
-def import_legacy_week(week: str) -> list[int]:
+def import_legacy_week(week: str, skipped: list | None = None) -> list[int]:
     """One-time conversion of a hand-edited week's Markdown to ledger cooks.
 
     Walks the week's plan file (if any) via parse_meal_plan and creates one
@@ -305,12 +312,19 @@ def import_legacy_week(week: str) -> list[int]:
     still knows which plate it came from. It used to flatten into N independent
     cooks, losing the bundle at the moment of conversion, so the board could
     never draw the plate it had just imported.
-    Returns the created cook ids.
+    Returns the created cook ids. A slot's further entries are not imported;
+    each is appended to ``skipped`` (week, date, meal, name) so the caller can
+    name it — the backup taken before the import still holds it.
     """
     from lib import meal_bundle, meal_loader
     from lib.meal_plan_parser import flatten_to_recipes
     imported: list[int] = []
-    for date_iso, meal, entry in _legacy_entries(week):
+    for date_iso, meal, entry, first in _legacy_entries(week):
+        if not first:
+            if skipped is not None:
+                skipped.append({"week": week, "date": date_iso, "meal": meal,
+                                "name": entry.name})
+            continue
         if entry.kind == "meal":
             meal_def = meal_loader.load_meal(entry.name,
                                              meals_dir=paths.meals_dir())
