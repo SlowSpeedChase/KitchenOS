@@ -28,6 +28,7 @@ commit or roll back explicitly in a try/except/finally.
 from __future__ import annotations
 
 import contextlib
+import logging
 import math
 import re
 import sqlite3
@@ -993,7 +994,23 @@ def week_board(week: str, recipes_dir) -> dict:
         # The same totals in the cook's terms: vs the planned slots' target,
         # what is short, what is rough and why. See lib/day_summary.
         "day_summary": _day_summaries(week, recipes_dir),
+        # The one source's Day records (lib/day_summary.for_dates): what the
+        # planner day row prints. None when they could not be built.
+        "day_macros": _day_macros(week, recipes_dir),
     }
+
+
+def _day_macros(week: str, recipes_dir):
+    """The week's Day records, or None so a bad targets note or plan never takes
+    the board down (the planner then says it could not read the plan)."""
+    from lib import day_summary, paths
+    try:
+        out = day_summary.for_dates(day_summary.week_dates(week), paths.vault_root(),
+                                    recipes_dir)
+    except Exception:
+        logging.getLogger(__name__).exception("week_board: day macros failed for %s", week)
+        return None
+    return {"targets": out["targets"], "days": out["days"]}
 
 
 def _day_summaries(week: str, recipes_dir) -> dict:

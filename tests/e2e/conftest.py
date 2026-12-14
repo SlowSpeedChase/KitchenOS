@@ -282,6 +282,37 @@ def _await_window_tasks(vault: Path, recipes: tuple[str, ...], timeout_s: float 
     raise RuntimeError(f"W50 prep tasks never settled (last state: {last})")
 
 
+def _boot_pinned(vault: Path, db: Path, storage: Path, log: Path) -> tuple[subprocess.Popen, str]:
+    """Start api_server.py against ``vault``/``db`` with the clock pinned to WINDOW_TODAY.
+
+    _free_port() releases the port before the child binds it, so another
+    process can take it in between ("Address already in use"): retry on a
+    fresh port if the server dies before answering /health.
+    """
+    last_error: Exception | None = None
+    for _attempt in range(3):
+        port = _free_port()
+        env = {**os.environ, "KITCHENOS_VAULT": str(vault), "KITCHENOS_DB": str(db),
+               "KITCHENOS_STORAGE_TABLE": str(storage), "PORT": str(port),
+               "KITCHENOS_TODAY": WINDOW_TODAY, "KITCHENOS_NO_LLM": "1",
+               "ANTHROPIC_API_KEY": "", "OPENAI_API_KEY": ""}
+        with log.open("w") as logfile:
+            proc = subprocess.Popen([sys.executable, str(REPO / "api_server.py")],
+                                    env=env, cwd=REPO, stdout=logfile,
+                                    stderr=subprocess.STDOUT)
+        base_url = f"http://127.0.0.1:{port}"
+        try:
+            _await_health(proc, base_url, log)
+            return proc, base_url
+        except RuntimeError as exc:
+            last_error = exc
+            exited = proc.poll() is not None
+            _stop(proc)
+            if not exited:  # a slow boot is not a port clash: do not retry it
+                raise
+    raise last_error
+
+
 @pytest.fixture(scope="module")
 def window_server(tmp_path_factory) -> LiveServer:
     """Clock pinned to WINDOW_TODAY; W50 ledger-owned, W51 markdown-owned."""
@@ -296,35 +327,7 @@ def window_server(tmp_path_factory) -> LiveServer:
     shutil.copy2(REPO / "config" / "storage_locations.json", storage)
     db = root / "kitchenos.db"
     log = root / "server.log"
-    proc = None
-    base_url = None
-    # _free_port() releases the port before the child binds it, so another
-    # process can take it in between ("Address already in use"): retry on a
-    # fresh port if the server dies before answering /health.
-    last_error: Exception | None = None
-    for attempt in range(3):
-        port = _free_port()
-        env = {**os.environ, "KITCHENOS_VAULT": str(vault), "KITCHENOS_DB": str(db),
-               "KITCHENOS_STORAGE_TABLE": str(storage), "PORT": str(port),
-               "KITCHENOS_TODAY": WINDOW_TODAY, "KITCHENOS_NO_LLM": "1",
-               "ANTHROPIC_API_KEY": "", "OPENAI_API_KEY": ""}
-        with log.open("w") as logfile:
-            proc = subprocess.Popen([sys.executable, str(REPO / "api_server.py")],
-                                    env=env, cwd=REPO, stdout=logfile,
-                                    stderr=subprocess.STDOUT)
-        base_url = f"http://127.0.0.1:{port}"
-        try:
-            _await_health(proc, base_url, log)
-            last_error = None
-            break
-        except RuntimeError as exc:
-            last_error = exc
-            exited = proc.poll() is not None
-            _stop(proc)
-            if not exited:  # a slow boot is not a port clash: do not retry it
-                raise
-    if last_error is not None:
-        raise last_error
+    proc, base_url = _boot_pinned(vault, db, storage, log)
     try:
         posted: list[str] = []
         for recipe in ("Window Chili", "Past Stew"):
@@ -337,6 +340,97 @@ def window_server(tmp_path_factory) -> LiveServer:
             # next cook's, leaving its recipe out of the sidecar.
             posted.append(recipe)
             _await_window_tasks(vault, tuple(posted))
+        yield LiveServer(base_url, vault, db, log)
+    finally:
+        _stop(proc)
+
+
+#: Track T's two-week plan (clock pinned to WINDOW_TODAY, a Friday). Per serving;
+#: servings 2 and coverage 0.95 unless stated. tests/e2e/test_day_totals.py holds
+#: the hand-computed totals.
+TOTALS_RECIPES = {
+    "Total Oats": dict(calories=301, protein=21, carbs=31, fat=11),
+    "Total Wrap": dict(calories=450, protein=30, carbs=40, fat=15),
+    "Total Chili": dict(calories=1150, protein=60, carbs=90, fat=40),
+    "Total Stew": dict(calories=500, protein=30, carbs=50, fat=15, coverage=0.5),     # rough
+    "Total Batch": dict(calories=500, protein=30, carbs=50, fat=15, servings=None),   # none
+}
+#: carbs deliberately unset: every surface must say "no target set".
+TOTALS_TARGETS = {"calories": 2000, "protein": 150, "carbs": None, "fat": 70}
+#: 2026-W50, ledger-owned: (recipe, date, meal, servings placed), posted through /api/cooks.
+TOTALS_LEDGER = (
+    ("Total Oats", "2026-12-09", "breakfast", 1),
+    ("Total Wrap", "2026-12-09", "lunch", 1),
+    ("Total Chili", "2026-12-09", "dinner", 1),
+    ("Total Stew", "2026-12-10", "lunch", 1),
+    ("Total Batch", "2026-12-10", "dinner", 1),
+    ("Total Chili", "2026-12-12", "dinner", 2),
+)
+TOTALS_PLATE = ("---\ntype: meal\nname: Total Plate\nslot: dinner\nsub_recipes:\n"
+                '  - recipe: "Total Wrap"\n    servings: 1\n'
+                '  - recipe: "Total Oats"\n    servings: 1.5\n---\n')
+
+
+def _totals_recipe(name: str, m: dict) -> str:
+    lines = ["---", f"title: {name}"]
+    if m.get("servings", 2) is not None:
+        lines.append(f"servings: {m.get('servings', 2)}")
+    lines += ["dish_type: main",
+              f"nutrition_calories: {m['calories']}", f"nutrition_protein: {m['protein']}",
+              f"nutrition_carbs: {m['carbs']}", f"nutrition_fat: {m['fat']}",
+              f"nutrition_coverage: {m.get('coverage', 0.95)}", "---",
+              f"# {name}", "", "## Ingredients", "", "| Amount | Unit | Ingredient |",
+              "|---|---|---|", "| 1 | cup | rice |", "", "## Instructions", "",
+              "1. Cook the fixture.", ""]
+    return "\n".join(lines)
+
+
+def _totals_markdown_week() -> str:
+    """2026-W51, markdown-owned: two entries in a slot, a plate, a half serving,
+    a rough recipe, a recipe with no serving count and one with no file."""
+    filled = {
+        ("Monday", "Breakfast"): "[[Total Oats]]\n[[Total Oats]] x0.5\n",
+        ("Monday", "Lunch"): "[[Total Wrap]]\n",
+        ("Monday", "Dinner"): "[[Meal: Total Plate]]\n",
+        ("Tuesday", "Dinner"): "[[Total Oats]] x0.5\n",
+        ("Wednesday", "Lunch"): "[[Total Stew]]\n",
+        ("Wednesday", "Dinner"): "[[Total Batch]]\n[[Ghost Recipe]]\n",
+    }
+    body = "# Meal Plan - Week 51 (Dec 14 - Dec 20, 2026)\n\n"
+    for name, num in (("Monday", 14), ("Tuesday", 15), ("Wednesday", 16), ("Thursday", 17),
+                      ("Friday", 18), ("Saturday", 19), ("Sunday", 20)):
+        body += f"## {name} (Dec {num})\n"
+        for slot in ("Breakfast", "Lunch", "Snack", "Dinner"):
+            body += f"### {slot}\n{filled.get((name, slot), '')}\n"
+        body += "### Notes\n\n"
+    return body
+
+
+@pytest.fixture(scope="module")
+def totals_server(tmp_path_factory) -> LiveServer:
+    """Track T's fixture: W50 ledger-owned (TOTALS_LEDGER), W51 markdown-owned,
+    targets with carbs unset, clock pinned to WINDOW_TODAY."""
+    root = tmp_path_factory.mktemp("kitchenos-totals-e2e")
+    vault = root / "KitchenOS"
+    for folder in ("Recipes", "Meal Plans", "Meals", "Shopping Lists"):
+        (vault / folder).mkdir(parents=True)
+    for name, macros in TOTALS_RECIPES.items():
+        (vault / "Recipes" / f"{name}.md").write_text(_totals_recipe(name, macros))
+    (vault / "Meals" / "Total Plate.meal.md").write_text(TOTALS_PLATE)
+    (vault / "Meal Plans" / "2026-W51.md").write_text(_totals_markdown_week())
+    (vault / "My Macros.md").write_text(
+        "---\n" + "".join(f"{k}: {v}\n" for k, v in TOTALS_TARGETS.items() if v is not None)
+        + "---\n\n# My Macros\n")
+    storage = root / "storage_locations.json"
+    shutil.copy2(REPO / "config" / "storage_locations.json", storage)
+    db, log = root / "kitchenos.db", root / "server.log"
+    proc, base_url = _boot_pinned(vault, db, storage, log)
+    try:
+        for recipe, when, meal, placed in TOTALS_LEDGER:
+            made = requests.post(f"{base_url}/api/cooks", timeout=30, json={
+                "recipe": recipe, "week": "2026-W50", "scale": 1.0, "servings_produced": 2,
+                "date": when, "meal": meal, "initial_placement_count": placed})
+            assert made.status_code == 201, made.text
         yield LiveServer(base_url, vault, db, log)
     finally:
         _stop(proc)

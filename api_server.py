@@ -1202,6 +1202,31 @@ def api_window():
         start, paths.vault_root(), _resolve_recipes_dir()))
 
 
+@app.route('/api/day-macros', methods=['GET'])
+@require_token
+def api_day_macros():
+    """Each day's calories, protein, carbs and fat against the whole-day targets,
+    from the one source (lib/day_summary.for_dates). ?start=YYYY-MM-DD|today gives
+    seven days from that date (default today); ?week=YYYY-Www gives that week,
+    Monday first. Both, or a bad value, is a 400. Read-only; never calls a model."""
+    from lib import day_summary
+    week = request.args.get('week')
+    if week is not None:
+        if request.args.get('start') is not None:
+            return jsonify({'error': 'Use either ?week= or ?start=, not both.'}), 400
+        try:
+            dates = day_summary.week_dates(week)
+        except ValueError:
+            return jsonify({'error': 'Invalid week (expected YYYY-Www)'}), 400
+    else:
+        start, bad = _window_start_or_error(request.args.get('start'), json_errors=True)
+        if bad:
+            return bad
+        dates = [start + timedelta(days=i) for i in range(7)]
+    result = day_summary.for_dates(dates, paths.vault_root(), _resolve_recipes_dir())
+    return jsonify({**result, 'dates': [d.isoformat() for d in dates]})
+
+
 def _packet_response(packet):
     """Expose recorded freshness only; source freshness has not been checked."""
     return {**packet, "freshness": {
