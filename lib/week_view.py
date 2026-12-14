@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from lib import day_summary, macro_targets, paths, serving_ledger
+from lib import day_summary, paths, serving_ledger
 from lib.meal_plan_parser import get_week_start_date, fmt_mult
 from templates.meal_plan_template import format_week_range
 
@@ -77,13 +77,17 @@ def render_week_markdown(week: str, recipes_dir) -> str:
     foreign_cook_ids = {p["cook_id"] for p in extra
                         if p["cook_id"] not in known_ids}
     cooks += [serving_ledger.get_cook(cid) for cid in sorted(foreign_cook_ids)]
-    totals = serving_ledger.day_totals(week, recipes_dir)
-    try:
-        vault = paths.vault_root()
-        targets = macro_targets.load_macro_targets(vault)
-        shares = macro_targets.load_slot_shares(vault).shares
-    except Exception:
-        targets, shares = None, {}
+    # The day lines come from the one source (lib/day_summary). They are a
+    # snapshot: Obsidian shows what was true when the ledger last changed. Only a
+    # week the ledger holds gets them — the empty skeleton written after the last
+    # cook is deleted must not pick up the old file's links as a plan.
+    days: dict = {}
+    if cooks:
+        try:
+            days = day_summary.for_dates(
+                day_summary.week_dates(week), paths.vault_root(), recipes_dir)["days"]
+        except Exception:
+            days = {}   # a bad targets note or recipe must not stop the note being written
 
     def fmt_date(d):
         return d.strftime("%b %-d")
@@ -107,25 +111,12 @@ def render_week_markdown(week: str, recipes_dir) -> str:
             lines.append(f"### {MEAL_LABELS[meal]}")
             lines.extend(_slot_lines(date_iso, meal, cooks))
         lines.append("### Notes")
-        t = totals.get(date_iso)
-        if t and any(t[k] for k in ("calories", "protein", "carbs", "fat")):
-            # `~` marks a total that includes a rough estimate (2026-12: rough
-            # numbers are counted and labelled, no longer left out).
-            mark = "~" if t["incomplete"] else ""
-            lines.append(
-                f"Totals: {mark}{round(t['calories'])} kcal ·"
-                f" {round(t['protein'])}p / {round(t['carbs'])}c /"
-                f" {round(t['fat'])}f")
-        # Separately, and NOT inside the branch above: a day whose only recipe
-        # has no number totals zero, so the Totals line does not render at all —
-        # the notes are then the one thing worth saying about the day.
-        #
-        # A blockquote with no [[wikilink]] is invisible to every reader of this
-        # file: extract_meals_for_day, import_legacy_week and
+        day = days.get(date_iso)
+        # A line with no [[wikilink]] is invisible to every reader of this file:
+        # extract_meals_for_day, import_legacy_week and
         # shopping_list_generator.extract_recipe_links all match on links only.
-        if t:
-            for note in day_summary.notes(day_summary.day_summary(t, targets, shares)):
-                lines.append(f"> {note}")
+        if day and day["planned"]:
+            lines.append(f"Totals: {day['text']}")
         lines.append("")
         lines.append("")
     return "\n".join(lines)

@@ -97,6 +97,20 @@ def get_meal_window(start: str) -> dict:
         return {"error": f"API request failed: {e}"}
 
 
+def day_macros(week: str | None = None, start: str | None = None) -> dict:
+    """Each day's macros against the whole-day targets: GET /api/day-macros.
+
+    Give ``week`` ("YYYY-Www") or ``start`` ("YYYY-MM-DD" or "today", passed
+    through for the API's clock to resolve).
+    """
+    params = {k: v for k, v in (("week", week), ("start", start)) if v is not None}
+    try:
+        r = requests.get(f"{API_BASE}/api/day-macros", params=params, timeout=15)
+        return r.json()
+    except (requests.exceptions.RequestException, ValueError) as e:
+        return {"error": f"API request failed: {e}"}
+
+
 def update_meal_plan(week: str, days: list) -> dict:
     """Update meal plan for a given week."""
     try:

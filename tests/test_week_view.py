@@ -55,6 +55,7 @@ def test_write_week_markdown_writes_empty_skeleton_when_ledger_empties(tmp_db, t
     week_view.write_week_markdown("2026-W28")
     text = stale.read_text(encoding="utf-8")
     assert "[[Chili]]" not in text
+    assert "Totals:" not in text, "the skeleton picked up the old file's plan as totals"
     assert "## Monday" in text and "### Dinner" in text
 
 
@@ -179,9 +180,9 @@ def test_a_rough_day_shows_its_number_and_why(tmp_db, tmp_vault):
     sl.create_cook(recipe="Mystery Soup", week="2026-W28", scale=1.0,
                    servings_produced=4.0, date="2026-07-07", meal="dinner")
     md = week_view.render_week_markdown("2026-W28", recipes)
-    assert "Totals: ~500 kcal" in md
-    assert "> rough: Mystery Soup (some ingredients not counted)" in md
-    assert "> not planned: breakfast, lunch, snack" in md
+    assert ("Totals: ~500 kcal · 30 g protein · 40 g carbs · 20 g fat"
+            " · no target set: calories, protein, carbs, fat · 1 of 4 meals planned"
+            " · rough: Mystery Soup") in md
 
 
 def test_a_day_with_only_an_uncounted_recipe_says_so(tmp_db, tmp_vault):
@@ -191,8 +192,8 @@ def test_a_day_with_only_an_uncounted_recipe_says_so(tmp_db, tmp_vault):
     sl.create_cook(recipe="Big Batch", week="2026-W28", scale=1.0,
                    servings_produced=4.0, date="2026-07-07", meal="dinner")
     md = week_view.render_week_markdown("2026-W28", recipes)
-    assert "Totals:" not in md
-    assert "> not counted: Big Batch (no serving count" in md, \
+    assert "Totals: 0 kcal" in md
+    assert "not counted: Big Batch (no serving count" in md, \
         "an all-excluded day rendered no explanation at all"
 
 
@@ -215,11 +216,12 @@ def test_a_sound_day_gets_no_excludes_line(tmp_db, tmp_vault):
     _write(recipes, "Chili", LOW_COVERAGE_MD.replace("title: Mystery Soup", "title: Chili")
                                             .replace("nutrition_coverage: 0.4",
                                                      "nutrition_coverage: 0.95"))
+    (tmp_vault / "My Macros.md").write_text("---\ncalories: 2000\nprotein: 150\n---\n")
     sl.create_cook(recipe="Chili", week="2026-W28", scale=1.0,
                    servings_produced=4.0, date="2026-07-07", meal="dinner")
     md = week_view.render_week_markdown("2026-W28", recipes)
-    assert "Excludes:" not in md
-    assert "Totals:" in md
+    assert "not counted" not in md
+    assert "Totals: 500 / 2000 kcal · 30 / 150 g protein · 40 g carbs · 20 g fat" in md
 
 
 # --- Plates in the week note -----------------------------------------------
