@@ -239,8 +239,12 @@ def test_a_markdown_week_with_a_leftover_from_another_week(totals_server, page, 
     The day counts both: Oats 301/21/31/11 (md) + Wrap 450/30/40/15 (md)
     + Oats 301/21/31/11 (placed) = 1052 / 72 / 102 / 37, 3 of 4 meals; protein
     72 < 0.9 x 150 = 135 with breakfast, lunch and dinner planned -> low.
-    "stored-twice" is the normal-use state: the grid save wrote the leftover back as
-    a plain [[Total Oats]] on that lunch too; it is the same serving, counted once."""
+    "stored-twice" was the normal-use state: the grid save wrote the leftover back as
+    a plain [[Total Oats]] on that lunch too; it is the same serving, counted once.
+    The app can no longer produce this mixed week (one owner per week: the grid PUT
+    409s once a leftover is placed), so the file is written by hand here and the
+    test now pins the read-side safety net, lib/day_summary.week_parts. The week has
+    a placement, so the planner opens it on the board."""
     plan = totals_server.vault / "Meal Plans" / "2026-W52.md"
     cooks = requests.get(totals_server.url("/api/week-board/2026-W50"), timeout=30).json()["cooks"]
     oats = next(c for c in cooks if c["recipe"] == "Total Oats")   # 2 made, 1 placed
@@ -257,14 +261,16 @@ def test_a_markdown_week_with_a_leftover_from_another_week(totals_server, page, 
         assert mon["totals"] == dict(zip(MACROS, (1052, 72, 102, 37)))
         assert mon["meals_planned"] == 3 and mon["flags"]["protein_low"] is True
         _open_planner(page, totals_server, "2026-W52")
-        assert not page.evaluate("document.body.classList.contains('board-mode')")
+        assert page.evaluate("document.body.classList.contains('board-mode')")
         assert_same_totals(source, on_surface=read_rendered_days(page, _ROW))
         assert "1052 / 2000" in _cell_text(page, "2026-12-21")
         assert "3 of 4 meals planned" in _cell_text(page, "2026-12-21")
         assert page_errors == []
     finally:
-        requests.delete(totals_server.url(f"/api/placements/{made.json()['id']}"), timeout=30)
+        # File first: with it still there, the delete would import its meals as
+        # W52 cooks before removing the placement (no wipe) and leave them behind.
         plan.unlink(missing_ok=True)
+        requests.delete(totals_server.url(f"/api/placements/{made.json()['id']}"), timeout=30)
 
 
 @covers("/meal-planner", "/api/meal-plan/<week>", "/api/week-board/<week>", "/api/day-macros")

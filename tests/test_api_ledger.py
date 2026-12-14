@@ -1220,3 +1220,604 @@ def test_add_to_meal_plan_form_shows_the_warning(client, tmp_db, tmp_vault):
     _write_recipe(tmp_vault, "Dilly Salad", ["olives", "pepperoncini"])
     html = client.get("/add-to-meal-plan?recipe=Dilly%20Salad.md").get_data(as_text=True)
     assert "contains something you dislike" in html and "pepperoncini" in html
+
+
+# --- One owner per week: a leftover placed into an unplanned week ------------
+#
+# Week A (2026-W50, Mon Dec 7) holds a Stew cook of 4 servings. One spare
+# serving is placed as a leftover on week B (2026-W51) Tue Dec 15 lunch. Week B
+# has no plan of its own. Before the fix the grid save could then turn B's
+# file into a plan of its own (a "mixed" week), and the next ledger write either
+# imported the leftover a second time or wiped the markdown meals.
+#
+# Fixture recipes (per serving; `servings: 1` for the markdown meals so a
+# whole batch is one serving and the two meanings of `xN` coincide):
+#     Oats       servings 1   300 kcal  20 p  40 c   8 f   rolled oats
+#     Stew       servings 4   500 kcal  30 p  40 c  20 f   beef chuck
+#     Rice Bowl  servings 1   600 kcal  35 p  70 c  15 f   jasmine rice
+#     Salad      servings 1   200 kcal  10 p  15 c  12 f   romaine
+
+WEEK_A, WEEK_B = "2026-W50", "2026-W51"
+TUE_B, WED_B = "2026-12-15", "2026-12-16"
+
+_MIXED_RECIPE = """---
+title: {name}
+servings: {servings}
+nutrition_calories: {cal}
+nutrition_protein: {p}
+nutrition_carbs: {c}
+nutrition_fat: {f}
+nutrition_coverage: 0.95
+---
+
+## Ingredients
+
+| Amount | Unit | Ingredient |
+|--------|------|------------|
+| 1 | cup | {item} |
+"""
+
+
+class TestOneOwnerPerWeek:
+    @pytest.fixture
+    def vault(self, tmp_vault, tmp_db, monkeypatch):
+        import lib.shopping_list_generator as slg
+        recipes = tmp_vault / "Recipes"
+        plans = tmp_vault / "Meal Plans"
+        recipes.mkdir(parents=True)
+        plans.mkdir(parents=True)
+        for name, servings, cal, p, c, f, item in (
+                ("Oats", 1, 300, 20, 40, 8, "rolled oats"),
+                ("Stew", 4, 500, 30, 40, 20, "beef chuck"),
+                ("Rice Bowl", 1, 600, 35, 70, 15, "jasmine rice"),
+                ("Salad", 1, 200, 10, 15, 12, "romaine")):
+            (recipes / f"{name}.md").write_text(_MIXED_RECIPE.format(
+                name=name, servings=servings, cal=cal, p=p, c=c, f=f, item=item))
+        monkeypatch.setattr(slg, "RECIPES_PATH", recipes)
+        monkeypatch.setattr(slg, "MEAL_PLANS_PATH", plans)
+        return tmp_vault
+
+    def _leftover_into_b(self, client):
+        """The Stew cook in week A, one serving placed on B's Tue lunch."""
+        stew = _create_cook(client, recipe="Stew", week=WEEK_A, scale=1.0,
+                            servings_produced=4.0, date="2026-12-08",
+                            meal="dinner").get_json()
+        resp = client.post("/api/placements", json={
+            "cook_id": stew["id"], "destination": "slot",
+            "date": TUE_B, "meal": "lunch", "count": 1})
+        assert resp.status_code == 201
+        return stew, resp.get_json()
+
+    def _mixed_week_b(self, client, vault):
+        """The state the old grid save produced: the leftover is both a ledger
+        placement and a plain [[Stew]] line, beside two meals the ledger has
+        never seen. Written with the grid save's own renderer."""
+        from lib.meal_plan_parser import rebuild_meal_plan_markdown
+        stew, placement = self._leftover_into_b(client)
+        days = []
+        for i, day in enumerate(("Monday", "Tuesday", "Wednesday", "Thursday",
+                                 "Friday", "Saturday", "Sunday")):
+            entry = {"day": day, "date": f"2026-12-{14 + i}"}
+            if day == "Tuesday":
+                entry.update(breakfast={"name": "Oats", "servings": 1},
+                             lunch={"name": "Stew", "servings": 1},
+                             dinner={"name": "Rice Bowl", "servings": 1})
+            days.append(entry)
+        plan = vault / "Meal Plans" / f"{WEEK_B}.md"
+        plan.write_text(rebuild_meal_plan_markdown(WEEK_B, days), encoding="utf-8")
+        return stew, placement, plan
+
+    def _backups(self, vault, week=WEEK_B):
+        return sorted((vault / "Meal Plans" / ".history").glob(f"{week}_*.md"))
+
+    def _day(self, vault, iso):
+        from lib import day_summary
+        day = day_summary.for_week(WEEK_B, vault / "Recipes", vault)["days"][iso]
+        t = day["totals"]
+        return (t["calories"], t["protein"], t["carbs"], t["fat"])
+
+    # B: the markdown PUT is refused on a placements-only week
+
+    def test_put_409_on_a_week_with_only_a_placed_leftover(self, client, vault):
+        self._leftover_into_b(client)
+        plan = vault / "Meal Plans" / f"{WEEK_B}.md"
+        before = plan.read_text(encoding="utf-8")
+        assert "[[Stew]] (leftover x1)" in before
+        resp = client.put(f"/api/meal-plan/{WEEK_B}", json={"week": WEEK_B, "days": []})
+        assert resp.status_code == 409
+        body = resp.get_json()
+        assert body["error"] == "week is ledger-managed"
+        assert "leftover" in body["detail"]
+        assert plan.read_text(encoding="utf-8") == before
+
+    # C: no wipe of markdown meals the ledger has never seen
+
+    def test_deleting_the_placement_keeps_week_b_markdown_meals(self, client, vault):
+        _, placement, plan = self._mixed_week_b(client, vault)
+        mixed = plan.read_text(encoding="utf-8")
+        resp = client.delete(f"/api/placements/{placement['id']}")
+        assert resp.status_code == 200
+        names = sorted(c["recipe"] for c in serving_ledger.cooks_for_week(WEEK_B))
+        assert names == ["Oats", "Rice Bowl"]          # imported; Stew not
+        text = plan.read_text(encoding="utf-8")
+        assert "[[Oats]] x1" in text and "[[Rice Bowl]] x1" in text
+        assert "[[Stew]]" not in text                  # the leftover is gone
+        assert any(b.read_text(encoding="utf-8") == mixed for b in self._backups(vault))
+
+    def test_deleting_the_source_cook_keeps_week_b_markdown_meals(self, client, vault):
+        stew, _, plan = self._mixed_week_b(client, vault)
+        mixed = plan.read_text(encoding="utf-8")
+        resp = client.delete(f"/api/cooks/{stew['id']}")
+        assert resp.status_code == 200
+        names = sorted(c["recipe"] for c in serving_ledger.cooks_for_week(WEEK_B))
+        assert names == ["Oats", "Rice Bowl"]
+        text = plan.read_text(encoding="utf-8")
+        assert "[[Oats]] x1" in text and "[[Rice Bowl]] x1" in text
+        assert "[[Stew]]" not in text
+        assert any(b.read_text(encoding="utf-8") == mixed for b in self._backups(vault))
+
+    def test_moving_the_leftover_to_the_freezer_keeps_and_regenerates_week_b(
+            self, client, vault):
+        _, placement, plan = self._mixed_week_b(client, vault)
+        mixed = plan.read_text(encoding="utf-8")
+        resp = client.post(f"/api/placements/{placement['id']}/move", json={
+            "count": 1, "destination": "freezer"})
+        assert resp.status_code == 200
+        names = sorted(c["recipe"] for c in serving_ledger.cooks_for_week(WEEK_B))
+        assert names == ["Oats", "Rice Bowl"]
+        text = plan.read_text(encoding="utf-8")
+        assert "[[Oats]] x1" in text and "[[Rice Bowl]] x1" in text
+        assert "[[Stew]]" not in text                  # not left stale either
+        assert any(b.read_text(encoding="utf-8") == mixed for b in self._backups(vault))
+
+    def test_a_placements_only_delete_with_no_markdown_meals_still_clears(
+            self, client, vault):
+        """The ordinary case is unchanged: B holds only the rendered leftover
+        line, so removing the leftover leaves an empty week view."""
+        _, placement = self._leftover_into_b(client)
+        plan = vault / "Meal Plans" / f"{WEEK_B}.md"
+        assert client.delete(f"/api/placements/{placement['id']}").status_code == 200
+        assert "[[" not in plan.read_text(encoding="utf-8")
+        assert serving_ledger.cooks_for_week(WEEK_B) == []
+
+    # D + E: a mixed week heals on its next ledger write, totals unchanged
+
+    def test_a_mixed_week_heals_on_the_next_cook_without_double_counting(
+            self, client, vault):
+        import lib.shopping_list_generator as slg
+        self._mixed_week_b(client, vault)
+        # Before (read-side safety net, day_summary.week_parts): Tue =
+        #   Oats 300/20/40/8 + Stew once (placed) 500/30/40/20
+        #   + Rice Bowl 600/35/70/15 = 1400 / 85 / 150 / 43
+        assert self._day(vault, TUE_B) == (1400, 85, 150, 43)
+
+        resp = _create_cook(client, recipe="Salad", week=WEEK_B, scale=1.0,
+                            servings_produced=1.0, date=WED_B, meal="dinner")
+        assert resp.status_code == 201
+
+        cooks = serving_ledger.cooks_for_week(WEEK_B)
+        assert sorted(c["recipe"] for c in cooks) == ["Oats", "Rice Bowl", "Salad"]
+        # After: B is ledger-only. Tue = Oats x1 + Stew placement x1 + Rice Bowl
+        #   x1 = 1400 / 85 / 150 / 43 again. (Importing the plain [[Stew]] line as
+        #   a cook placed its whole batch of 4 there: +2000 kcal, 3400 / 205 / 310 / 103.)
+        assert self._day(vault, TUE_B) == (1400, 85, 150, 43)
+        # Wed = Salad x1 = 200 / 10 / 15 / 12
+        assert self._day(vault, WED_B) == (200, 10, 15, 12)
+
+        items = " | ".join(slg.generate_shopping_list(WEEK_B)["items"])
+        assert "rolled oats" in items and "jasmine rice" in items and "romaine" in items
+        assert "beef chuck" not in items               # Stew is week A's to buy
+
+    def test_moving_a_plain_leftover_to_the_freezer_regenerates_week_b(
+            self, client, vault):
+        """The whole placement leaves B ("from" is None): B's view used to keep
+        the leftover line, stale."""
+        _, placement = self._leftover_into_b(client)
+        plan = vault / "Meal Plans" / f"{WEEK_B}.md"
+        assert "[[Stew]] (leftover x1)" in plan.read_text(encoding="utf-8")
+        resp = client.post(f"/api/placements/{placement['id']}/move", json={
+            "count": 1, "destination": "freezer"})
+        assert resp.status_code == 200
+        assert "[[" not in plan.read_text(encoding="utf-8")
+
+    def test_a_regen_without_the_import_hook_leaves_the_file_alone(self, client, vault):
+        """The safety net under every route: one that forgets the hook gets a
+        stale file, never a wiped one."""
+        import api_server
+        _, placement, plan = self._mixed_week_b(client, vault)
+        mixed = plan.read_text(encoding="utf-8")
+        serving_ledger.delete_placement(placement["id"])
+        with app.test_request_context():
+            api_server._regen_weeks(WEEK_B)
+        assert plan.read_text(encoding="utf-8") == mixed
+
+    # A: the board carries what a leftover chip needs
+
+    def test_the_board_lists_leftovers_from_other_weeks(self, client, vault):
+        stew, placement = self._leftover_into_b(client)
+        board = client.get(f"/api/week-board/{WEEK_B}").get_json()
+        assert board["cooks"] == []
+        assert board["foreign_placements"] == [{
+            "id": placement["id"], "cook_id": stew["id"], "recipe": "Stew",
+            "date": TUE_B, "meal": "lunch", "count": 1.0}]
+        # The cook's own week does not list its own servings as foreign.
+        assert client.get(f"/api/week-board/{WEEK_A}").get_json()["foreign_placements"] == []
+
+
+class TestFixRound1(TestOneOwnerPerWeek):
+    """Review round 1. Same fixture as TestOneOwnerPerWeek (its tests run again
+    here too, harmlessly). Hand-computed per-serving numbers are in its header."""
+
+    def _remove_stew_by_command(self, client, monkeypatch):
+        import api_server
+        from datetime import date
+        monkeypatch.setattr(api_server, "_command_today", lambda: date(2026, 12, 9))
+        monkeypatch.setenv("KITCHENOS_NO_LLM", "1")
+        body = client.post("/api/command", json={
+            "text": "take the stew off tuesday",
+            "context": {"screen": "planner", "week": WEEK_A}}).get_json()
+        if body["status"] == "confirm":
+            body = client.post(f"/api/command/{body['command_id']}/answer",
+                               json={"confirm": True}).get_json()
+        assert body["status"] == "done", body
+        assert [a["type"] for a in body["actions"]] == ["remove_cook"]
+        return body
+
+    # 1: the command bar's remove regenerates (and first imports) the leftover's week
+
+    def test_command_remove_cook_clears_the_leftover_week(self, client, vault, monkeypatch):
+        import lib.shopping_list_generator as slg
+        self._leftover_into_b(client)
+        self._remove_stew_by_command(client, monkeypatch)
+        plan = vault / "Meal Plans" / f"{WEEK_B}.md"
+        assert "[[Stew]]" not in plan.read_text(encoding="utf-8")
+        from lib import day_summary
+        # B had only the Stew leftover: Tue is now unplanned (not a phantom 500 kcal)
+        tue = day_summary.for_week(WEEK_B, vault / "Recipes", vault)["days"][TUE_B]
+        assert tue["planned"] is False
+        result = slg.generate_shopping_list(WEEK_B)
+        assert "beef chuck" not in " | ".join(result.get("items") or [])
+
+    def test_command_remove_cook_imports_a_mixed_leftover_week_first(
+            self, client, vault, monkeypatch):
+        self._mixed_week_b(client, vault)
+        self._remove_stew_by_command(client, monkeypatch)
+        names = sorted(c["recipe"] for c in serving_ledger.cooks_for_week(WEEK_B))
+        assert names == ["Oats", "Rice Bowl"]          # Stew not imported
+        # Tue = Oats 300/20/40/8 + Rice Bowl 600/35/70/15 = 900 / 55 / 110 / 23
+        # (before the fix the plain [[Stew]] line stayed: 1400; and the next write
+        #  imported it at its whole batch of 4: 300 + 2000 + 600 = 2900)
+        assert self._day(vault, TUE_B) == (900, 55, 110, 23)
+        _create_cook(client, recipe="Salad", week=WEEK_B, scale=1.0,
+                     servings_produced=1.0, date=WED_B, meal="dinner")
+        assert self._day(vault, TUE_B) == (900, 55, 110, 23)
+
+    # 2: a mixed week shows its unimported meals; Convert imports them
+
+    def test_the_board_lists_unimported_meals_of_a_mixed_week(self, client, vault):
+        self._mixed_week_b(client, vault)
+        board = client.get(f"/api/week-board/{WEEK_B}").get_json()
+        assert board["unimported_meals"] == [
+            {"date": TUE_B, "meal": "breakfast", "name": "Oats", "kind": "recipe", "servings": 1.0,
+             "carried_over": True},
+            {"date": TUE_B, "meal": "dinner", "name": "Rice Bowl", "kind": "recipe", "servings": 1.0,
+             "carried_over": True},
+        ]                                               # the written-back Stew is the chip
+
+    def test_no_unimported_meals_on_ordinary_weeks(self, client, vault):
+        self._leftover_into_b(client)                   # B: only the rendered leftover line
+        assert client.get(f"/api/week-board/{WEEK_B}").get_json()["unimported_meals"] == []
+        assert client.get(f"/api/week-board/{WEEK_A}").get_json()["unimported_meals"] == []
+
+    def test_convert_imports_the_week_and_reports_it(self, client, vault):
+        _, _, plan = self._mixed_week_b(client, vault)
+        resp = client.post(f"/api/week-board/{WEEK_B}/convert")
+        assert resp.status_code == 200
+        assert resp.get_json()["converted_weeks"] == [WEEK_B]
+        names = sorted(c["recipe"] for c in serving_ledger.cooks_for_week(WEEK_B))
+        assert names == ["Oats", "Rice Bowl"]
+        assert client.get(f"/api/week-board/{WEEK_B}").get_json()["unimported_meals"] == []
+        text = plan.read_text(encoding="utf-8")
+        assert "[[Oats]] x1" in text and "[[Stew]] (leftover x1)" in text
+        # Tue unchanged by the conversion: 1400 / 85 / 150 / 43
+        assert self._day(vault, TUE_B) == (1400, 85, 150, 43)
+
+    def test_convert_on_a_week_with_nothing_to_convert_converts_nothing(self, client, vault):
+        self._leftover_into_b(client)
+        resp = client.post(f"/api/week-board/{WEEK_B}/convert")
+        assert resp.status_code == 200 and resp.get_json()["converted_weeks"] == []
+
+    # 3: a ledger week's mirror is never left stale
+
+    def test_a_cook_move_rewrites_a_hand_edited_mirror(self, client, vault):
+        salad = _create_cook(client, recipe="Salad", week=WEEK_B, scale=1.0,
+                             servings_produced=1.0, date=WED_B, meal="dinner").get_json()
+        plan = vault / "Meal Plans" / f"{WEEK_B}.md"
+        edited = plan.read_text(encoding="utf-8").replace(
+            "## Tuesday (Dec 15)\n### Breakfast\n", "## Tuesday (Dec 15)\n### Breakfast\n[[Oats]]\n")
+        assert "[[Oats]]" in edited
+        plan.write_text(edited, encoding="utf-8")
+        resp = client.post(f"/api/cooks/{salad['id']}/move",
+                           json={"date": "2026-12-17", "meal": "dinner"})
+        assert resp.status_code == 200
+        text = plan.read_text(encoding="utf-8")
+        thursday = text.split("## Thursday")[1].split("## Friday")[0]
+        assert "[[Salad]] x1" in thursday and "[[Oats]]" not in text
+        assert any(b.read_text(encoding="utf-8") == edited for b in self._backups(vault))
+
+    # 5: a conversion is reported
+
+    def test_a_delete_that_converts_says_so(self, client, vault):
+        _, placement, _ = self._mixed_week_b(client, vault)
+        resp = client.delete(f"/api/placements/{placement['id']}")
+        assert resp.get_json()["converted_weeks"] == [WEEK_B]
+        assert resp.headers["X-KitchenOS-Converted-Weeks"] == WEEK_B
+        assert "old format" in resp.get_json()["converted_message"]
+
+    def test_a_write_that_converts_nothing_does_not_say_so(self, client, vault):
+        _, placement = self._leftover_into_b(client)
+        resp = client.delete(f"/api/placements/{placement['id']}")
+        assert "converted_weeks" not in resp.get_json()
+        assert "X-KitchenOS-Converted-Weeks" not in resp.headers
+
+    # minor: one snapshot per week per request
+
+    def test_one_backup_per_week_per_request(self, client, vault):
+        _, placement, _ = self._mixed_week_b(client, vault)
+        client.delete(f"/api/placements/{placement['id']}")
+        assert len(self._backups(vault)) == 1
+
+
+class TestFixRound2(TestOneOwnerPerWeek):
+    """Review round 2. Same fixture and per-serving numbers as TestOneOwnerPerWeek."""
+
+    def _two_in_tue_dinner(self, client, vault):
+        """The mixed week, with Tue dinner holding [[Rice Bowl]] and [[Salad]]."""
+        stew, placement, plan = self._mixed_week_b(client, vault)
+        lines = plan.read_text(encoding="utf-8").splitlines()
+        i = next(n for n, line in enumerate(lines) if "[[Rice Bowl]]" in line)
+        lines.insert(i + 1, "[[Salad]]")
+        plan.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return stew, placement, plan
+
+    def _no_bg(self, monkeypatch):
+        import api_server
+        queued = []
+        monkeypatch.setattr(api_server, "_precompute_tasks_async", lambda wk: queued.append(wk))
+        monkeypatch.setattr(api_server, "_sync_shopping_list_async", lambda wk: queued.append(wk))
+        return queued
+
+    # 1: an unreadable or unrenderable plan file never fails a write, never is wiped
+
+    def _unreadable_read(self, monkeypatch, path):
+        import pathlib
+        real = pathlib.Path.read_text
+
+        def read_text(self, *a, **kw):
+            if self == path:
+                raise OSError("simulated unreadable file")
+            return real(self, *a, **kw)
+        monkeypatch.setattr(pathlib.Path, "read_text", read_text)
+
+    def test_an_unreadable_plan_file_does_not_fail_a_delete(self, client, vault, monkeypatch):
+        _, placement, plan = self._mixed_week_b(client, vault)
+        before = plan.read_bytes()
+        self._unreadable_read(monkeypatch, plan)
+        resp = client.delete(f"/api/placements/{placement['id']}")
+        assert resp.status_code == 200, resp.get_json()
+        assert plan.read_bytes() == before
+
+    def test_a_plan_path_that_is_a_directory_does_not_fail_a_delete(self, client, vault):
+        _, placement = self._leftover_into_b(client)
+        plan = vault / "Meal Plans" / f"{WEEK_B}.md"
+        plan.unlink()
+        plan.mkdir()
+        resp = client.delete(f"/api/placements/{placement['id']}")
+        assert resp.status_code == 200, resp.get_json()
+        assert plan.is_dir()
+
+    def test_an_invalid_utf8_plan_file_does_not_fail_a_delete(self, client, vault):
+        _, placement = self._leftover_into_b(client)
+        plan = vault / "Meal Plans" / f"{WEEK_B}.md"
+        raw = b"# Meal Plan\n## Tuesday (Dec 15)\n### Dinner\n[[Rice Bowl]] \xff\xfe\n"
+        plan.write_bytes(raw)
+        resp = client.delete(f"/api/placements/{placement['id']}")
+        assert resp.status_code == 200, resp.get_json()
+        assert plan.read_bytes() == raw
+
+    def test_a_failed_render_does_not_fail_a_delete(self, client, vault, monkeypatch):
+        from lib import week_view
+        _, placement, plan = self._mixed_week_b(client, vault)
+        before = plan.read_bytes()
+
+        def boom(*a, **kw):
+            raise RuntimeError("simulated render failure")
+        monkeypatch.setattr(week_view, "render_week_markdown", boom)
+        resp = client.delete(f"/api/placements/{placement['id']}")
+        assert resp.status_code == 200, resp.get_json()
+        assert plan.read_bytes() == before
+
+    def test_a_write_in_another_week_is_not_failed_by_an_unreadable_b(
+            self, client, vault, monkeypatch):
+        stew, _, plan = self._mixed_week_b(client, vault)
+        self._unreadable_read(monkeypatch, plan)
+        before = plan.read_bytes()
+        resp = client.delete(f"/api/cooks/{stew['id']}")      # A's cook, B's leftover
+        assert resp.status_code == 200, resp.get_json()
+        assert plan.read_bytes() == before
+
+    # 2: Convert validates the week and the file
+
+    @pytest.mark.parametrize("week", ["2026-W00", "2026-W54", "2026-W99", "2025-W53"])
+    def test_convert_refuses_a_week_that_does_not_exist(self, client, vault, monkeypatch, week):
+        queued = self._no_bg(monkeypatch)
+        resp = client.post(f"/api/week-board/{week}/convert")
+        assert resp.status_code == 400
+        assert "week" in resp.get_json()["error"].lower()
+        assert queued == []
+        assert not (vault / "Meal Plans" / f"{week}.md").exists()
+
+    def test_convert_accepts_week_53_of_a_long_year(self, client, vault, monkeypatch):
+        self._no_bg(monkeypatch)
+        assert client.post("/api/week-board/2026-W53/convert").status_code == 200
+
+    def test_convert_of_an_unreadable_file_is_a_400(self, client, vault, monkeypatch):
+        _, _, plan = self._mixed_week_b(client, vault)
+        before = plan.read_bytes()
+        queued = self._no_bg(monkeypatch)
+        self._unreadable_read(monkeypatch, plan)
+        resp = client.post(f"/api/week-board/{WEEK_B}/convert")
+        assert resp.status_code == 400
+        assert "could not be read" in resp.get_json()["error"]
+        assert queued == [] and plan.read_bytes() == before
+
+    # 3: a second entry in a slot is not imported, and every report says so
+
+    def test_board_lists_every_entry_and_marks_the_one_convert_drops(self, client, vault):
+        self._two_in_tue_dinner(client, vault)
+        board = client.get(f"/api/week-board/{WEEK_B}").get_json()
+        assert board["unimported_meals"] == [
+            {"date": TUE_B, "meal": "breakfast", "name": "Oats", "kind": "recipe",
+             "servings": 1.0, "carried_over": True},
+            {"date": TUE_B, "meal": "dinner", "name": "Rice Bowl", "kind": "recipe",
+             "servings": 1.0, "carried_over": True},
+            {"date": TUE_B, "meal": "dinner", "name": "Salad", "kind": "recipe",
+             "servings": 1.0, "carried_over": False},
+        ]
+
+    def test_convert_names_the_meal_it_did_not_carry_over(self, client, vault):
+        self._two_in_tue_dinner(client, vault)
+        # Before: Tue = Oats 300 + Stew 500 + Rice Bowl 600 + Salad 200 = 1600 kcal
+        assert self._day(vault, TUE_B)[0] == 1600
+        resp = client.post(f"/api/week-board/{WEEK_B}/convert")
+        body = resp.get_json()
+        assert body["converted_weeks"] == [WEEK_B]
+        assert body["skipped_meals"] == [
+            {"week": WEEK_B, "date": TUE_B, "meal": "dinner", "name": "Salad"}]
+        assert "Salad" in body["converted_message"]
+        assert "history" in body["converted_message"]
+        from urllib.parse import unquote
+        assert "Salad" in unquote(resp.headers["X-KitchenOS-Converted-Message"])
+        names = sorted(c["recipe"] for c in serving_ledger.cooks_for_week(WEEK_B))
+        assert names == ["Oats", "Rice Bowl"]                    # the import rule is unchanged
+        # After: Tue = 300 + 500 + 600 = 1400 (Salad's 200 is the one named as dropped)
+        assert self._day(vault, TUE_B)[0] == 1400
+        assert any("[[Salad]]" in b.read_text(encoding="utf-8") for b in self._backups(vault))
+
+    def test_a_delete_that_converts_names_the_dropped_meal(self, client, vault):
+        _, placement, _ = self._two_in_tue_dinner(client, vault)
+        body = client.delete(f"/api/placements/{placement['id']}").get_json()
+        assert body["skipped_meals"] == [
+            {"week": WEEK_B, "date": TUE_B, "meal": "dinner", "name": "Salad"}]
+        assert "Salad" in body["converted_message"]
+
+    # 5: the command undo is sensitive to the leftover week's regen
+
+    def test_command_remove_and_undo_rewrite_the_leftover_week(self, client, vault, monkeypatch):
+        from lib import day_summary
+        self._leftover_into_b(client)
+        plan = vault / "Meal Plans" / f"{WEEK_B}.md"
+        assert "[[Stew]] (leftover x1)" in plan.read_text(encoding="utf-8")
+        # Before: Tue = one Stew serving = 500 / 30 / 40 / 20
+        assert self._day(vault, TUE_B) == (500, 30, 40, 20)
+        body = TestFixRound1._remove_stew_by_command(self, client, monkeypatch)
+        assert "[[Stew]]" not in plan.read_text(encoding="utf-8")
+        tue = day_summary.for_week(WEEK_B, vault / "Recipes", vault)["days"][TUE_B]
+        assert tue["planned"] is False
+        assert client.post(f"/api/command/{body['command_id']}/undo").get_json() == {"status": "undone"}
+        assert "[[Stew]] (leftover x1)" in plan.read_text(encoding="utf-8")
+        assert self._day(vault, TUE_B) == (500, 30, 40, 20)
+
+
+class TestFixRound3(TestFixRound2):
+    """Review round 3."""
+
+    BAD = b"# Meal Plan\n## Tuesday (Dec 15)\n### Dinner\n[[Rice Bowl]] \xff\xfe\n"
+
+    # 1: a ledger week's mirror that cannot be decoded or read is regenerated
+
+    def test_an_own_cook_week_with_a_corrupt_mirror_is_regenerated(self, client, vault):
+        _create_cook(client, recipe="Salad", week=WEEK_B, scale=1.0,
+                     servings_produced=1.0, date=WED_B, meal="dinner")
+        plan = vault / "Meal Plans" / f"{WEEK_B}.md"
+        plan.write_bytes(self.BAD)
+        _create_cook(client, recipe="Oats", week=WEEK_B, scale=1.0,
+                     servings_produced=1.0, date=TUE_B, meal="breakfast")
+        text = plan.read_bytes().decode("utf-8")              # a valid mirror again
+        assert "[[Salad]] x1" in text and "[[Oats]] x1" in text
+        assert any(b.read_bytes() == self.BAD for b in self._backups(vault))
+
+    def test_an_own_cook_week_whose_mirror_cannot_be_read_is_regenerated(
+            self, client, vault, monkeypatch):
+        from lib import backup
+        _create_cook(client, recipe="Salad", week=WEEK_B, scale=1.0,
+                     servings_produced=1.0, date=WED_B, meal="dinner")
+        plan = vault / "Meal Plans" / f"{WEEK_B}.md"
+        plan.write_bytes(self.BAD)
+        self._unreadable_read(monkeypatch, plan)
+
+        def no_backup(path):
+            raise OSError("simulated: cannot copy")
+        monkeypatch.setattr(backup, "create_backup", no_backup)
+        resp = _create_cook(client, recipe="Oats", week=WEEK_B, scale=1.0,
+                            servings_produced=1.0, date=TUE_B, meal="breakfast")
+        assert resp.status_code == 201
+        assert "[[Oats]] x1" in plan.read_bytes().decode("utf-8")
+
+    def test_a_failed_mirror_write_does_not_fail_the_request(self, client, vault, monkeypatch):
+        import pathlib
+        _create_cook(client, recipe="Salad", week=WEEK_B, scale=1.0,
+                     servings_produced=1.0, date=WED_B, meal="dinner")
+        plan = vault / "Meal Plans" / f"{WEEK_B}.md"
+        plan.write_bytes(self.BAD)
+        real = pathlib.Path.write_text
+
+        def write_text(self, *a, **kw):
+            if self == plan:
+                raise OSError("simulated: read-only file")
+            return real(self, *a, **kw)
+        monkeypatch.setattr(pathlib.Path, "write_text", write_text)
+        resp = _create_cook(client, recipe="Oats", week=WEEK_B, scale=1.0,
+                            servings_produced=1.0, date=TUE_B, meal="breakfast")
+        assert resp.status_code == 201
+
+    def test_a_week_without_own_cooks_keeps_its_corrupt_file(self, client, vault):
+        _, placement = self._leftover_into_b(client)
+        plan = vault / "Meal Plans" / f"{WEEK_B}.md"
+        plan.write_bytes(self.BAD)
+        client.patch(f"/api/placements/{placement['id']}", json={"count": 1})
+        client.delete(f"/api/placements/{placement['id']}")
+        assert plan.read_bytes() == self.BAD
+
+    # 2: the conversion header is capped
+
+    def test_the_converted_message_header_is_capped(self, client, vault):
+        from urllib.parse import unquote
+        _, placement, plan = self._mixed_week_b(client, vault)
+        lines = plan.read_text(encoding="utf-8").splitlines()
+        i = next(n for n, line in enumerate(lines) if "[[Rice Bowl]]" in line)
+        extra = [f"[[Crème brûlée façon grand-mère numéro {n} — été]]" for n in range(60)]
+        lines[i + 1:i + 1] = extra
+        plan.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        resp = client.delete(f"/api/placements/{placement['id']}")
+        header = resp.headers["X-KitchenOS-Converted-Message"]
+        assert len(header) <= 1024
+        decoded = unquote(header, errors="strict")
+        assert decoded.endswith("…")
+        assert len(resp.get_json()["skipped_meals"]) == 60   # the body keeps everything
+        assert "numéro 59" in resp.get_json()["converted_message"]
+
+    def test_capping_never_cuts_an_escape(self):
+        import api_server
+        from urllib.parse import unquote
+        for n in range(1, 400):
+            message = "é" * n + "€" * n + "x" * n
+            header = api_server._header_message(message)
+            assert len(header) <= 1024
+            assert unquote(header, errors="strict").rstrip("…") in message
+
+    # also: import-legacy validates the week like Convert
+
+    @pytest.mark.parametrize("week", ["2026-W00", "2026-W54", "2025-W53"])
+    def test_import_legacy_refuses_a_week_that_does_not_exist(self, client, vault, week):
+        assert client.post(f"/api/week-board/{week}/import-legacy").status_code == 400

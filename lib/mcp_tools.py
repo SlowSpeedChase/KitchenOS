@@ -472,6 +472,16 @@ def week_board(week: str) -> dict:
         return {"error": f"API request failed: {e}"}
 
 
+def _api_error(data: dict, status: int) -> dict:
+    """An error reply that keeps the conversion report: a write can convert a
+    week (the import hook runs first) and still fail afterwards."""
+    out = {"error": data.get("error") or f"HTTP {status}"}
+    for key in ("converted_weeks", "converted_message", "skipped_meals"):
+        if key in data:
+            out[key] = data[key]
+    return out
+
+
 def plan_cook(recipe: str, date: str, meal: str, servings_produced=None, notes=None) -> dict:
     body = {"recipe": recipe, "week": _iso_week(date), "date": date, "meal": meal, "scale": 1.0,
             "initial_placement_count": 1.0}
@@ -485,7 +495,7 @@ def plan_cook(recipe: str, date: str, meal: str, servings_produced=None, notes=N
     except (requests.exceptions.RequestException, ValueError) as e:
         return {"error": f"API request failed: {e}"}
     if r.status_code >= 400 or "error" in data:
-        return {"error": data.get("error") or f"HTTP {r.status_code}"}
+        return _api_error(data, r.status_code)
     data["_duplicate"] = r.status_code == 200
     return data
 
@@ -498,7 +508,7 @@ def place_leftover(cook_id: int, date: str, meal: str, count: float = 1.0) -> di
     except (requests.exceptions.RequestException, ValueError) as e:
         return {"error": f"API request failed: {e}"}
     if r.status_code >= 400 or "error" in data:
-        return {"error": data.get("error") or f"HTTP {r.status_code}"}
+        return _api_error(data, r.status_code)
     return data
 
 
@@ -508,7 +518,7 @@ def delete_cook(cook_id: int) -> dict:
         data = r.json()
     except (requests.exceptions.RequestException, ValueError) as e:
         return {"error": f"API request failed: {e}"}
-    return data if r.status_code < 400 else {"error": data.get("error") or f"HTTP {r.status_code}"}
+    return data if r.status_code < 400 else _api_error(data, r.status_code)
 
 
 def delete_placement(placement_id: int) -> dict:
@@ -517,4 +527,4 @@ def delete_placement(placement_id: int) -> dict:
         data = r.json() if r.content else {}
     except (requests.exceptions.RequestException, ValueError) as e:
         return {"error": f"API request failed: {e}"}
-    return data if r.status_code < 400 else {"error": data.get("error") or f"HTTP {r.status_code}"}
+    return data if r.status_code < 400 else _api_error(data, r.status_code)

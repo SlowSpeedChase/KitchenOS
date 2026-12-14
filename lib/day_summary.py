@@ -21,7 +21,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Optional
 
-from lib import macro_targets, nutrition_quality, serving_ledger
+from lib import macro_targets, nutrition_quality, serving_ledger, stored_twice
 
 logger = logging.getLogger(__name__)
 
@@ -119,16 +119,13 @@ def _markdown_days(week: str, wanted: set, vault_path: Path, recipes_dir: Path,
     placement the ledger part already counts, so it is skipped (the rule
     ``week_view.import_legacy_week`` uses for the same reason).
 
-    ``placed``: how many ledger placements sit at each ``(date, slot, recipe)``
-    of this week (only when the ledger part is counted too; recipe through
-    ``_same_recipe``). A plain ``[[X]]`` recipe entry with the same date, slot
-    and name is that placement written back as a link (the legacy grid save
-    drops the ``(leftover`` marker), so ONE such line per placement is skipped
-    and the placement's servings count; a further ``[[X]]`` line in the slot
-    is a real extra serving and is counted. Judgment call: if the line says ``x2`` and
-    the placement holds 1, the placement still wins, because the ledger is
-    where servings are tracked. A ``[[Meal: P]]`` entry is never matched: it
-    stands for the whole plate, and a placement is one member's cook.
+    ``placed``: ``stored_twice.placed`` of this week's placements (only when
+    the ledger part is counted too). A plain ``[[X]]`` line that is a placement
+    written back (the legacy grid save dropped the ``(leftover`` marker) is
+    skipped by ``stored_twice.drop_written_back`` — the one rule, shared with
+    ``week_view.import_legacy_week`` — and the placement's servings count.
+    Judgment call: if the line says ``x2`` and the placement holds 1, the
+    placement still wins, because the ledger is where servings are tracked.
     """
     from lib.meal_plan_parser import flatten_to_recipes, parse_meal_plan
 
@@ -144,13 +141,7 @@ def _markdown_days(week: str, wanted: set, vault_path: Path, recipes_dir: Path,
             continue
         acc = _acc()
         for slot in SLOTS:
-            kept = []
-            for e in day[slot]:
-                key = (iso, slot, _same_recipe(e.name))
-                if e.kind == "recipe" and unmatched.get(key, 0) > 0:
-                    unmatched[key] -= 1      # this line is that placement written back
-                    continue
-                kept.append(e)
+            kept = stored_twice.drop_written_back(day[slot], iso, slot, unmatched)
             entries = flatten_to_recipes(kept, meals_dir=vault_path / "Meals")
             if entries:
                 acc["slots"].add(slot)
@@ -175,25 +166,25 @@ def week_parts(week: str, plans_dir: Path) -> tuple[bool, bool]:
       only. Its markdown file is the ledger's generated view; reading it too
       would count every meal twice.
     - no cooks of its own, plan file exists: the markdown, plus the ledger
-      when servings from other weeks' cooks are placed on its dates. That is
-      the week the planner draws from markdown (``board.cooks`` is empty), so
-      dropping its markdown meals because a leftover landed there would print
-      a smaller day than the one on screen.
+      when servings from other weeks' cooks are placed on its dates. With a
+      placement this is the old "mixed" week, which the app no longer creates
+      (the grid PUT 409s once a leftover lands) and which heals on its next
+      ledger write; until then this safety net still counts its markdown meals.
     - no cooks, no plan file: the ledger when it has placements there.
     - nothing: neither (not planned).
 
-    "Its own cooks" is ``_has_own_cooks``: by ``cooks.week`` OR ``cooks.date``.
+    "Its own cooks" is ``has_own_cooks``: by ``cooks.week`` OR ``cooks.date``.
 
     This is deliberately not ``serving_ledger.week_owner`` (one owner per week,
     which the shopping list keeps): a day total has to add both halves.
     """
-    if _has_own_cooks(week):
+    if has_own_cooks(week):
         return False, True
     has_plan = (Path(plans_dir) / f"{week}.md").exists()
     return has_plan, bool(serving_ledger.placements_for_week(week))
 
 
-def _has_own_cooks(week: str) -> bool:
+def has_own_cooks(week: str) -> bool:
     """Whether any cook belongs to ``week``: its ``week`` column is this week, OR
     its ``date`` (ISO ``YYYY-MM-DD``, validated on write) falls inside it.
 
@@ -211,12 +202,6 @@ def _has_own_cooks(week: str) -> bool:
             (week, *dates)).fetchone() is not None
     finally:
         conn.close()
-
-
-def _same_recipe(name: str) -> str:
-    """The recipe identity a placement and a ``[[link]]`` are compared on:
-    case-insensitive, surrounding whitespace ignored, nothing fuzzier."""
-    return str(name).strip().casefold()
 
 
 def _merge(into: dict, more: dict) -> dict:
@@ -328,8 +313,7 @@ def for_dates(dates: list[date], vault_path: Path, recipes_dir: Path) -> dict:
             markdown, ledger = week_parts(week, vault_path / "Meal Plans")
             placed: Counter = Counter()
             if markdown and ledger:
-                placed = Counter((p["date"], p["meal"], _same_recipe(p["recipe"]))
-                                 for p in serving_ledger.placements_for_week(week))
+                placed = stored_twice.placed(serving_ledger.placements_for_week(week))
             week_accs = (_markdown_days(week, wanted, vault_path, recipes_dir, cache,
                                         drop_leftover_lines=ledger, placed=placed)
                          if markdown else {})

@@ -106,7 +106,8 @@ def test_emptied_plan_clears_generated_rows(vault):
     assert "atlantic salmon" in _list_text()
 
     sl.delete_cook(cook["id"])
-    week_view.write_week_markdown(WEEK)
+    # As DELETE /api/cooks/<id> does it: the import hook ran for the week first.
+    week_view.write_week_markdown(WEEK, links_imported=True)
     _sync_now()
     assert "atlantic salmon" not in _list_text()
 

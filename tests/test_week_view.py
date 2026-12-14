@@ -45,14 +45,16 @@ def test_write_week_markdown_writes_empty_skeleton_when_ledger_empties(tmp_db, t
     """When the plan file exists but the ledger just emptied (last cook
     deleted), the file becomes the clean empty skeleton — stale cards and
     [[links]] must not linger (the link-scan grocery fallback would see
-    phantom recipes)."""
+    phantom recipes). The routes reach this after the import hook ran for the
+    week (``links_imported=True``); without it the file is left alone — see
+    test_write_leaves_a_file_with_unimported_links_alone."""
     plans = tmp_vault / "Meal Plans"
     plans.mkdir(parents=True)
     stale = plans / "2026-W28.md"
     stale.write_text(
         "# Meal Plan - Week 28\n\n## Monday (Jul 6)\n### Dinner\n"
         "[[Chili]] x2\n### Notes\n", encoding="utf-8")
-    week_view.write_week_markdown("2026-W28")
+    week_view.write_week_markdown("2026-W28", links_imported=True)
     text = stale.read_text(encoding="utf-8")
     assert "[[Chili]]" not in text
     assert "Totals:" not in text, "the skeleton picked up the old file's plan as totals"
@@ -345,3 +347,168 @@ def test_an_unknown_meal_still_imports_as_a_plain_cook(tmp_db, tmp_vault):
     cooks = sl.cooks_for_week("2026-W28")
     assert [c["recipe"] for c in cooks] == ["No Such Plate"]
     assert cooks[0]["bundle_id"] is None
+
+
+# --- No wipe: a file holding meals the ledger has never seen ----------------
+#
+# write_week_markdown is the one point every regeneration goes through, so the
+# rule lives here: a plan file's real [[links]] (anything but a rendered
+# "(leftover xN)" line) are only replaced when the caller says the legacy
+# import ran for this week first (api_server._import_legacy_if_first_write).
+# Anyone else gets the file left alone.
+
+WEEK_B = "2026-W51"
+MIXED_B = ("# Meal Plan\n\n"
+           "## Tuesday (Dec 15)\n### Breakfast\n[[Oats]]\n### Lunch\n[[Stew]]\n"
+           "### Snack\n### Dinner\n[[Rice Bowl]]\n### Notes\n\n")
+
+
+def _backups(plans, week):
+    return sorted((plans / ".history").glob(f"{week}_*.md"))
+
+
+def test_write_leaves_a_file_with_unimported_links_alone(tmp_db, tmp_vault):
+    """No ledger rows, a file holding real links: not the ledger's to replace."""
+    plans = tmp_vault / "Meal Plans"
+    plans.mkdir(parents=True)
+    plan = plans / f"{WEEK_B}.md"
+    plan.write_text(MIXED_B, encoding="utf-8")
+    week_view.write_week_markdown(WEEK_B)
+    assert plan.read_text(encoding="utf-8") == MIXED_B
+
+
+def test_write_leaves_a_mixed_week_alone_when_the_import_did_not_run(tmp_db, tmp_vault):
+    """A placements-only week whose file also holds meals of its own (the state
+    the old grid save left): regenerating it without the import would replace
+    Oats and Rice Bowl with the leftover line alone."""
+    plans = tmp_vault / "Meal Plans"
+    plans.mkdir(parents=True)
+    stew = sl.create_cook(recipe="Stew", week="2026-W50", servings_produced=4.0,
+                          date="2026-12-08", meal="dinner")
+    sl.add_placement(stew["id"], "slot", 1.0, date="2026-12-15", meal="lunch")
+    plan = plans / f"{WEEK_B}.md"
+    plan.write_text(MIXED_B, encoding="utf-8")
+    week_view.write_week_markdown(WEEK_B)
+    assert plan.read_text(encoding="utf-8") == MIXED_B
+
+
+def test_write_after_the_import_replaces_and_backs_up(tmp_db, tmp_vault):
+    """With the import done (here: nothing left to import, the ledger emptied),
+    the file is replaced, and a snapshot of what held real links is taken first."""
+    plans = tmp_vault / "Meal Plans"
+    plans.mkdir(parents=True)
+    plan = plans / f"{WEEK_B}.md"
+    plan.write_text(MIXED_B, encoding="utf-8")
+    week_view.write_week_markdown(WEEK_B, links_imported=True)
+    assert "[[" not in plan.read_text(encoding="utf-8")
+    assert [b.read_text(encoding="utf-8") for b in _backups(plans, WEEK_B)] == [MIXED_B]
+
+
+def test_write_takes_no_backup_when_no_real_link_is_dropped(tmp_db, tmp_vault):
+    """The ordinary mirror rewrite (a leftover line changing) is not snapshotted."""
+    plans = tmp_vault / "Meal Plans"
+    plans.mkdir(parents=True)
+    stew = sl.create_cook(recipe="Stew", week="2026-W50", servings_produced=4.0,
+                          date="2026-12-08", meal="dinner")
+    p = sl.add_placement(stew["id"], "slot", 1.0, date="2026-12-15", meal="lunch")
+    week_view.write_week_markdown(WEEK_B)
+    sl.delete_placement(p["id"])
+    week_view.write_week_markdown(WEEK_B)
+    assert "[[" not in (plans / f"{WEEK_B}.md").read_text(encoding="utf-8")
+    assert _backups(plans, WEEK_B) == []
+
+
+# --- The import skips a leftover stored twice --------------------------------
+#
+# Recipes, servings 1 so a whole batch is one serving:
+#     Oats 300 kcal 20 p 40 c 8 f; Rice Bowl 600 / 35 / 70 / 15
+#     Stew (servings 4) 500 / 30 / 40 / 20 per serving
+
+def _recipe(recipes, name, servings, cal, p, c, f):
+    recipes.mkdir(parents=True, exist_ok=True)
+    (recipes / f"{name}.md").write_text(
+        f"---\ntitle: {name}\nservings: {servings}\nnutrition_calories: {cal}\n"
+        f"nutrition_protein: {p}\nnutrition_carbs: {c}\nnutrition_fat: {f}\n"
+        "nutrition_coverage: 0.95\n---\n", encoding="utf-8")
+
+
+@pytest.fixture
+def mixed_b(tmp_db, tmp_vault):
+    recipes = tmp_vault / "Recipes"
+    _recipe(recipes, "Oats", 1, 300, 20, 40, 8)
+    _recipe(recipes, "Stew", 4, 500, 30, 40, 20)
+    _recipe(recipes, "Rice Bowl", 1, 600, 35, 70, 15)
+    plans = tmp_vault / "Meal Plans"
+    plans.mkdir(parents=True)
+    stew = sl.create_cook(recipe="Stew", week="2026-W50", servings_produced=4.0,
+                          date="2026-12-08", meal="dinner")
+    sl.add_placement(stew["id"], "slot", 1.0, date="2026-12-15", meal="lunch")
+    (plans / f"{WEEK_B}.md").write_text(MIXED_B, encoding="utf-8")
+    return tmp_vault
+
+
+def _tuesday(vault):
+    from lib import day_summary
+    t = day_summary.for_week(WEEK_B, vault / "Recipes", vault)["days"]["2026-12-15"]["totals"]
+    return (t["calories"], t["protein"], t["carbs"], t["fat"])
+
+
+def test_import_skips_the_plain_line_of_a_placed_leftover(mixed_b):
+    # Before: markdown Oats + Rice Bowl, Stew counted once as the placement:
+    #   300+500+600 / 20+30+35 / 40+40+70 / 8+20+15 = 1400 / 85 / 150 / 43
+    assert _tuesday(mixed_b) == (1400, 85, 150, 43)
+    week_view.import_legacy_week(WEEK_B)
+    cooks = sl.cooks_for_week(WEEK_B)
+    assert sorted(c["recipe"] for c in cooks) == ["Oats", "Rice Bowl"]
+    # After: ledger only, the same three servings = 1400 / 85 / 150 / 43.
+    # (Importing [[Stew]] as a cook placed its batch of 4: 3400 / 205 / 310 / 103.)
+    assert _tuesday(mixed_b) == (1400, 85, 150, 43)
+
+
+def test_import_matches_case_and_space_insensitively(mixed_b):
+    plan = mixed_b / "Meal Plans" / f"{WEEK_B}.md"
+    plan.write_text(MIXED_B.replace("[[Stew]]", "[[ stew ]]"), encoding="utf-8")
+    week_view.import_legacy_week(WEEK_B)
+    assert sorted(c["recipe"] for c in sl.cooks_for_week(WEEK_B)) == ["Oats", "Rice Bowl"]
+
+
+def test_import_skips_one_line_per_placement_only(mixed_b):
+    """A second [[Stew]] in the slot is a real extra serving. The import keeps
+    only the first entry in a slot (a known limit), so the extra Stew is
+    imported once the written-back copy is skipped."""
+    plan = mixed_b / "Meal Plans" / f"{WEEK_B}.md"
+    plan.write_text(MIXED_B.replace("[[Stew]]", "[[Stew]]\n[[Stew]]"), encoding="utf-8")
+    week_view.import_legacy_week(WEEK_B)
+    assert sorted(c["recipe"] for c in sl.cooks_for_week(WEEK_B)) == [
+        "Oats", "Rice Bowl", "Stew"]
+
+
+def test_import_keeps_a_real_meal_behind_the_skipped_line(mixed_b):
+    plan = mixed_b / "Meal Plans" / f"{WEEK_B}.md"
+    plan.write_text(MIXED_B.replace("[[Stew]]", "[[Stew]]\n[[Oats]]"), encoding="utf-8")
+    week_view.import_legacy_week(WEEK_B)
+    lunch = [c["recipe"] for c in sl.cooks_for_week(WEEK_B) if c["meal"] == "lunch"]
+    assert lunch == ["Oats"]
+
+
+def test_import_never_matches_a_plate_to_a_members_placement(mixed_b):
+    """[[Meal: P]] is the whole plate; a placed Stew is one member's cook."""
+    (mixed_b / "Meals").mkdir()
+    (mixed_b / "Meals" / "Stew Plate.meal.md").write_text(
+        "---\ntype: meal\nname: Stew Plate\nslot: lunch\nsub_recipes:\n"
+        '  - recipe: "Stew"\n    servings: 1\n'
+        '  - recipe: "Rice Bowl"\n    servings: 1\n---\n', encoding="utf-8")
+    plan = mixed_b / "Meal Plans" / f"{WEEK_B}.md"
+    plan.write_text(MIXED_B.replace("[[Stew]]", "[[Meal: Stew Plate]]"), encoding="utf-8")
+    week_view.import_legacy_week(WEEK_B)
+    plate = [c for c in sl.cooks_for_week(WEEK_B) if c.get("bundle_name") == "Stew Plate"]
+    assert sorted(c["recipe"] for c in plate) == ["Rice Bowl", "Stew"]
+
+
+def test_import_and_day_summary_share_one_stored_twice_rule():
+    from lib import day_summary, stored_twice
+    import inspect
+    assert "stored_twice.drop_written_back" in inspect.getsource(week_view.import_legacy_week)
+    assert "stored_twice.drop_written_back" in inspect.getsource(day_summary._markdown_days)
+    assert not hasattr(day_summary, "_same_recipe"), "a second copy of the rule"
+    assert stored_twice.same_recipe("  Beef BOWL ") == "beef bowl"
