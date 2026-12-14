@@ -38,11 +38,16 @@ def _place_leftover(server, cook_id):
 
 def _cleanup(server, placement_id):
     """Week B's own cooks, then the leftover, then the file: leaves the module's
-    server as it found it."""
+    server as it found it. The file goes first: a delete runs the import hook,
+    which would turn a mixed week's markdown meals into cooks left behind."""
+    (server.vault / "Meal Plans" / f"{WEEK_B}.md").unlink(missing_ok=True)
     for cook in requests.get(server.url(f"/api/week-board/{WEEK_B}"), timeout=30).json()["cooks"]:
         requests.delete(server.url(f"/api/cooks/{cook['id']}"), timeout=30)
     if placement_id is not None:
         requests.delete(server.url(f"/api/placements/{placement_id}"), timeout=30)
+    for p in _wrap_cook(server)["placements"]:     # a binned serving still counts
+        if p["destination"] == "trash":
+            requests.delete(server.url(f"/api/placements/{p['id']}"), timeout=30)
     (server.vault / "Meal Plans" / f"{WEEK_B}.md").unlink(missing_ok=True)
 
 
@@ -185,6 +190,106 @@ def test_the_leftover_chip_moves_and_bins_on_a_board_with_no_cards(totals_server
         page.wait_for_function("!document.body.classList.contains('board-mode')", timeout=10_000)
         assert page.locator(".serving-chip").count() == 0
         assert plan_puts == []
+        assert page_errors == []
+    finally:
+        _cleanup(totals_server, None)
+
+
+def _mixed_week_b(server):
+    """B as the old grid save left it: the leftover written back as a plain
+    [[Total Wrap]] line (stored twice) beside a markdown [[Total Oats]] on Monday
+    dinner, with no cook of B's own."""
+    plan = server.vault / "Meal Plans" / f"{WEEK_B}.md"
+    text = plan.read_text(encoding="utf-8")
+    assert "[[Total Wrap]] (leftover x1)" in text
+    text = text.replace("[[Total Wrap]] (leftover x1)", "[[Total Wrap]]")
+    text = text.replace("### Dinner\n", "### Dinner\n[[Total Oats]]\n", 1)   # Monday's
+    plan.write_text(text, encoding="utf-8")
+    return plan
+
+
+MON = "2026-12-28"
+
+
+@covers("/meal-planner", "/api/week-board/<week>", "/api/week-board/<week>/convert",
+        "/api/day-macros")
+def test_a_mixed_week_shows_its_old_meals_read_only_and_converts(totals_server, page,
+                                                                  page_errors):
+    placement = _place_leftover(totals_server, _wrap_cook(totals_server)["id"])
+    plan = _mixed_week_b(totals_server)
+    try:
+        source = read_day_macros(totals_server, week=WEEK_B)
+        # Mon: [[Total Oats]] x1 from the file = 301 / 21 / 31 / 11
+        assert source[MON]["totals"] == dict(zip(MACROS, (301, 21, 31, 11)))
+        # Tue: the leftover once (its written-back line is not counted again) = 450 / 30 / 40 / 15
+        assert source[TUE]["totals"] == dict(zip(MACROS, (450, 30, 40, 15)))
+
+        _open(page, totals_server)
+        dinner = page.locator('.grid-cell[data-day="Monday"][data-meal="dinner"]')
+        old = dinner.locator(".old-format-card")
+        old.wait_for(timeout=15_000)
+        assert page.evaluate("document.body.classList.contains('board-mode')")
+        assert "Total Oats" in old.inner_text() and "old format" in old.inner_text().lower()
+        assert dinner.locator(".grid-card").count() == 0, "an old meal drew as an editable card"
+        # The written-back leftover is the chip, not a second old-format card.
+        lunch = page.locator('.grid-cell[data-day="Tuesday"][data-meal="lunch"]')
+        assert lunch.locator(".old-format-card").count() == 0
+        assert lunch.locator(".serving-chip").count() == 1
+        notice = page.locator("#old-format-notice")
+        assert notice.is_visible()
+        assert notice.inner_text().startswith("This week has 1 meal in the old format")
+        assert plan.read_text(encoding="utf-8").count("[[Total Oats]]") == 1, \
+            "the page load wrote the file"
+
+        with page.expect_response(
+                lambda r: r.url.endswith(f"/api/week-board/{WEEK_B}/convert")) as conv:
+            page.get_by_role("button", name="Convert this week").click()
+        assert conv.value.ok and conv.value.json()["converted_weeks"] == [WEEK_B]
+        dinner.locator(".cook-card").wait_for(timeout=10_000)
+        toast = page.locator("#toast").inner_text()
+        assert f"Week {WEEK_B}" in toast and "converted from the old format" in toast
+        assert "servings may have changed" in toast
+        page.wait_for_function("document.getElementById('old-format-notice').hidden",
+                               timeout=10_000)
+        assert page.locator(".old-format-card").count() == 0
+        assert lunch.locator(".serving-chip").count() == 1
+
+        after = read_day_macros(totals_server, week=WEEK_B)
+        # Mon: imported at its whole batch, servings: 2 -> 2 x (301 / 21 / 31 / 11)
+        assert after[MON]["totals"] == dict(zip(MACROS, (602, 42, 62, 22)))
+        assert after[TUE]["totals"] == dict(zip(MACROS, (450, 30, 40, 15)))
+        page.wait_for_function(
+            f"(document.querySelector('.totals-cell[data-date=\"{MON}\"]')"
+            f" || {{textContent: ''}}).textContent.includes('602')", timeout=10_000)
+        assert_same_totals(after, on_surface=read_rendered_days(page, _ROW))
+        assert page_errors == []
+    finally:
+        _cleanup(totals_server, placement["id"])
+
+
+@covers("/meal-planner", "/api/placements/<int:pid>/move", "/api/week-board/<week>")
+def test_binning_a_leftover_that_converts_the_week_says_so(totals_server, page, page_errors):
+    """Binning the leftover chip on a mixed week converts its markdown meals
+    first (no wipe); the planner names the week in a toast."""
+    placement = _place_leftover(totals_server, _wrap_cook(totals_server)["id"])
+    _mixed_week_b(totals_server)
+    try:
+        _open(page, totals_server)
+        chip = page.locator('.grid-cell[data-day="Tuesday"][data-meal="lunch"] .serving-chip')
+        chip.wait_for(timeout=15_000)
+        view = page.viewport_size
+        with page.expect_response(lambda r: r.url.endswith(
+                f"/api/placements/{placement['id']}/move")) as binned:
+            _drag(page, chip, view["width"] - 24 - 36, view["height"] - 96 - 36)
+        assert binned.value.ok and binned.value.request.post_data_json["destination"] == "trash"
+        assert binned.value.headers.get("x-kitchenos-converted-weeks") == WEEK_B
+        page.wait_for_function(
+            "document.getElementById('toast').textContent.includes('converted from the old format')",
+            timeout=10_000)
+        toast = page.locator("#toast").inner_text()
+        assert f"Week {WEEK_B}" in toast and "servings may have changed" in toast
+        page.locator('.grid-cell[data-day="Monday"][data-meal="dinner"] .cook-card').wait_for(
+            timeout=10_000)
         assert page_errors == []
     finally:
         _cleanup(totals_server, None)

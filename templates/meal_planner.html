@@ -1154,6 +1154,35 @@
 
         body.board-mode .board-help { display: block; }
 
+        /* A mixed week's meals still in the old markdown format: drawn in
+           their slots read-only (not .grid-card: nothing drags, saves or
+           counts them as a cook) until "Convert this week" imports them. */
+        .old-format-notice {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            padding: 8px 12px;
+            font-size: 12px;
+            border-bottom: 1px solid var(--border);
+        }
+        .old-format-notice[hidden] { display: none; }
+        .old-format-card {
+            border: 1px dashed var(--border);
+            border-radius: 8px;
+            padding: 6px 8px;
+            font-size: 12px;
+            color: var(--text-muted);
+            min-height: 44px;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+        }
+        .old-format-card .old-format-tag {
+            font-size: 10px;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+
         /* --- Unscheduled section: cooks with no date/meal yet. Without
            this, such cooks have no home cell and never render anywhere on
            the board. It shows on EVERY sidebar tab whenever non-empty —
@@ -1311,6 +1340,12 @@
 
         .toast.error {
             background: var(--danger);
+        }
+
+        .toast.converted {
+            background: var(--warning, var(--danger));
+            max-width: min(90vw, 560px);
+            text-align: center;
         }
 
         /* --- Loading Overlay --- */
@@ -2178,6 +2213,10 @@
                 to the <b>Freezer</b> tab to save it, or to the 🗑 that appears while
                 dragging to bin it. The ×N on a card is how much you cooked.
             </div>
+            <div class="old-format-notice" id="old-format-notice" role="status" hidden>
+                <span id="old-format-text"></span>
+                <button type="button" id="convert-week-btn" onclick="convertWeek()">Convert this week</button>
+            </div>
             <div class="grid-container">
                 <div class="grid" id="grid"></div>
             </div>
@@ -3033,7 +3072,7 @@
             // stays visible over the chip and taps on it still fire
             // suggestMeal() instead of interacting with the chip.
             const hasChip = cell.querySelector('.chip-tray .serving-chip') !== null;
-            const hasCard = cell.querySelector('.grid-card') !== null || hasChip;
+            const hasCard = cell.querySelector('.grid-card, .old-format-card') !== null || hasChip;
             const emptyLabel = cell.querySelector('.empty-label');
 
             if (hasCard) {
@@ -3479,6 +3518,8 @@
             // to false) leaves its stale .cook-card in the DOM forever, since
             // nothing else ever re-renders that cell.
             document.querySelectorAll('.cook-card').forEach(c => c.remove());
+            document.querySelectorAll('.old-format-card').forEach(c => c.remove());
+            renderOldFormatMeals();
 
             if (boardMode) {
                 // Also clear any legacy (non-cook) grid cards left over from
@@ -3530,6 +3571,49 @@
 
             document.querySelectorAll('.grid-cell').forEach(updateCellState);
             wireChipSortables();
+        }
+
+        // A mixed week (another week's leftover beside meals in the old markdown
+        // format) opens on the board; the API lists those meals as
+        // unimported_meals. They are drawn read-only, with one notice and a
+        // Convert button — nothing is written on a page load.
+        function renderOldFormatMeals() {
+            const meals = (boardMode && weekBoard && weekBoard.unimported_meals) || [];
+            const notice = document.getElementById('old-format-notice');
+            notice.hidden = meals.length === 0;
+            document.getElementById('old-format-text').textContent =
+                `This week has ${meals.length} meal${meals.length === 1 ? '' : 's'} in the old format`;
+            meals.forEach(m => {
+                const cell = findCell(m.date, m.meal);
+                if (!cell) return;
+                const card = document.createElement('div');
+                card.className = 'old-format-card';
+                card.dataset.name = m.name;
+                card.title = 'Old format: read-only until this week is converted';
+                const tag = document.createElement('span');
+                tag.className = 'old-format-tag';
+                tag.textContent = 'Old format';
+                const name = document.createElement('span');
+                name.textContent = m.servings && m.servings !== 1 ? `${m.name} ×${m.servings}` : m.name;
+                card.append(tag, name);
+                cell.insertBefore(card, cell.querySelector('.chip-tray'));
+            });
+        }
+
+        async function convertWeek() {
+            const btn = document.getElementById('convert-week-btn');
+            btn.disabled = true;
+            try {
+                const resp = await fetch(`/api/week-board/${currentWeek}/convert`, {method: 'POST'});
+                if (!resp.ok) showToast('Could not convert this week', 'error');
+            } catch (err) {
+                console.error('Convert failed', err);
+                showToast('Could not convert this week', 'error');
+            } finally {
+                btn.disabled = false;
+            }
+            await loadMealPlan(currentWeek);
+            await loadWeekBoard(currentWeek);
         }
 
         async function loadCookingAvailability(week, generation) {
@@ -5288,19 +5372,41 @@
             showToast(`Heads up: contains ${foods} — swap it?`, 'error');
         }
 
-        function showToast(message, type = 'success') {
+        let stickyToastUntil = 0;   // a conversion notice is not overwritten by "Saved"
+        let toastTimer = null;
+        function showToast(message, type = 'success', ms = 1800) {
+            const now = Date.now();
+            if (now < stickyToastUntil && type !== 'error') return;
             const toast = document.getElementById('toast');
             toast.textContent = message;
             toast.className = `toast ${type}`;
+            if (ms > 1800) stickyToastUntil = now + ms;
 
             // Force reflow for transition
             toast.offsetHeight;
             toast.classList.add('visible');
 
-            setTimeout(() => {
+            clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => {
                 toast.classList.remove('visible');
-            }, 1800);
+            }, ms);
         }
+
+        // Any write that converted a week from the old markdown format (its meals
+        // became cooks at whole batches) says so in a response header; tell the
+        // user which week, since servings may have changed.
+        (function reportConvertedWeeks() {
+            const realFetch = window.fetch.bind(window);
+            window.fetch = async function (...args) {
+                const resp = await realFetch(...args);
+                const weeks = resp.headers && resp.headers.get('X-KitchenOS-Converted-Weeks');
+                if (weeks) {
+                    showToast(`Week ${weeks.split(',').join(', ')}: its meals were converted from the old format, so servings may have changed.`,
+                              'converted', 6000);
+                }
+                return resp;
+            };
+        })();
 
         // --- Loading ---
 
