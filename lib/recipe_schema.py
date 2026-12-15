@@ -61,6 +61,8 @@ OPTIONAL_KEYS = frozenset({
     # extract_recipe._tag_dislikes — ingredient rows matching a dislike in
     # My Meal System.md (lib/dislike_guard.py, deterministic, no model)
     "dislike_hits",
+    # lib/pairings.py — exact names of recipes that go with this one
+    "pairs_with",
 })
 
 KNOWN_KEYS = REQUIRED_KEYS | OPTIONAL_KEYS

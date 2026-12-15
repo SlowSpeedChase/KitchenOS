@@ -55,7 +55,7 @@ from lib.ingredient_validator import validate_ingredients
 from lib.ingredient_cleaner import clean_ingredient_list
 from lib.seasonality import match_ingredients_to_seasonal, get_peak_months
 from lib.nutrition_engine import calculate_recipe_nutrition
-from lib import nutrition_store
+from lib import nutrition_store, pairings
 from lib import cook_sweep, meal_loader, pantry as pantry_module, paths, task_extractor
 from lib.browser_handoff import BrowserHandoffStore, CapacityExceeded, COOKIE_TTL
 from lib.safe_paths import (
@@ -766,6 +766,23 @@ def api_recipe_save():
         return jsonify({"error": "recipe_name is required"}), 400
 
     try:
+        safe_name = re.sub(r'[<>:"/\\|?*/]', '', recipe_name)
+        safe_name = ' '.join(safe_name.split()).title()
+        filepath = (OBSIDIAN_RECIPES_PATH / f"{safe_name}.md").resolve()
+        if not filepath.is_relative_to(OBSIDIAN_RECIPES_PATH.resolve()):
+            return jsonify({"error": "Invalid recipe name"}), 400
+
+        # Checked before any work, so a bad name saves nothing. Saving over a
+        # recipe without mentioning pairings keeps the ones it has.
+        if data.get('pairs_with') is None:
+            data['pairs_with'] = pairings.stored(filepath)
+        else:
+            try:
+                data['pairs_with'] = pairings.resolve(
+                    data['pairs_with'], OBSIDIAN_RECIPES_PATH, safe_name)
+            except pairings.PairingError as exc:
+                return jsonify({"error": str(exc)}), 400
+
         # Validate ingredients
         if data.get('ingredients'):
             data['ingredients'] = clean_ingredient_list(validate_ingredients(
@@ -796,12 +813,6 @@ def api_recipe_save():
 
         # Save to Obsidian
         OBSIDIAN_RECIPES_PATH.mkdir(parents=True, exist_ok=True)
-        safe_name = re.sub(r'[<>:"/\\|?*/]', '', recipe_name)
-        safe_name = ' '.join(safe_name.split()).title()
-        filepath = (OBSIDIAN_RECIPES_PATH / f"{safe_name}.md").resolve()
-        if not filepath.is_relative_to(OBSIDIAN_RECIPES_PATH.resolve()):
-            return jsonify({"error": "Invalid recipe name"}), 400
-
         if filepath.exists():
             create_backup(filepath)
 
@@ -1000,6 +1011,7 @@ def api_recipe_detail(name):
         image = f"{name}.jpg" if image_file.exists() else None
 
         ingredients = _annotate_stock(body_data.get('ingredients', []))
+        pairs_with = pairings.read(fm)
 
         return jsonify({
             "title": fm.get('title', name),
@@ -1023,6 +1035,8 @@ def api_recipe_detail(name):
             "image": image,
             "seasonal_ingredients": fm.get('seasonal_ingredients', []),
             "peak_months": fm.get('peak_months', []),
+            "pairs_with": pairs_with,
+            "pairs_with_missing": pairings.missing(pairs_with, recipes_dir),
             "source_url": fm.get('source_url'),
             "needs_review": fm.get('needs_review', False),
             "description": body_data.get('description', ''),
@@ -1033,6 +1047,29 @@ def api_recipe_detail(name):
         })
     except Exception as e:
         return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/recipes/<name>/pairings', methods=['POST'])
+@require_token
+def api_set_pairings(name):
+    """Replace the recipes this one pairs with. Body ``{"pairs_with": [names]}``;
+    ``[]`` clears. Every name must be a recipe in the library, or nothing is written."""
+    data = request.get_json(force=True, silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Body must be {\"pairs_with\": [recipe names]}"}), 400
+    try:
+        filepath = contained_markdown(_resolve_recipes_dir(), f"{name}.md")
+    except ValueError:
+        return jsonify({"error": "Invalid recipe name"}), 400
+    if not filepath.exists():
+        return jsonify({"error": f"Recipe not found: {name}"}), 404
+    try:
+        stored = pairings.set_pairings(filepath, data.get("pairs_with"))
+    except pairings.PairingError as exc:
+        return jsonify({"error": str(exc)}), 400
+    _recipe_cache["data"] = None
+    _recipe_ingredient_cache["data"] = None
+    return jsonify({"recipe": name, "pairs_with": stored})
 
 
 @app.route('/recipe/<name>', methods=['GET'])

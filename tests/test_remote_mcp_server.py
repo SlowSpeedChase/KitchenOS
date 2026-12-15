@@ -15,7 +15,7 @@ READ_ONLY = {"search_recipes", "find_recipes_by_ingredients", "get_recipe", "get
              "get_shopping_list", "preview_shopping_list", "list_inventory", "use_it_up", "cook_now",
              "get_nutrition_targets", "get_schedule", "get_food_log",
              "get_default_reminders_list", "list_staples"}
-WRITES = {"save_recipe", "extract_recipe", "generate_shopping_list", "check_off_shopping_item",
+WRITES = {"save_recipe", "set_pairings", "extract_recipe", "generate_shopping_list", "check_off_shopping_item",
           "send_to_reminders", "set_default_reminders_list", "add_to_inventory", "update_inventory_item", "remove_from_inventory",
           "cook_recipe", "log_food", "update_food_log_entry", "delete_food_log_entry", "log_water",
           "add_food_log_note",

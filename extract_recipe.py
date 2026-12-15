@@ -20,7 +20,7 @@ from lib.ingredient_validator import validate_ingredients
 from lib.ingredient_cleaner import clean_ingredient_list
 from lib.ingredient_parser import parse_ingredient, parse_ingredient_best
 from lib.nutrition_engine import calculate_recipe_nutrition
-from lib import nutrition_store
+from lib import nutrition_store, pairings
 from lib.image_downloader import download_image
 from lib.seasonality import match_ingredients_to_seasonal, calculate_season_score, get_peak_months
 from lib.normalizer import normalize_recipe_data
@@ -174,7 +174,7 @@ def save_recipe_to_obsidian(recipe_data, video_url, video_title, channel, video_
     """Format recipe as markdown and save to Obsidian vault.
 
     If a recipe for this video already exists, backs it up and preserves
-    the My Notes section and date_added before overwriting.
+    the My Notes section, date_added and pairs_with before overwriting.
     """
     # Check for existing recipe
     existing = find_existing_recipe(OBSIDIAN_RECIPES_PATH, video_id)
@@ -201,6 +201,8 @@ def save_recipe_to_obsidian(recipe_data, video_url, video_title, channel, video_
             preserved_date_added = parsed['frontmatter'].get('date_added')
             if preserved_date_added:
                 print(f"Preserving original date_added: {preserved_date_added}")
+            # Pairings are the user's, not the video's: a re-extract keeps them.
+            recipe_data = {**recipe_data, "pairs_with": pairings.read(parsed['frontmatter'])}
         except Exception:
             pass  # If parsing fails, just use today's date
 

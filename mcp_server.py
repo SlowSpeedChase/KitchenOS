@@ -27,6 +27,7 @@ from lib.mcp_tools import (
     save_recipe as _save_recipe,
     search_recipes as _search_recipes,
     get_recipe as _get_recipe,
+    set_pairings as _set_pairings,
     get_meal_plan as _get_meal_plan,
     get_meal_window as _get_meal_window,
     day_macros as _day_macros,
@@ -143,6 +144,7 @@ def save_recipe(
     difficulty: str = None,
     prep_time: str = None,
     cook_time: str = None,
+    pairs_with: list[str] = None,
 ) -> str:
     """Save a recipe to KitchenOS from structured data.
 
@@ -160,6 +162,8 @@ def save_recipe(
         difficulty: easy, medium, or hard
         prep_time: Prep time string (e.g., "15 min")
         cook_time: Cook time string (e.g., "30 min")
+        pairs_with: Exact names of saved recipes that go with this one (e.g. sides).
+            An unknown name saves nothing. Leave out to keep an existing recipe's pairings.
     """
     if err := _require_api():
         return err
@@ -176,6 +180,8 @@ def save_recipe(
         "ingredients": ingredients,
         "instructions": instructions,
     }
+    if pairs_with is not None:
+        data["pairs_with"] = pairs_with
     result = _save_recipe(data)
     if result.get("status") == "success":
         return f"Recipe saved: {result['recipe_name']}"
@@ -214,7 +220,8 @@ def search_recipes(
 
 
 def get_recipe(name: str) -> str:
-    """Get full details of a specific recipe.
+    """Get full details of a specific recipe, including pairs_with: the recipes
+    that go with it (pairs_with_missing lists any no longer in the library).
 
     Args:
         name: Recipe name (e.g., "Butter Chicken")
@@ -225,6 +232,30 @@ def get_recipe(name: str) -> str:
     if "error" in result:
         return f"Error: {result['error']}"
     return json.dumps(result, indent=2)
+
+
+def set_pairings(recipe: str, pairs_with: list[str]) -> str:
+    """Set which recipes go with a recipe, usually the sides for a main.
+
+    Replaces the whole list: to add one, call get_recipe first and pass its
+    pairs_with plus the new name. An empty list clears it. One-way: the side's
+    own recipe is not changed. If any name is unknown, nothing is written.
+
+    Args:
+        recipe: exact recipe name (use search_recipes if unsure).
+        pairs_with: exact names of the recipes that go with it.
+    """
+    if err := _require_api():
+        return err
+    name, msg = _exact_recipe(recipe)
+    if msg:
+        return f"Not changed: {msg}"
+    result = _set_pairings(name, pairs_with)
+    if "error" in result:
+        return f"Not changed: {result['error']}"
+    if not result["pairs_with"]:
+        return f"{name} has no pairings now."
+    return f"{name} pairs with: {'; '.join(result['pairs_with'])}"
 
 
 def get_meal_plan(week: str = None, start: str = None) -> str:
@@ -1083,14 +1114,20 @@ def _check_slot_args(date_str, meal):
 
 def _exact_recipe(name: str):
     """(exact recipe name, None) or (None, message with close matches)."""
+    row, msg = _recipe_row(name)
+    return (row["name"] if row else None), msg
+
+
+def _recipe_row(name: str):
+    """(the recipe's index row, None) or (None, message with close matches)."""
     name = (name or "").strip()
     if not name:
         return None, "Give a recipe name."
     results = _search_recipes(query=name)
     names = [r.get("name", "") for r in results]
-    for n in names:
-        if n.lower() == name.lower():
-            return n, None
+    for r in results:
+        if r.get("name", "").lower() == name.lower():
+            return r, None
     if not names:
         return None, f"No recipe matches {name!r}. Use search_recipes to find the exact name."
     return None, (f"No recipe is named exactly {name!r}. Did you mean: "
@@ -1098,12 +1135,14 @@ def _exact_recipe(name: str):
 
 
 def add_meal_to_plan(recipe: str, date: str, meal: str = "dinner", servings_made: float = None,
-                     leftovers: list[dict] = None, notes: str = None) -> str:
+                     leftovers: list[dict] = None, notes: str = None,
+                     include_pairings: bool = False) -> str:
     """Put a recipe on the meal planner: cooked on `date` for `meal`, optionally with leftovers.
 
     Uses the planner's own cook ledger (the same path as adding a meal in the app),
     so existing servings and scales are never overwritten. Confirm the plan with the
-    user first.
+    user first. If the recipe has pairings (sides that go with it), the reply
+    suggests them; include_pairings plans them too.
 
     Args:
         recipe: exact recipe name (use search_recipes if unsure).
@@ -1113,6 +1152,9 @@ def add_meal_to_plan(recipe: str, date: str, meal: str = "dinner", servings_made
         leftovers: extra servings to eat later, e.g. [{"date": "2026-12-03", "meal": "lunch"}];
             add "count" for more than one serving in a slot.
         notes: shown on the planner card (shopping reminders, prep tips).
+        include_pairings: also plan every recipe this one pairs with, on the same
+            date and meal, each at its own recipe's servings. Leftovers and notes
+            apply to the main recipe only.
     """
     from lib import mcp_tools as mt
     if err := _require_api():
@@ -1122,9 +1164,10 @@ def add_meal_to_plan(recipe: str, date: str, meal: str = "dinner", servings_made
     for lo in leftovers or []:
         if not isinstance(lo, dict) or (msg := _check_slot_args(lo.get("date"), lo.get("meal"))):
             return f"Not added: leftover {lo!r}: {msg or 'needs date and meal'}"
-    name, msg = _exact_recipe(recipe)
+    row, msg = _recipe_row(recipe)
     if msg:
         return f"Not added: {msg}"
+    name = row["name"]
     cook = mt.plan_cook(name, date.strip(), meal.strip().lower(), servings_made, notes)
     if "error" in cook:
         return " ".join(filter(None, [f"Not added: {cook['error']}", _converted_note(cook)]))
@@ -1138,11 +1181,48 @@ def add_meal_to_plan(recipe: str, date: str, meal: str = "dinner", servings_made
         placed_results.append(p)
         out.append(f"- leftover {lo['date']} {lo['meal']}: "
                    + (f"not placed ({p['error']})" if "error" in p else "placed"))
-    for hit in cook.get("dislike_hits") or []:
-        out.append(f"Heads up — contains something on the dislike list: {hit.get('item')}")
-    if note := _converted_note(cook, *placed_results):
+    side_lines, side_cooks = _pairings(row.get("pairs_with") or [], date.strip(),
+                                       meal.strip().lower(), include_pairings)
+    out += side_lines
+    for c in [cook, *side_cooks]:
+        for hit in c.get("dislike_hits") or []:
+            out.append(f"Heads up — contains something on the dislike list: {hit.get('item')}")
+    if note := _converted_note(cook, *placed_results, *side_cooks):
         out.append(note)
     return "\n".join(out)
+
+
+def _pairings(sides, date, meal, plan: bool):
+    """(reply lines, API results) for a just-planned recipe's pairings: one line
+    suggesting them, or each one planned in the same slot."""
+    from lib import mcp_tools as mt
+    if not sides:
+        return [], []
+    found = [(side, *_exact_recipe(side)) for side in sides]
+    if not plan:
+        names = [name for _, name, _ in found if name]
+        return ([f"Pairs well with: {'; '.join(names)} (not planned). To plan one, add it as its "
+                 "own recipe on the same date and meal; don't add the main again."] if names else []), []
+    # Two mains can share a side, and a retry must not cook it twice.
+    board = mt.week_board(mt._iso_week(date))
+    slots = [(c.get("recipe", ""), p) for c in board.get("cooks") or [] for p in c.get("placements") or []
+             if p.get("destination") == "slot"]
+    slots += [(p.get("recipe", ""), p) for p in board.get("foreign_placements") or []]
+    there = {recipe.lower() for recipe, p in slots if p.get("date") == date and p.get("meal") == meal}
+    lines, cooks = [], []
+    for side, name, msg in found:
+        if not name:
+            lines.append(f"- side {side}: not planned ({msg})")
+            continue
+        if name.lower() in there:
+            lines.append(f"- side {name}: already planned there")
+            continue
+        cook = mt.plan_cook(name, date, meal, None, None)
+        cooks.append(cook)
+        lines.append(f"- side {name}: " + (
+            f"not planned ({cook['error']})" if "error" in cook else
+            f"added (cook #{cook['id']}, makes {cook['servings_produced']:g} servings)"))
+    return lines, cooks
 
 
 def _converted_note(*results) -> str:
@@ -1255,6 +1335,7 @@ TOOLS = [
     (get_default_reminders_list, _ro("Get default Reminders list"), True),
     # changes data
     (save_recipe, _rw("Save recipe"), True),
+    (set_pairings, _rw("Set recipe pairings", idempotent=True), True),
     (extract_recipe, _rw("Extract recipe from URL", open_world=True), True),
     (generate_shopping_list, _rw("Generate shopping list", idempotent=True), True),
     (check_off_shopping_item, _rw("Check off shopping item", idempotent=True), True),
@@ -1299,6 +1380,8 @@ INSTRUCTIONS = (
     "get_meal_plan takes start=\"today\" for today plus the next six days instead of a whole week. "
     "The shopping-list tools also take week=\"rolling\" for the next-7-days list (today plus six "
     "days, kept current by KitchenOS); pass it through as is and do not work out dates. "
+    "A recipe's pairs_with lists the recipes that go with it (sides for a main); "
+    "add_meal_to_plan suggests them, or plans them with include_pairings. "
     "Staples are items kept always stocked at a par level; below-par staples are added to "
     "the generated shopping list as rows tagged fallback."
 )
