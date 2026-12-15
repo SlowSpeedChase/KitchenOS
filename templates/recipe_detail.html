@@ -233,6 +233,12 @@
 
         #add-week-status a { color: var(--accent); font-weight: 600; }
 
+        .pairings { font-size: 0.9rem; margin-bottom: 12px; color: var(--text-muted); }
+        .pairings a {
+            display: inline-flex; align-items: center; min-height: 44px;
+            color: var(--accent); font-weight: 600;
+        }
+
         .body-markdown {
             font-size: 0.85rem;
             line-height: 1.6;
@@ -274,6 +280,7 @@
         <div id="add-week-status"></div>
 
         <div id="recipe-content" hidden>
+        <p class="pairings" id="pairings" hidden></p>
         <div class="card">
             <h2>Ingredients</h2>
             <div class="scale-row">
@@ -438,6 +445,19 @@
             const produced = Math.round(baseServings * scale * 100) / 100;
             document.getElementById('servings-produced-label').textContent =
                 `→ ${produced} serving${produced === 1 ? '' : 's'}`;
+        }
+
+        // Recipes that go with this one (`pairs_with` in the note). A name whose
+        // recipe is gone stays visible but is not a link to a 404.
+        function renderPairings() {
+            const names = recipeData.pairs_with || [];
+            const missing = recipeData.pairs_with_missing || [];
+            const row = document.getElementById('pairings');
+            row.hidden = names.length === 0;
+            row.innerHTML = 'Pairs well with ' + names.map(name => missing.includes(name)
+                ? `${escapeHtml(name)} (not in your recipes)`
+                : `<a href="/recipe/${encodeURIComponent(name)}">${escapeHtml(name)}</a>`
+            ).join(' · ');
         }
 
         function renderInstructions() {
@@ -767,6 +787,7 @@
                 if (recipeData.total_time) subtitleParts.push(recipeData.total_time);
                 document.getElementById('recipe-subtitle').textContent = subtitleParts.join(' · ');
 
+                renderPairings();
                 renderIngredients();
                 renderInstructions();
                 renderNutrition();

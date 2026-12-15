@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import re
 
-from lib import frontmatter, recipe_parser, recipe_schema
+from lib import frontmatter, pairings, recipe_parser, recipe_schema
 
 # banner is stored as an Obsidian embed — `banner: "[[Chili.jpg]]"` — while the
 # template takes the bare filename and builds the wikilink itself.
@@ -82,6 +82,7 @@ def template_payload(fm: dict, body_data: dict) -> dict:
         "meal_occasion": fm.get("meal_occasion", []),
         "seasonal_ingredients": fm.get("seasonal_ingredients", []),
         "peak_months": fm.get("peak_months", []),
+        "pairs_with": pairings.read(fm),
         "image_filename": banner_filename(fm.get("banner")),
         "nutrition_calories": fm.get("nutrition_calories"),
         "nutrition_protein": fm.get("nutrition_protein"),

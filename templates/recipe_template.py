@@ -224,7 +224,7 @@ meal_occasion: {meal_occasion}
 dietary: {dietary}
 seasonal_ingredients: {seasonal_ingredients}
 peak_months: {peak_months}
-
+{pairs_with}
 equipment: {equipment}
 
 tags:
@@ -380,6 +380,10 @@ def format_recipe_markdown(recipe_data, video_url, video_title, channel, date_ad
     peak_months = recipe_data.get('peak_months', [])
     peak_months_yaml = f"[{', '.join(str(m) for m in peak_months)}]" if peak_months else "[]"
 
+    # Written only when set, like the optional nutrition keys
+    pairs = recipe_data.get('pairs_with')
+    pairs_with_line = f"pairs_with: {frontmatter.scalar(pairs)}\n" if pairs else ""
+
     # Format tags
     tags = []
     if recipe_data.get('cuisine') and isinstance(recipe_data['cuisine'], str):
@@ -497,6 +501,7 @@ def format_recipe_markdown(recipe_data, video_url, video_title, channel, date_ad
         dietary=dietary_yaml,
         seasonal_ingredients=seasonal_yaml,
         peak_months=peak_months_yaml,
+        pairs_with=pairs_with_line,
         equipment=equipment_yaml,
         tags=tags_yaml,
         needs_review=str(recipe_data.get('needs_review', True)).lower(),

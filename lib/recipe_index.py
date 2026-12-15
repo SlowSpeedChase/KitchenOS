@@ -3,7 +3,7 @@
 from datetime import datetime
 from pathlib import Path
 
-from lib import short_title
+from lib import pairings, short_title
 from lib.recipe_parser import parse_recipe_file, parse_recipe_body
 from lib.recipe_time import parse_minutes
 
@@ -42,6 +42,7 @@ def get_recipe_index(recipes_dir: Path, include_ingredients: bool = False) -> li
             name, cuisine, protein, difficulty, meal_occasion, dish_type, peak_months,
             servings (frontmatter servings count, or None),
             short_title (frontmatter override, or None),
+            pairs_with (names of recipes that go with it, possibly empty),
             display_name (short_title or name — what a surface should render),
             added (ISO date the file arrived, or None — see _added_date)
             Optionally includes ingredient_items (list of item strings) when include_ingredients=True
@@ -73,6 +74,7 @@ def get_recipe_index(recipes_dir: Path, include_ingredients: bool = False) -> li
             entry["servings"] = fm.get("servings") or None
             entry["short_title"] = fm.get("short_title") or None
             entry["source_url"] = fm.get("source_url") or None
+            entry["pairs_with"] = pairings.read(fm)
             # Parsed here rather than at each consumer: `total_time` is prose
             # ("(estimated) 10-15 minutes for the meatballs…") and 147 of 254
             # recipes have none, so every caller would otherwise reimplement the
@@ -98,6 +100,7 @@ def get_recipe_index(recipes_dir: Path, include_ingredients: bool = False) -> li
             entry.setdefault("servings", None)
             entry.setdefault("short_title", None)
             entry.setdefault("source_url", None)
+            entry.setdefault("pairs_with", [])
             entry.setdefault("total_time", None)
             entry.setdefault("total_time_minutes", None)
             entry.setdefault("freezes_well", None)

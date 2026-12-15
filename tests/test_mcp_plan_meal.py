@@ -52,6 +52,115 @@ class TestAdd:
         assert mcp_server.add_meal_to_plan(RECIPE, "2026-12-02") == "Not added: recipe not found"
 
 
+SIDE, SIDE_2 = "Refried Beans", "Cilantro Rice"
+
+
+def _library(*names, pairs=(SIDE, SIDE_2)):
+    """A fake _search_recipes: RECIPE pairs with ``pairs``; ``names`` exist."""
+    rows = [{"name": RECIPE, "pairs_with": list(pairs)}] + [{"name": n, "pairs_with": []} for n in names]
+    return lambda query=None, **_: [r for r in rows if query.lower() in r["name"].lower()]
+
+
+class TestPairings:
+    """A recipe's pairs_with: suggested by default, planned with include_pairings."""
+
+    @pytest.fixture(autouse=True)
+    def planner(self):
+        self.ids = iter(range(92, 99))
+
+        def plan(recipe, date, meal, servings, notes):
+            return {"id": next(self.ids), "recipe": recipe, "date": date, "meal": meal,
+                    "servings_produced": servings or 8.0}
+        with patch("mcp_server._search_recipes", side_effect=_library(SIDE, SIDE_2)), \
+             patch("lib.mcp_tools.plan_cook", side_effect=plan) as self.plan, \
+             patch("lib.mcp_tools.week_board", return_value={"cooks": []}) as self.board:
+            yield
+
+    def _planned(self):
+        return [c.args for c in self.plan.call_args_list]
+
+    def test_default_suggests_and_plans_only_the_main(self):
+        out = mcp_server.add_meal_to_plan(RECIPE, "2026-12-02")
+        assert [a[0] for a in self._planned()] == [RECIPE]
+        assert f"Pairs well with: {SIDE}; {SIDE_2}" in out
+
+    def test_include_plans_sides_on_the_same_day_and_meal(self):
+        out = mcp_server.add_meal_to_plan(RECIPE, "2026-12-02", "Lunch", 5, notes="buy limes",
+                                          include_pairings=True)
+        assert self._planned() == [(RECIPE, "2026-12-02", "lunch", 5, "buy limes"),
+                                   (SIDE, "2026-12-02", "lunch", None, None),
+                                   (SIDE_2, "2026-12-02", "lunch", None, None)]
+        assert f"- side {SIDE}: added (cook #93, makes 8 servings)" in out
+        assert "Pairs well with" not in out
+
+    def test_a_side_already_in_the_slot_is_not_planned_twice(self):
+        self.board.return_value = {"cooks": [{"id": 5, "recipe": SIDE, "placements": [
+            {"destination": "slot", "date": "2026-12-02", "meal": "dinner"}]}],
+            "foreign_placements": [{"recipe": SIDE_2, "date": "2026-12-02", "meal": "dinner"}]}
+        out = mcp_server.add_meal_to_plan(RECIPE, "2026-12-02", include_pairings=True)
+        assert [a[0] for a in self._planned()] == [RECIPE]
+        assert f"- side {SIDE}: already planned there" in out
+
+    def test_the_same_side_at_another_meal_is_still_planned(self):
+        self.board.return_value = {"cooks": [{"id": 5, "recipe": SIDE, "placements": [
+            {"destination": "slot", "date": "2026-12-02", "meal": "lunch"}]}]}
+        mcp_server.add_meal_to_plan(RECIPE, "2026-12-02", include_pairings=True)
+        assert SIDE in [a[0] for a in self._planned()]
+
+    def test_a_side_no_longer_in_the_library(self):
+        with patch("mcp_server._search_recipes", side_effect=_library(SIDE_2)):
+            assert f"Pairs well with: {SIDE_2}" in mcp_server.add_meal_to_plan(RECIPE, "2026-12-02")
+            out = mcp_server.add_meal_to_plan(RECIPE, "2026-12-02", include_pairings=True)
+        assert f"- side {SIDE}: not planned (" in out
+        assert SIDE not in [a[0] for a in self._planned()]
+
+    def test_one_failed_side_leaves_the_rest_planned(self):
+        self.plan.side_effect = [{"id": 92, "date": "2026-12-02", "meal": "dinner", "servings_produced": 4.0},
+                                 {"error": "boom"},
+                                 {"id": 94, "date": "2026-12-02", "meal": "dinner", "servings_produced": 4.0,
+                                  "dislike_hits": [{"item": "bell pepper"}]}]
+        out = mcp_server.add_meal_to_plan(RECIPE, "2026-12-02", include_pairings=True)
+        assert out.startswith("Added:") and f"- side {SIDE}: not planned (boom)" in out
+        assert f"- side {SIDE_2}: added" in out and "bell pepper" in out
+
+    def test_no_sides_when_the_main_is_not_added(self):
+        self.plan.side_effect = [{"error": "recipe not found"}]
+        out = mcp_server.add_meal_to_plan(RECIPE, "2026-12-02", include_pairings=True)
+        assert out == "Not added: recipe not found" and self.plan.call_count == 1
+
+    def test_a_recipe_without_pairings_says_nothing(self):
+        with patch("mcp_server._search_recipes", side_effect=_library(pairs=())):
+            out = mcp_server.add_meal_to_plan(RECIPE, "2026-12-02", include_pairings=True)
+        assert "\n" not in out and self.board.call_count == 0
+
+
+class TestSetPairings:
+    @patch("mcp_server._set_pairings", return_value={"recipe": RECIPE, "pairs_with": [SIDE]})
+    def test_sets(self, call):
+        out = mcp_server.set_pairings(RECIPE.lower(), [SIDE])
+        call.assert_called_once_with(RECIPE, [SIDE])
+        assert out == f"{RECIPE} pairs with: {SIDE}"
+
+    @patch("mcp_server._set_pairings", return_value={"recipe": RECIPE, "pairs_with": []})
+    def test_clears(self, _):
+        assert mcp_server.set_pairings(RECIPE, []) == f"{RECIPE} has no pairings now."
+
+    @patch("mcp_server._set_pairings", return_value={"error": "No recipe is named 'Nope'."})
+    def test_error(self, _):
+        assert mcp_server.set_pairings(RECIPE, ["Nope"]) == "Not changed: No recipe is named 'Nope'."
+
+    @patch("mcp_server._set_pairings")
+    def test_inexact_recipe_writes_nothing(self, call):
+        assert "Did you mean" in mcp_server.set_pairings("sriracha", [SIDE]) and call.call_count == 0
+
+    @patch("mcp_server._save_recipe", return_value={"status": "success", "recipe_name": "T"})
+    def test_save_recipe_passes_pairings_only_when_given(self, save):
+        mcp_server.save_recipe("T", [], [])
+        assert "pairs_with" not in save.call_args.args[0]
+        mcp_server.save_recipe("T", [], [], pairs_with=[SIDE])
+        assert save.call_args.args[0]["pairs_with"] == [SIDE]
+
+
 def _board(cooked_at=None):
     return {"cooks": [{"id": 92, "recipe": RECIPE, "date": "2026-12-02", "meal": "dinner", "cooked_at": cooked_at,
                        "placements": [{"id": 1, "destination": "slot", "date": "2026-12-02", "meal": "dinner"},

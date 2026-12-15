@@ -76,6 +76,17 @@ def get_recipe(name: str) -> dict:
         return {"error": f"API request failed: {e}"}
 
 
+def set_pairings(recipe: str, pairs_with: list) -> dict:
+    """Replace the list of recipes that ``recipe`` pairs with ([] clears it)."""
+    try:
+        r = requests.post(f"{API_BASE}/api/recipes/{quote(recipe, safe='')}/pairings",
+                          json={"pairs_with": pairs_with}, timeout=15)
+        data = r.json()
+    except (requests.exceptions.RequestException, ValueError) as e:
+        return {"error": f"API request failed: {e}"}
+    return data if r.status_code < 400 else {"error": data.get("error") or f"HTTP {r.status_code}"}
+
+
 def get_meal_plan(week: str) -> dict:
     """Get meal plan for a given week (e.g., '2026-W11')."""
     try:
