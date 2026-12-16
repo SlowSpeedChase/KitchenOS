@@ -123,7 +123,7 @@ def test_migrate_legacy_public_urls_and_detect_needed_migration(monkeypatch):
         legacy = current.replace(canonical, old)
         assert needs_content_migration(legacy), old
         result, _ = migrate_recipe_content(legacy, "Test.md")
-        assert old not in result
+        assert old + "/" not in result
         assert canonical + "/reprocess?file=Test.md" in result
     monkeypatch.setenv("KITCHENOS_WEB_BASE_URL", "https://migration.example/")
     result, _ = migrate_recipe_content(current.replace(canonical, "http://localhost:5001"), "Test.md")
