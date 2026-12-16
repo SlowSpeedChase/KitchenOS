@@ -191,3 +191,14 @@ def test_every_caption_on_a_card_has_its_label(vault):
             assert prop.split(".")[0] in ("file", "note", "formula"), (v["name"], prop)
             if prop != "file.name":
                 assert prop in base["properties"], (v["name"], prop)
+
+
+def test_plan_note_embeds_the_configured_planner_and_home_links_to_it(vault, monkeypatch):
+    vault.add("Tofu Bowl")
+    monkeypatch.setenv("KITCHENOS_WEB_BASE_URL", "https://kitchen.example")
+    hn.write(DAY)
+    plan = (vault / "Plan.md").read_text(encoding="utf-8")
+    assert '<iframe src="https://kitchen.example/meal-planner"' in plan
+    assert "[Open in the browser](https://kitchen.example/meal-planner)" in plan
+    assert "[[Plan|" in (vault / "Home.md").read_text(encoding="utf-8")
+    assert hn.write(DAY) == 0

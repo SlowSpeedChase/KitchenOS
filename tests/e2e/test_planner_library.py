@@ -386,3 +386,31 @@ class TestCardMacros:
         # And they're genuinely different renderings, not three copies.
         assert len({got["per_serving"], got["whole_batch"], got["implausible"]}) == 3
         assert page_errors == []
+
+
+@covers("/meal-planner")
+def test_recipe_photos_load_only_as_they_come_into_view(live_server, page, page_errors):
+    """All at once, the gateway refused some requests, the planner's own data included."""
+    asked = []
+
+    def with_photos(route):  # the test vault leaves the image files out
+        data = route.fetch().json()
+        for r in (data if isinstance(data, list) else data["recipes"]):
+            r["image"] = f"{r['name']}.jpg"
+        route.fulfill(json=data)
+
+    page.route("**/api/recipes", with_photos)
+    page.route("**/images/**", lambda r: (asked.append(r.request.url), r.fulfill(
+        content_type="image/svg+xml", body='<svg xmlns="http://www.w3.org/2000/svg"/>')))
+    _open(page, live_server)
+    page.wait_for_timeout(1000)
+    total = page.locator(".recipe-card.has-image").count()
+    assert total > 60, "the library has too few photos to prove anything"
+    assert len(set(asked)) < 40, f"{len(set(asked))} of {total} photos asked for on load"
+
+    last = page.locator(".recipe-card.has-image:not(.hidden)").last
+    assert not last.evaluate("c => c.style.backgroundImage")
+    last.scroll_into_view_if_needed()
+    page.wait_for_function(
+        "c => c.style.backgroundImage.includes('/images/')", arg=last.element_handle())
+    assert page_errors == []

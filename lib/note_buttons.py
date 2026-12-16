@@ -1,4 +1,4 @@
-"""Buttons in generated plan and shopping notes.
+"""Buttons in generated plan, shopping and recipe notes.
 
 They open the website page that does the job. The old ``kitchenos://`` links needed a
 helper app that exists on no device, and never could have worked on an iPad.
@@ -7,6 +7,7 @@ helper app that exists on no device, and never could have worked on an iPad.
 from __future__ import annotations
 
 import re
+from urllib.parse import quote
 
 from lib.web_origin import web_origin
 
@@ -42,3 +43,27 @@ def modernize(text: str) -> str:
     text = _OLD_ADD.sub("", text)
     text = _OLD_PLAN.sub(lambda m: "\n".join(shopping_list(m[1])), text)
     return _OLD_SEND.sub(lambda m: "\n".join(send_to_reminders(m[1])), text)
+
+
+#: Plain HTML with its own style: the Buttons plugin and CSS snippets are set up per
+#: device, and the server cannot put either on an iPad.
+_PLAN_STYLE = ("display:block;padding:14px 20px;border-radius:12px;background:#b4532a;"
+               "color:#fff;font-size:19px;font-weight:700;text-align:center;"
+               "text-decoration:none")
+_PLAN_LINE = re.compile(r'^<a class="kitchenos-plan"[^\n]*\n+', re.MULTILINE)
+_FRONTMATTER = re.compile(r"\A---\n.*?\n---\n", re.DOTALL)
+
+
+def plan_it(filename: str) -> str:
+    """The large button at the top of a recipe note: opens the one-tap plan page."""
+    url = f"{web_origin()}/add-to-meal-plan?recipe={quote(filename, safe='')}"
+    return f'<a class="kitchenos-plan" href="{url}" style="{_PLAN_STYLE}">📅 Plan it</a>\n\n'
+
+
+def with_plan_button(text: str, filename: str) -> str:
+    """A recipe note with exactly one, current Plan it button. No frontmatter: unchanged."""
+    fm = _FRONTMATTER.match(text)
+    if not fm:
+        return text
+    body = _PLAN_LINE.sub("", text[fm.end():], count=1).lstrip("\n")
+    return f"{fm[0]}\n{plan_it(filename)}{body}"

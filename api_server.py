@@ -3541,6 +3541,51 @@ def _week_label(week_id: str) -> str:
         return week_id
 
 
+def _quick_plan_grid(recipe_display: str) -> str:
+    """The next seven days by meal, one tap each, showing what is already there."""
+    from html import escape
+    from lib import window_view
+    from lib.today import today
+
+    start = today()
+    planned: dict[tuple[str, str], list[str]] = {}
+    try:
+        payload = window_view.window_payload(start, paths.vault_root(), paths.recipes_dir())
+        for d in payload["days"]:
+            for m in d["meals"]:
+                planned.setdefault((d["date"], m["meal"]), []).append(m["name"])
+    except Exception as e:  # what is already planned is a hint; adding must still work
+        print(f"Warning: plan grid could not read the week: {e}", file=sys.stderr)
+
+    rows = []
+    for i in range(7):
+        d = start + timedelta(days=i)
+        day = "Today" if i == 0 else "Tomorrow" if i == 1 else d.strftime("%A")
+        cells = []
+        for slot in SLOT_VOCAB:
+            names = planned.get((d.isoformat(), slot), [])
+            what = (f'<span class="has">{escape(", ".join(names))}</span>' if names
+                    else '<span class="plus" aria-hidden="true">+</span>')
+            label = f"{day} {slot}" + (f", already has {', '.join(names)}" if names else "")
+            cells.append(f'<button class="pick" name="pick" value="{d.isoformat()} {slot}" '
+                         f'aria-label="{escape(label)}"><span class="slot">{slot.title()}'
+                         f'</span>{what}</button>')
+        rows.append(f'<div class="day"><h3>{day} <small>{d.strftime("%b %-d")}</small></h3>'
+                    f'<div class="slots">{"".join(cells)}</div></div>')
+    return (f'<form method="POST" action="/add-to-meal-plan" class="quick">'
+            f'<input type="hidden" name="recipe" value="{escape(recipe_display)}">'
+            f'<input type="hidden" name="mode" value="direct">{"".join(rows)}</form>')
+
+
+def _parse_pick(pick: str) -> tuple[str, str, str]:
+    """'2026-12-17 dinner' -> (week, day name, slot). ValueError if it is neither."""
+    raw, _, slot = pick.partition(" ")
+    d = date.fromisoformat(raw)
+    if slot not in SLOT_VOCAB:
+        raise ValueError(f"not a meal: {slot!r}")
+    return d.strftime("%G-W%V"), d.strftime("%A"), slot
+
+
 _INVALID_MEAL_NAME_CHARS = ('/', ':', '\\')
 
 
@@ -3558,7 +3603,8 @@ def _validate_meal_name(name: str) -> str | None:
 
 
 def _render_add_form(recipe_display: str, error: str | None = None) -> str:
-    """Screen 1: branch picker + conditional fields."""
+    """Screen 1: the one-tap week, then the branch picker + conditional fields."""
+    from html import escape
     weeks = _generate_week_options()
     days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
     meals = ['Breakfast', 'Lunch', 'Snack', 'Dinner']
@@ -3578,12 +3624,14 @@ def _render_add_form(recipe_display: str, error: str | None = None) -> str:
     )
 
     return _html_page("Add to Meal Plan", f'''
-<h2>Add to Meal Plan</h2>
-<div class="recipe-name">{recipe_display}</div>
+<h2>Plan it</h2>
+<div class="recipe-name">{escape(recipe_display)}</div>
 {error_html}
 {_dislike_banner([recipe_display])}
+{_quick_plan_grid(recipe_display)}
+<details class="more"{' open' if error else ''}><summary>Another week, or part of a meal</summary>
 <form method="POST" action="/add-to-meal-plan">
-    <input type="hidden" name="recipe" value="{recipe_display}">
+    <input type="hidden" name="recipe" value="{escape(recipe_display)}">
 
     <label class="branch"><input type="radio" name="mode" value="direct" checked onchange="toggleFields(this.value)">Schedule directly</label>
     <label class="branch {('disabled' if not has_meals else '')}"><input type="radio" name="mode" value="existing" {existing_disabled} onchange="toggleFields(this.value)">{existing_label}</label>
@@ -3610,6 +3658,7 @@ def _render_add_form(recipe_display: str, error: str | None = None) -> str:
 
     <button type="submit">Submit</button>
 </form>
+</details>
 
 <script>
     function toggleFields(mode) {{
@@ -3632,8 +3681,22 @@ def _render_add_form(recipe_display: str, error: str | None = None) -> str:
     }});
 </script>
 ''', extra_css='''
-    body { max-width: 480px; padding: 1.5rem; }
+    body { max-width: 640px; padding: 1.5rem; }
     h2 { margin-top: 0; }
+    .day h3 { margin: 1rem 0 0.35rem; font-size: 1rem; }
+    .day small { color: var(--muted); font-weight: 400; }
+    .slots { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.5rem; }
+    button.pick { margin: 0; padding: 0.5rem; min-height: 72px; font-size: 13px;
+             font-weight: 400; background: var(--surface); color: var(--ink);
+             border: 1px solid var(--line); display: flex; flex-direction: column;
+             align-items: center; gap: 0.25rem; }
+    .pick .slot { font-weight: 600; }
+    .pick .plus { font-size: 22px; line-height: 1; color: var(--app-kitchenos); }
+    .pick .has { color: var(--muted); font-size: 12px; overflow: hidden;
+             display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+             overflow-wrap: anywhere; }
+    .more { margin-top: 1.75rem; border-top: 1px solid var(--line); padding-top: 1rem; }
+    .more summary { cursor: pointer; padding: 0.75rem 0; font-weight: 600; }
     .recipe-name { background: var(--raised); padding: 0.75rem;
                    border-radius: var(--radius-box); margin-bottom: 1.5rem;
                    font-weight: 600; }
@@ -3661,17 +3724,39 @@ def _render_add_form(recipe_display: str, error: str | None = None) -> str:
 ''')
 
 
-def _success_page_for_wikilink(wikilink_target: str, day: str, meal: str, week: str,
-                               warning: str = '') -> str:
-    """Green confirmation card after a slot insert. Works for [[Recipe]] or [[Meal: X]]."""
+def _planned_page(what: str, week: str, cook_date: str, slot: str, *,
+                  note: str, undo: str, warning: str = '') -> str:
+    """Confirmation after planning. ``note``: the vault note to return to; ``undo``: the
+    API path whose DELETE takes this one addition back."""
+    from html import escape
     from urllib.parse import quote
-    encoded_file = quote(f"Meal Plans/{week}", safe='')
+    d = date.fromisoformat(cook_date)
+    when = f"{d.strftime('%A')} {slot}, {d.strftime('%b %-d')}"
     return _html_page("KitchenOS", f'''
-<div class="card ok"><strong>Added!</strong><br>
-[[{wikilink_target}]] &rarr; {day} {meal} ({week})</div>
+<div class="card ok" id="done" role="status"><strong>Added!</strong><br>
+{escape(what)} &rarr; {when}</div>
 {warning}
-<p><a href="obsidian://open?vault={VAULT_NAME}&file={encoded_file}">View Meal Plan</a></p>
-<p><a href="obsidian://open?vault={VAULT_NAME}">Back to Obsidian</a></p>
+<p><button id="undo" data-path="{escape(undo)}">Undo</button></p>
+<p><a class="btn" href="obsidian://open?vault={quote(VAULT_NAME)}&file={quote(note, safe='')}">Back to Obsidian</a></p>
+<p><a href="/meal-planner?week={week}">Open the planner</a></p>
+<script>
+document.getElementById('undo').addEventListener('click', async (e) => {{
+    const button = e.currentTarget, done = document.getElementById('done');
+    button.disabled = true;
+    try {{
+        const r = await fetch(button.dataset.path, {{method: 'DELETE'}});
+        if (!r.ok) throw new Error(r.status);
+        done.textContent = 'Removed from the plan.';
+        button.remove();
+    }} catch (_) {{
+        button.disabled = false;
+        button.textContent = 'Undo did not work. Try again';
+    }}
+}});
+</script>
+''', extra_css='''
+    #undo { padding: 0.75rem 1.5rem; font-size: 16px; border-radius: var(--radius-box);
+            border: 1px solid var(--line); background: var(--surface); color: var(--ink); }
 ''')
 
 
@@ -3778,8 +3863,9 @@ def _schedule_meal_bundle(meal_name: str, week: str, day: str, meal: str):
     _sync_cook_history(*[c["recipe"] for c in bundle["cooks"]])
     # Unchanged confirmation copy: from the user's side this is still "the plate
     # is on Tuesday dinner".
-    return _success_page_for_wikilink(
-        f"Meal: {meal_name}", day, meal, week,
+    return _planned_page(
+        meal_name, week, cook_date, slot, note=f"Meals/{meal_name}",
+        undo=f"/api/bundles/{bundle['bundle_id']}",
         warning=_dislike_banner(dict.fromkeys(c["recipe"] for c in bundle["cooks"])))
 
 
@@ -3836,8 +3922,9 @@ def _schedule_recipe_directly(recipe: str, week: str, day: str, meal: str):
         date=cook_date, meal=slot, initial_placement_count=1.0)
     _regen_weeks(cook["week"], _iso_week_of(cook_date))
     _sync_cook_history(cook["recipe"])
-    return _success_page_for_wikilink(recipe, day, meal, week,
-                                      warning=_dislike_banner([recipe_name]))
+    return _planned_page(recipe_name, week, cook_date, slot, note=f"Recipes/{recipe_name}",
+                         undo=f"/api/cooks/{cook['id']}",
+                         warning=_dislike_banner([recipe_name]))
 
 
 @app.route('/add-to-meal-plan', methods=['GET'])
@@ -3864,6 +3951,11 @@ def add_to_meal_plan():
         week = request.form.get('week')
         day = request.form.get('day')
         meal = request.form.get('meal')
+        if pick := request.form.get('pick'):
+            try:
+                week, day, meal = _parse_pick(pick)
+            except ValueError:
+                return error_page("Error: that day or meal is not valid"), 400
         if not all([week, day, meal]):
             return error_page("Error: recipe, week, day, and meal are all required"), 400
         return _schedule_recipe_directly(recipe, week, day, meal)

@@ -162,7 +162,7 @@ search for `kitchenos-*` instead.
 | `com.kitchenos.dashboard-update` | Daily 6:15am — refreshes `Cook Now.md` and Home |
 | `com.kitchenos.mealplan` | Daily 6am — generates weekly meal plan templates 2 weeks ahead |
 | `com.kitchenos.vault-sync` | Always on — sends the vault to other devices through Obsidian Sync (`lib/vault_sync.py`) |
-| `com.kitchenos.vault-sync-check` | Every 15 min — refreshes Home and the recipe cards (`lib/home_note.py`, `lib/recipe_cards.py`), daily vault backup, parity check, one Reminder per outage |
+| `com.kitchenos.vault-sync-check` | Every 15 min — puts right edited or stale plan notes and `Inventory.md` (`lib/generated_notes.py`), refreshes Home, `Plan.md` and the recipe cards (`lib/home_note.py`, `lib/recipe_cards.py`), daily vault backup, parity check, one Reminder per outage |
 | `com.kitchenos.receipt-ingest` | Hourly (:25) — fetches receipt/CSA emails, parses, updates the inventory DB |
 
 Install/restart/log commands and full detail live in `docs/OPERATIONS.md`.

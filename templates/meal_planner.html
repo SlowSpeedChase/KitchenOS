@@ -4575,8 +4575,19 @@
             }
         }
 
+        // A card's photo loads when the card comes into view. Asking for every photo
+        // at once made the gateway refuse requests, the planner's own data included.
+        const photoObserver = new IntersectionObserver((entries) => {
+            for (const { isIntersecting, target } of entries) {
+                if (!isIntersecting) continue;
+                target.style.backgroundImage = target.dataset.photo;
+                photoObserver.unobserve(target);
+            }
+        }, { rootMargin: '200px' });
+
         function renderRecipes() {
             const list = document.getElementById('recipe-list');
+            photoObserver.disconnect();
             list.innerHTML = '';
 
             const searchTerm = (document.getElementById('search-input').value || '').toLowerCase();
@@ -4603,7 +4614,8 @@
                 // Apply background image if available
                 if (recipe.image) {
                     card.classList.add('has-image');
-                    card.style.backgroundImage = `url(/images/${encodeURIComponent(recipe.image)})`;
+                    card.dataset.photo = `url(/images/${encodeURIComponent(recipe.image)})`;
+                    photoObserver.observe(card);
                 }
 
                 const obsidianUrl = `obsidian://open?vault=KitchenOS&file=${encodeURIComponent('Recipes/' + recipe.name)}`;

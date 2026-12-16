@@ -57,3 +57,59 @@ def test_no_writer_produces_a_dead_button():
     for rel in ("lib/week_view.py", "lib/meal_plan_parser.py",
                 "templates/meal_plan_template.py", "templates/shopping_list_template.py"):
         assert "kitchenos://" not in (repo / rel).read_text(encoding="utf-8"), rel
+
+
+RECIPE = ("---\ntitle: Mac & Cheese\n---\n\n> [!tools]- Tools\n> ```button\n> name Add to Meal Plan\n"
+          "> type link\n> action http://chases-mac-mini.taila69703.ts.net:5001/add-to-meal-plan?recipe=x\n"
+          "> ```\n\n# Mac & Cheese\n\nSee http://localhost:5001/notes\n")
+
+
+def test_plan_button_is_first_and_safe_to_add_twice():
+    once = note_buttons.with_plan_button(RECIPE, "Mac & Cheese.md")
+    assert once.startswith('---\ntitle: Mac & Cheese\n---\n\n<a class="kitchenos-plan" ')
+    assert "add-to-meal-plan?recipe=Mac%20%26%20Cheese.md" in once
+    assert once.endswith(RECIPE.split("---\n\n", 1)[1])
+    assert note_buttons.with_plan_button(once, "Mac & Cheese.md") == once
+
+
+def test_a_renamed_recipe_gets_a_current_button():
+    old = note_buttons.with_plan_button(RECIPE, "Old.md")
+    new = note_buttons.with_plan_button(old, "New.md")
+    assert new.count("kitchenos-plan") == 1 and "recipe=New.md" in new
+
+
+def test_a_note_without_frontmatter_is_left_alone():
+    assert note_buttons.with_plan_button("# Just text\n", "A.md") == "# Just text\n"
+
+
+def test_a_filename_cannot_break_out_of_the_link():
+    line = note_buttons.plan_it('A "><script>.md')
+    assert "<script>" not in line and line.count('"') == 6
+
+
+def test_script_previews_then_updates_only_buttons(tmp_path, monkeypatch):
+    import os
+    from scripts import add_plan_buttons
+    monkeypatch.setenv("KITCHENOS_VAULT", str(tmp_path))
+    (tmp_path / "Recipes").mkdir()
+    note, grid = tmp_path / "Recipes/Mac & Cheese.md", tmp_path / "Recipes/Mac & Cheese.grid.json"
+    note.write_text(RECIPE)
+    grid.write_text("{}")
+    os.utime(note, (1000, 1000))
+    assert add_plan_buttons.run(apply=False) == (["Mac & Cheese.md"], [])
+    assert note.read_text() == RECIPE
+    add_plan_buttons.run(apply=True)
+    text = note.read_text()
+    assert "> action https://chases-mac-mini.taila69703.ts.net/add-to-meal-plan" in text
+    assert "See http://localhost:5001/notes" in text, "the recipe's own words are not ours to edit"
+    assert grid.stat().st_mtime >= note.stat().st_mtime, "the cached card layout went stale"
+    assert list((tmp_path / "Recipes/.history").iterdir())
+    assert add_plan_buttons.run(apply=True) == ([], [])
+
+
+def test_the_button_changes_nothing_the_recipe_parser_reads():
+    from lib.recipe_parser import parse_recipe_body, parse_recipe_file
+    before, after = (parse_recipe_file(t) for t in
+                     (RECIPE, note_buttons.with_plan_button(RECIPE, "Mac & Cheese.md")))
+    assert before["frontmatter"] == after["frontmatter"]
+    assert parse_recipe_body(before["body"]) == parse_recipe_body(after["body"])

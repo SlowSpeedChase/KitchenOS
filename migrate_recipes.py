@@ -43,6 +43,8 @@ _LEGACY_ORIGIN = re.compile(
     r"http://(?:localhost|100\.103\.114\.106|100\.111\.6\.10|"
     r"chases-mac-mini\.taila69703\.ts\.net|Chases-Mac-mini\.local):5001"
     r"(?=[/?#\s)]|$)"
+    r"|https://chases-mac-mini\.taila69703\.ts\.net:8445"
+    r"(?=[/?#\s)]|$)"
 )
 
 

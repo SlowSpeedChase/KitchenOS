@@ -324,8 +324,8 @@ that needs vault access.
 ### P3 — Obsidian vault / web app parity
 
 **Designed 2026-12-15:** `docs/superpowers/specs/2026-12-15-obsidian-parity-design.md`.
-Slice 1 (always-on sync) is live. Slice 2 (photos and a Home note) is built; slice 3 is
-planning from the iPad.
+Slices 1 (always-on sync) and 2 (photos and a Home note) are live. Slice 3 (planning from the
+iPad) is built; the embedded planner still needs a try on the real iPad.
 
 The vault is reported as messy, with the web app as the primary interface and the
 vault valued for browsing raw data. That's consistent with the existing

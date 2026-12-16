@@ -600,6 +600,9 @@
                 // author, not a note — same class as the buttons.
                 if (/^<!--.*-->\s*$/.test(bare.trim())) continue;
 
+                // The note's Plan it button; this page's header has its own.
+                if (bare.startsWith('<a class="kitchenos-plan"')) continue;
+
                 const callout = bare.match(/^\[!(\w+)\]-?\s*(.*)$/);
                 if (callout) {
                     inToolsCallout = callout[1].toLowerCase() === 'tools';

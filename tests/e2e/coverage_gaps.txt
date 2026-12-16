@@ -1,7 +1,6 @@
 # Routes with no interface test yet. One per line: route | reason.
 # This list may only shrink. Phase 3 burns it down.
 /add-recipe | no interface test at baseline 2026-12-11
-/add-to-meal-plan | no interface test at baseline 2026-12-11
 /api/apple-integration/conflicts/<conflict_id> | no interface test at baseline 2026-12-11
 /api/apple-integration/conflicts/<conflict_id>/resolve | no interface test at baseline 2026-12-11
 /api/apple-integration/defaults/<domain> | no interface test at baseline 2026-12-11

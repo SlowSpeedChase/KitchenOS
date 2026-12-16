@@ -1,4 +1,5 @@
 """Tests for API server endpoints"""
+import re
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
@@ -878,6 +879,54 @@ class TestScheduleMeal:
 
         assert response.status_code == 400
         assert b'Invalid week format' in response.data
+
+
+class TestPlanIt:
+    """The one-tap week at the top of /add-to-meal-plan."""
+
+    @pytest.fixture(autouse=True)
+    def _vault(self, tmp_vault, tmp_db, monkeypatch):
+        from lib import today
+        from datetime import date
+        for folder in ("Recipes", "Meal Plans", "Meals"):
+            (tmp_vault / folder).mkdir(exist_ok=True)
+        monkeypatch.setattr(today, "today", lambda: date(2026, 12, 19))
+
+    def test_seven_days_from_today_across_the_week_end(self, client):
+        html = client.get('/add-to-meal-plan?recipe=Stew.md').get_data(as_text=True)
+        picks = re.findall(r'name="pick" value="([^"]+)"', html)
+        assert len(picks) == 28
+        assert picks[0] == "2026-12-19 breakfast" and picks[-1] == "2026-12-25 dinner"
+        assert not re.search(r">[^<]*2026-W\d\d[^<]*<", html), "a week id reached the reader"
+
+    def test_a_pick_lands_in_the_week_that_owns_the_day(self, client):
+        from lib import serving_ledger
+        r = client.post('/add-to-meal-plan', data={
+            'recipe': 'Stew', 'mode': 'direct', 'pick': '2026-12-21 dinner'})
+        html = r.get_data(as_text=True)
+        assert r.status_code == 200 and "Monday dinner, Dec 21" in html
+        cook, = serving_ledger.cooks_for_week("2026-W52")
+        assert (cook["recipe"], cook["date"], cook["meal"]) == ("Stew", "2026-12-21", "dinner")
+        assert f'data-path="/api/cooks/{cook["id"]}"' in html
+        again = client.get('/add-to-meal-plan?recipe=Pie').get_data(as_text=True)
+        assert 'aria-label="Monday dinner, already has Stew"' in again
+
+    @pytest.mark.parametrize("pick", ["2026-12-21", "2026-12-21 brunch", "soon dinner", "x"])
+    def test_a_bad_pick_plans_nothing(self, client, pick):
+        from lib import serving_ledger
+        r = client.post('/add-to-meal-plan', data={
+            'recipe': 'Stew', 'mode': 'direct', 'pick': pick})
+        assert r.status_code == 400
+        assert serving_ledger.cooks_for_week("2026-W52") == []
+
+    def test_a_recipe_name_is_text_not_markup(self, client):
+        html = client.get('/add-to-meal-plan?recipe=%3Cimg%20src=x%3E').get_data(as_text=True)
+        assert "<img" not in html
+
+    def test_an_unreadable_week_still_lets_you_plan(self, client, monkeypatch):
+        from lib import window_view
+        monkeypatch.setattr(window_view, "window_payload", lambda *a: 1 / 0)
+        assert b'name="pick"' in client.get('/add-to-meal-plan?recipe=Stew').data
 
 
 class TestAddToMealPlanFormRender:

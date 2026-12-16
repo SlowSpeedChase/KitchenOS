@@ -1093,7 +1093,9 @@ Keeps the vault in **Obsidian Sync** with no Obsidian window open, using the off
 `obsidian-headless` client (open beta, version pinned in `scripts/vault_sync.py`, installed
 under `~/Library/Application Support/KitchenOS Sync/`). Needs an active Obsidian Sync plan.
 
-`com.kitchenos.vault-sync-check` runs every 15 minutes. It refreshes Home (below), takes the
+`com.kitchenos.vault-sync-check` runs every 15 minutes. It puts right plan notes
+and `Inventory.md` that were edited or went stale (`lib/generated_notes.py`; a typed plan note
+is copied to `.history/` first), refreshes Home (below), takes the
 day's backup (newest 14
 kept, in `KitchenOS Sync/backups/`), compares every note and photo with the cloud copy, and
 adds one Reminder to the **KitchenOS** list per outage. `/system-health` shows the same check.
@@ -1120,6 +1122,21 @@ launchctl kickstart -k gui/$(id -u)/com.kitchenos.vault-sync
 
 **Never run this and the desktop app's Sync on the same Mac.** Obsidian warns it can cause
 conflicts. To restore: stop the job first, then unpack a backup.
+
+### Planning from Obsidian
+
+Needs Tailscale on the device; browsing does not.
+
+- Every recipe note opens with **Plan it**, which opens `/add-to-meal-plan`: the next seven
+  days by meal, one tap, with Undo. New and refreshed recipes get it from the template.
+- `Plan.md` embeds the live planner (`home_note.render_plan`). Home links to it.
+
+```bash
+.venv/bin/python scripts/add_plan_buttons.py            # recipes missing a current button
+.venv/bin/python scripts/add_plan_buttons.py --apply    # add it; repair old tool addresses
+```
+
+A meal typed into a plan note is not a plan: the next check removes it.
 
 ### Home and recipe pictures in Obsidian
 
