@@ -178,3 +178,16 @@ def test_a_photo_that_went_missing_falls_back_to_the_card(vault):
     hn.write(DAY)
     assert (vault / "Recipes/Images/Cards/Lost.svg").exists()
     assert '!["Lost"].contains(file.basename)' in _base(vault)["formulas"]["photo"]
+
+
+def test_every_caption_on_a_card_has_its_label(vault):
+    # Obsidian 1.14 matches a note property's displayName only by its full id
+    # (note.total_time); a bare key printed "total_time" on every Newest card.
+    vault.add("Tofu Bowl")
+    hn.write(DAY)
+    base = _base(vault)
+    for v in base["views"]:
+        for prop in v["order"]:
+            assert prop.split(".")[0] in ("file", "note", "formula"), (v["name"], prop)
+            if prop != "file.name":
+                assert prop in base["properties"], (v["name"], prop)

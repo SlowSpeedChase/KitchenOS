@@ -214,7 +214,7 @@ def render(day: date, lost_photos: Iterable[str] = ()) -> tuple[str, str]:
             sort=[{"property": f"formula.{caption}_rank", "direction": "ASC"}]))
     newest = [{"property": "date_added", "direction": "DESC"},
               {"property": "file.name", "direction": "ASC"}]
-    plain = ["formula.name", "total_time"]
+    plain = ["formula.name", "note.total_time"]
     views.append(_view("Newest", [], plain, sort=newest, limit=PER_SECTION))
     views.append(_view("All Recipes", [], plain,
                        sort=[{"property": "file.name", "direction": "ASC"}]))
@@ -232,7 +232,7 @@ def render(day: date, lost_photos: Iterable[str] = ()) -> tuple[str, str]:
         "formulas": formulas,
         "properties": {
             "formula.name": {"displayName": "Recipe"},
-            "total_time": {"displayName": "Time"},
+            "note.total_time": {"displayName": "Time"},
             **{f"formula.{c}": {"displayName": _CAPTION_LABEL[c]}
                for c in _CAPTION.values() if c in formulas},
         },
