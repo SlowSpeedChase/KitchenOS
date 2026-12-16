@@ -114,11 +114,12 @@ fat: 12
 def test_migrate_legacy_public_urls_and_detect_needed_migration(monkeypatch):
     from migrate_recipes import migrate_recipe_content, needs_content_migration
     from templates.recipe_template import generate_tools_callout
-    canonical = "https://chases-mac-mini.taila69703.ts.net"
+    canonical = "https://chases-mac-mini.taila69703.ts.net:8445"
     current = '---\ntitle: Test\ncssclasses:\n  - recipe\n---\n' + generate_tools_callout("Test.md")
     # Build the already-current fixture independently of the old generator.
     current = current.replace("http://chases-mac-mini.taila69703.ts.net:5001", canonical)
-    for old in ("http://localhost:5001", "http://100.103.114.106:5001", "http://100.111.6.10:5001", "http://chases-mac-mini.taila69703.ts.net:5001", "http://Chases-Mac-mini.local:5001"):
+    for old in ("http://localhost:5001", "http://100.103.114.106:5001", "http://100.111.6.10:5001", "http://chases-mac-mini.taila69703.ts.net:5001", "http://Chases-Mac-mini.local:5001",
+                "https://chases-mac-mini.taila69703.ts.net"):
         legacy = current.replace(canonical, old)
         assert needs_content_migration(legacy), old
         result, _ = migrate_recipe_content(legacy, "Test.md")

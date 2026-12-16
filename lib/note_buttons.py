@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from urllib.parse import quote
 
-from lib.web_origin import web_origin
+from lib.web_origin import RETIRED_ORIGIN, web_origin
 
 #: On the shopping-list page, says which of its two jobs the button meant.
 SEND = "#send-to-reminders"
@@ -30,14 +30,21 @@ def send_to_reminders(week: str) -> list[str]:
     return _button("Check Off or Send to Reminders", week, SEND)
 
 
+_ACTION = re.compile(r"^(?:> )?action .*$", re.MULTILINE)
 _BLOCK = r"```button\n(?:(?!```).*\n)*?"
 _OLD_PLAN = re.compile(_BLOCK + r"action kitchenos://generate-shopping-list\?week=([\w-]+)\n```")
 _OLD_SEND = re.compile(_BLOCK + r"action kitchenos://send-to-reminders\?week=([\w-]+)\n```")
 _OLD_ADD = re.compile(_BLOCK + r"action QuickAdd: Add Ingredients to Shopping List\n```\n*")
 
 
+def current_addresses(text: str) -> str:
+    """Point buttons at today's website address. The note's own words are never touched."""
+    return _ACTION.sub(lambda m: RETIRED_ORIGIN.sub(lambda _: web_origin(), m[0]), text)
+
+
 def modernize(text: str) -> str:
     """Replace the dead buttons of an existing note, leaving everything else alone."""
+    text = current_addresses(text)
     if "kitchenos://" not in text:
         return text
     text = _OLD_ADD.sub("", text)

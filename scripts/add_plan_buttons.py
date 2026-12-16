@@ -16,17 +16,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from lib import paths  # noqa: E402
 from lib.backup import write_note  # noqa: E402
-from lib.note_buttons import with_plan_button  # noqa: E402
-from lib.web_origin import web_origin  # noqa: E402
-from migrate_recipes import _LEGACY_ORIGIN  # noqa: E402
+from lib.note_buttons import current_addresses, with_plan_button  # noqa: E402
 
 
 def updated(text: str, filename: str) -> str:
-    """Only button lines get a new address; the recipe's own text is never touched."""
-    lines = [_LEGACY_ORIGIN.sub(lambda _: web_origin(), line)
-             if line.startswith("> action ") else line
-             for line in text.split("\n")]
-    return with_plan_button("\n".join(lines), filename)
+    return with_plan_button(current_addresses(text), filename)
 
 
 def run(apply: bool) -> tuple[list[str], list[str]]:

@@ -395,7 +395,7 @@ def test_refresh_link_uses_public_origin(tmp_path, monkeypatch):
     (tmp_path / "Recipes").mkdir()
     create_meal_plan(tmp_path / "Meal Plans", "2026-W03", {})
     markdown, _ = generate_dashboard("2026-W03", tmp_path)
-    assert "(https://chases-mac-mini.taila69703.ts.net/refresh-nutrition?week=2026-W03)" in markdown
+    assert "(https://chases-mac-mini.taila69703.ts.net:8445/refresh-nutrition?week=2026-W03)" in markdown
     monkeypatch.setenv("KITCHENOS_WEB_BASE_URL", "https://nutrition.example/")
     markdown, _ = generate_dashboard("2026-W03", tmp_path)
     assert "(https://nutrition.example/refresh-nutrition?week=2026-W03)" in markdown

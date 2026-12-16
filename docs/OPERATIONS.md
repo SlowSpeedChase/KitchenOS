@@ -169,7 +169,7 @@ content hash of `date + total + item names` on `trips.source_id` (source
 
 ### Shared home gateway
 
-The public origin is `https://chases-mac-mini.taila69703.ts.net`. DNS, TLS, Caddy, VPN On Demand,
+The public origin is `https://chases-mac-mini.taila69703.ts.net:8445`. DNS, TLS, Caddy, VPN On Demand,
 and recovery procedures live in the shared [gateway runbook](https://github.com/SlowSpeedChase/dotfiles/blob/main/docs/home-web-gateway.md).
 Keep local service/operator probes on `http://localhost:5001`; the Flask
 service remains the gateway's HTTP upstream.
@@ -210,7 +210,7 @@ Writes `Dashboards/KitchenOS Web.md` — a tap-anywhere launcher for the web app
 (Meal Planner, Nutrition Review, Inventory Review, System Health, Paste a
 Receipt, current plan/shopping list). Links point at `KITCHENOS_WEB_BASE_URL`
 (default the canonical HTTPS origin
-`https://chases-mac-mini.taila69703.ts.net`), so the note works from any
+`https://chases-mac-mini.taila69703.ts.net:8445`), so the note works from any
 device on the tailnet, not just localhost on the server. Re-run when the web
 base URL changes **or when `SECTIONS` in `lib/web_dashboard.py` changes**.
 
@@ -950,7 +950,7 @@ launchctl load ~/Library/LaunchAgents/com.kitchenos.calendar-sync.plist
 ```
 
 Output ICS file: `{Obsidian Vault}/meal_calendar.ics`, also served at
-`https://chases-mac-mini.taila69703.ts.net/calendar.ics`.
+`https://chases-mac-mini.taila69703.ts.net:8445/calendar.ics`.
 
 ### com.kitchenos.mac-app
 

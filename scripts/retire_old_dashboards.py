@@ -5,7 +5,7 @@
     .venv/bin/python scripts/retire_old_dashboards.py --apply
 
 Moves the old dashboards to _Archive/dashboards/ (nothing is deleted) and gives existing
-plan and shopping notes working buttons (each is backed up to .history/ first).
+plan and shopping notes working buttons at the current address (each is backed up to .history/ first).
 """
 import argparse
 import json

@@ -70,7 +70,7 @@ above) rather than running extraction in-process; most other routes read and
 write the vault and `data/kitchenos.db` directly.
 
 The shared **HTTPS home gateway** exposes the public origin
-(`https://chases-mac-mini.taila69703.ts.net`) for remote callers — the iOS
+(`https://chases-mac-mini.taila69703.ts.net:8445`) for remote callers — the iOS
 Shortcut and native iOS app. The local MCP server and macOS app retain
 loopback HTTP. `lib/web_origin.py` resolves every generated public URL from
 `KITCHENOS_WEB_BASE_URL`, legacy `KITCHENOS_API_BASE`, then the canonical

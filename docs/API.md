@@ -11,7 +11,7 @@ and why" (pipeline flow, AI stack, background services) see
 
 The API server is a synchronous Flask app (`api_server.py`), run as the
 `com.kitchenos.api` LaunchAgent on port 5001, reached through the shared HTTPS gateway at
-`https://chases-mac-mini.taila69703.ts.net`.
+`https://chases-mac-mini.taila69703.ts.net:8445`.
 
 Generated public URLs resolve through `lib.web_origin.web_origin()`:
 `KITCHENOS_WEB_BASE_URL` → deprecated `KITCHENOS_API_BASE` → the canonical

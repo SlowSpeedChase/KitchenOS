@@ -100,7 +100,7 @@ def test_script_previews_then_updates_only_buttons(tmp_path, monkeypatch):
     assert note.read_text() == RECIPE
     add_plan_buttons.run(apply=True)
     text = note.read_text()
-    assert "> action https://chases-mac-mini.taila69703.ts.net/add-to-meal-plan" in text
+    assert "> action https://chases-mac-mini.taila69703.ts.net:8445/add-to-meal-plan" in text
     assert "See http://localhost:5001/notes" in text, "the recipe's own words are not ours to edit"
     assert grid.stat().st_mtime >= note.stat().st_mtime, "the cached card layout went stale"
     assert list((tmp_path / "Recipes/.history").iterdir())
@@ -113,3 +113,14 @@ def test_the_button_changes_nothing_the_recipe_parser_reads():
                      (RECIPE, note_buttons.with_plan_button(RECIPE, "Mac & Cheese.md")))
     assert before["frontmatter"] == after["frontmatter"]
     assert parse_recipe_body(before["body"]) == parse_recipe_body(after["body"])
+
+
+def test_a_button_on_the_old_port_moves_and_nothing_else_does():
+    """Over Tailscale the portless address answers 404 to every page."""
+    old = "https://chases-mac-mini.taila69703.ts.net"
+    note = (f"See {old}/notes\n```button\nname Shopping List\ntype link\n"
+            f"action {old}/current/shopping-list?week=2026-W51\n```\n")
+    new = note_buttons.modernize(note)
+    assert f"action {old}:8445/current/shopping-list?week=2026-W51" in new
+    assert f"See {old}/notes" in new
+    assert note_buttons.modernize(new) == new
