@@ -169,8 +169,8 @@ def extract_video_id(url: str) -> Optional[str]:
     if match:
         return match.group(1)
 
-    # Try embed URL: youtube.com/embed/ID
-    match = re.search(r'youtube\.com/embed/([^?&]+)', url)
+    # Try embed and Shorts URLs: youtube.com/embed/ID, youtube.com/shorts/ID
+    match = re.search(r'youtube\.com/(?:embed|shorts)/([^?&/]+)', url)
     if match:
         return match.group(1)
 

@@ -6,6 +6,7 @@ Creates markdown shopping list files with checkboxes and send button.
 import base64
 import json
 
+from lib import note_buttons
 from templates.meal_plan_template import format_week_range
 
 
@@ -87,17 +88,7 @@ def generate_shopping_list_markdown(week: str, items: list[str],
         "",
         "---",
         "",
-        "```button",
-        "name Add Ingredients",
-        "type command",
-        "action QuickAdd: Add Ingredients to Shopping List",
-        "```",
-        "",
-        "```button",
-        "name Send to Reminders",
-        "type link",
-        f"action kitchenos://send-to-reminders?week={week}",
-        "```",
+        *note_buttons.send_to_reminders(week),
         "",
     ])
 

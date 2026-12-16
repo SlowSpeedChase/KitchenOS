@@ -43,7 +43,7 @@ def test_includes_send_button():
     )
     assert "```button" in result
     assert "Send to Reminders" in result
-    assert "kitchenos://send-to-reminders?week=2026-W04" in result
+    assert "/current/shopping-list?week=2026-W04#send-to-reminders" in result
 
 
 def test_generate_filename():
@@ -97,14 +97,3 @@ def test_items_section_header():
         items=["test item"]
     )
     assert "## Need to purchase" in result
-
-
-def test_template_includes_add_ingredients_button():
-    """Shopping list template includes QuickAdd button."""
-    from templates.shopping_list_template import generate_shopping_list_markdown
-
-    result = generate_shopping_list_markdown('2026-W04', ['item1', 'item2'])
-
-    assert '```button' in result
-    assert 'Add Ingredients' in result
-    assert 'QuickAdd: Add Ingredients to Shopping List' in result

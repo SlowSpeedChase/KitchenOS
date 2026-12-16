@@ -248,3 +248,27 @@ def test_sync_job_restarts_when_it_stops():
     plist = plistlib.loads((REPO / "ops/com.kitchenos.vault-sync.plist").read_bytes())
     assert plist["KeepAlive"] is True and plist["RunAtLoad"] is True
     assert plist["ThrottleInterval"] >= 30
+
+
+def test_a_home_failure_does_not_stop_the_parity_check(tmp_path, monkeypatch, capsys):
+    from scripts import vault_sync as job
+    (tmp_path / "Recipes").mkdir()
+    (tmp_path / "Recipes/A.md").write_text("x")
+    monkeypatch.setenv("KITCHENOS_VAULT", str(tmp_path))
+    for name in ("BACKUPS", "LAST_GOOD", "ALERT_STATE"):
+        monkeypatch.setattr(job, name, tmp_path / ".state" / name)
+    monkeypatch.setattr(job.vault_sync, "backup", lambda *a, **k: "backup")
+    monkeypatch.setattr(job.home_note, "write", lambda: 1 / 0)
+    monkeypatch.setattr(job.health_assertions, "check_vault_sync",
+                        lambda v: {"status": "ok", "detail": "same", "fix": None})
+    job.check(None)
+    out = capsys.readouterr().out
+    assert "Home refresh failed" in out and "ok: same" in out
+
+
+def test_home_is_not_rebuilt_from_a_damaged_vault(tmp_path, monkeypatch, capsys):
+    from scripts import vault_sync as job
+    monkeypatch.setattr(job, "LAST_GOOD", tmp_path / "none")
+    monkeypatch.setattr(job.home_note, "write", lambda: pytest.fail("wrote"))
+    job._refresh_home(tmp_path)
+    assert "Home skipped" in capsys.readouterr().out

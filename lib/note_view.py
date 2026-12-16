@@ -262,6 +262,9 @@ _BUTTON_ACTIONS = {
 }
 
 _ACTION = re.compile(r"kitchenos://([a-z-]+)\?week=([\w-]+)")
+# The same two jobs as lib/note_buttons writes them now: a link to the web page.
+_WEB_ACTION = re.compile(
+    r"https?://[^/\s]+/current/shopping-list\?week=([\w-]+)(#send-to-reminders)?")
 
 
 def _render_fence(kind: str, lines: list[str], week: Optional[str]) -> str:
@@ -284,10 +287,13 @@ def _render_fence(kind: str, lines: list[str], week: Optional[str]) -> str:
         if ln.strip().startswith("action "):
             action = ln.strip()[len("action "):].strip()
 
-    m = _ACTION.search(action)
-    if not m:
+    if web := _WEB_ACTION.fullmatch(action):
+        verb = "send-to-reminders" if web.group(2) else "generate-shopping-list"
+        wk = web.group(1)
+    elif m := _ACTION.search(action):
+        verb, wk = m.group(1), m.group(2)
+    else:
         return ""
-    verb, wk = m.group(1), m.group(2)
     if verb not in _BUTTON_ACTIONS:
         return ""
     cls, label = _BUTTON_ACTIONS[verb]

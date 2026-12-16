@@ -215,6 +215,12 @@ def test_extract_video_id_from_short_url():
     assert video_id == "bJUiWdM__Qw"
 
 
+def test_extract_video_id_from_shorts_url():
+    """47 recipes went without a photo because a Shorts link was not recognised."""
+    assert extract_video_id("https://youtube.com/shorts/Se5j94VmC-M?si=x") == "Se5j94VmC-M"
+    assert extract_video_id("https://m.youtube.com/shorts/LQKH5KgK0h0") == "LQKH5KgK0h0"
+
+
 def test_extract_video_id_with_extra_params():
     """Should extract video ID even with extra URL params"""
     url = "https://www.youtube.com/watch?v=bJUiWdM__Qw&t=120"

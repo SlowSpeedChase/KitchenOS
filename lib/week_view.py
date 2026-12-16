@@ -13,7 +13,7 @@ import re
 from collections import Counter
 from datetime import timedelta
 
-from lib import day_summary, paths, serving_ledger, stored_twice
+from lib import day_summary, note_buttons, paths, serving_ledger, stored_twice
 from lib.meal_plan_parser import get_week_start_date, fmt_mult
 from templates.meal_plan_template import format_week_range
 
@@ -98,11 +98,7 @@ def render_week_markdown(week: str, recipes_dir) -> str:
     lines = [
         f"# Meal Plan - {format_week_range(week)}",
         "",
-        "```button",
-        "name Generate Shopping List",
-        "type link",
-        f"action kitchenos://generate-shopping-list?week={week}",
-        "```",
+        *note_buttons.shopping_list(week),
         "",
     ]
     for i, day_name in enumerate(DAY_NAMES):

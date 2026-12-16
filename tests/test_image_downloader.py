@@ -68,3 +68,43 @@ class TestDownloadImage:
                 result = download_image("https://example.com/photo.jpg", target)
 
             assert result is None
+
+
+def _serve(monkeypatch, available):
+    """Fake the single-URL download; returns what was asked for and how it was cropped."""
+    from lib import image_downloader as mod
+    asked = []
+
+    def one(url, target):
+        asked.append(url.rsplit("/", 1)[1])
+        return target if asked[-1] in available else None
+    monkeypatch.setattr(mod, "_download", one)
+    monkeypatch.setattr(mod, "_crop", lambda p, height_for: asked.append(height_for(1600)))
+    return asked
+
+
+YOUTUBE = "https://i.ytimg.com/vi/abc/maxresdefault.jpg"
+
+
+def test_a_short_uses_its_upright_cover_cropped_square(monkeypatch, tmp_path):
+    asked = _serve(monkeypatch, {"oardefault.jpg", "maxresdefault.jpg"})
+    assert download_image(YOUTUBE, tmp_path / "a.jpg")
+    assert asked == ["oardefault.jpg", 1600]
+
+
+def test_an_ordinary_video_uses_the_large_thumbnail_uncropped(monkeypatch, tmp_path):
+    asked = _serve(monkeypatch, {"maxresdefault.jpg", "hqdefault.jpg"})
+    assert download_image(YOUTUBE, tmp_path / "a.jpg")
+    assert asked == ["oardefault.jpg", "maxresdefault.jpg"]
+
+
+def test_small_thumbnails_lose_their_black_bars(monkeypatch, tmp_path):
+    asked = _serve(monkeypatch, {"hqdefault.jpg"})
+    assert download_image(YOUTUBE, tmp_path / "a.jpg")
+    assert asked[-2:] == ["hqdefault.jpg", 900]
+
+
+def test_other_sites_are_asked_once(monkeypatch, tmp_path):
+    asked = _serve(monkeypatch, set())
+    assert download_image("https://site.test/maxresdefault.jpg", tmp_path / "a.jpg") is None
+    assert asked == ["maxresdefault.jpg"]
