@@ -101,6 +101,18 @@ def test_in_season_uses_this_month(vault):
     assert _names(_view(vault, "In Season")) == ["Winter"]
 
 
+def test_in_season_names_the_produce(vault):
+    vault.add("Winter")
+    f = vault / "Recipes/Winter.md"
+    f.write_text(f.read_text().replace(
+        "banner: null", 'seasonal_ingredients: ["kale", "not a vegetable"]\nbanner: null'))
+    hn.write(date(2026, 12, 16))
+    caption = _base(vault)["formulas"]["season"]
+    from lib.seasonality import calculate_season_score
+    assert calculate_season_score(["kale"], 12) == 1, "fixture needs a December vegetable"
+    assert '"Kale"' in caption and "not a vegetable" not in caption
+
+
 def test_picks_change_daily_but_not_within_a_day(vault):
     for i in range(40):
         vault.add(f"Dish {i}")

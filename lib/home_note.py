@@ -23,6 +23,7 @@ import yaml
 
 from lib import cook_now, meal_loader, paths, recipe_cards, recipe_index, window_view
 from lib.recipe_time import parse_minutes
+from lib.seasonality import calculate_season_score
 from lib.today import today as _today
 from lib.web_origin import web_origin
 
@@ -101,13 +102,16 @@ def _picks(day: date) -> dict[str, list[tuple[str, str]]]:
     liked = _section(lambda: exclude_disliked(library))
     meals = [r for r in liked if cook_now.meal_tier_for(r.get("dish_type")) == "meal"]
 
+    def frontmatter(name):
+        text = (paths.recipes_dir() / f"{name}.md").read_text(encoding="utf-8")
+        return parse_recipe_file(text)["frontmatter"]
+
     def quick():
         out = []
         for r in meals:
             if not r.get("total_time_minutes"):
                 continue
-            fm = parse_recipe_file((paths.recipes_dir() / f"{r['name']}.md")
-                                   .read_text(encoding="utf-8"))["frontmatter"]
+            fm = frontmatter(r["name"])
             minutes = _quick_minutes(r["total_time_minutes"], fm.get("prep_time"),
                                      fm.get("cook_time"))
             if minutes and minutes <= QUICK_MINUTES:
@@ -115,8 +119,13 @@ def _picks(day: date) -> dict[str, list[tuple[str, str]]]:
         return _todays(out, day, "quick")
 
     def season():
-        now = [(r["name"], "In season") for r in meals if day.month in (r["peak_months"] or [])]
-        return _todays(now, day, "season")
+        now = [(r["name"],) for r in meals if day.month in (r["peak_months"] or [])]
+        out = []
+        for (name,) in _todays(now, day, "season"):
+            produce = [p for p in (frontmatter(name).get("seasonal_ingredients") or [])
+                       if calculate_season_score([p], day.month)]
+            out.append((name, ", ".join(produce[:2]).capitalize() or "In season"))
+        return out
 
     def cook():
         result = cook_now.generate(recipe_index=liked, limit=PER_SECTION)

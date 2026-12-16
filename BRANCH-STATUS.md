@@ -13,6 +13,7 @@
 
 ## Left
 
+- [x] Ship check passed on be75f2e
 - [ ] Open the copy in the real Obsidian app (needs the user's approval on the Mac)
 - [ ] Go live: merge, deploy, then fetch photos and tidy the live vault
 - [ ] Home checked on the iPad with Wi-Fi off
