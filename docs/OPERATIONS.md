@@ -714,8 +714,29 @@ Changing the responsible executable can require TCC grants against the new shim.
 Check normal API functionality, background-agent names, and any required TCC access
 after approved deployment; a synthetic probe does not establish these. Keep the
 previous runtime, venv and backups through gateway/device/reboot acceptance.
+The next successful activation prunes anything older than that previous runtime.
 Run approved artifact generation from this release using the same external config
 only after both canonical gateway origins pass.
+
+#### Old releases are pruned automatically
+
+Each release is about 570 MB, mostly its venv. After a successful `activate`,
+the deployer deletes superseded releases across the main runtime and every
+`rollouts/<name>` root. It keeps:
+
+- the **live** release (named by the installed plist) and its **immediate rollback target**;
+- anything staged but never activated, or whose activation did not finish;
+- every root's logs, journal and plist backups.
+
+If it cannot identify both kept releases it deletes nothing. A cleanup problem
+prints a warning and does not fail the deploy. Only one step of rollback is
+available: `rollback` on an older root refuses, leaving the service running,
+because its target has been pruned.
+
+```bash
+.venv/bin/python scripts/deploy_api.py prune           # list only
+.venv/bin/python scripts/deploy_api.py prune --apply   # delete
+```
 
 ### Launchers (`ops/agents/` and `.venv/bin/`)
 

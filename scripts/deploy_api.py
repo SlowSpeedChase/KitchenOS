@@ -222,6 +222,9 @@ def rollback(root, runner=run, sleeper=time.sleep):
     state = json.loads((root / 'activation-state.json').read_text())
     if state['status'] == 'rolled-back':
         return
+    target = plistlib.loads(Path(state['backup']).read_bytes()).get('WorkingDirectory')
+    if target and not Path(target).is_dir():
+        raise RuntimeError('rollback target was pruned; service left running')
     uid = state['uid']
     if loaded(uid, runner):
         checked(runner, ['launchctl', 'bootout', f'gui/{uid}/{LABEL}'])
@@ -244,9 +247,69 @@ def lock(root):
         yield
 
 
+def runtime_base(root):
+    """The directory holding every rollout, given any one runtime root."""
+    root = root.resolve()
+    return root.parent.parent if root.parent.name == 'rollouts' else root
+
+
+def recorded_release(root):
+    """The release a root's journal says it finished activating, or None.
+
+    Staged-but-unactivated and interrupted releases are deliberately not returned.
+    """
+    try:
+        state = json.loads((root / 'activation-state.json').read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(state, dict) or state.get('status') not in ('active', 'rolled-back'):
+        return None
+    sha = state.get('sha')
+    if not isinstance(sha, str) or not re.fullmatch('[0-9a-f]{40}', sha):
+        return None
+    release = root / 'releases' / sha
+    if any(p.is_symlink() for p in (root, release.parent, release)) or not release.is_dir():
+        return None
+    return release
+
+
+def plist_release(path, releases):
+    target = plistlib.loads(path.read_bytes()).get('WorkingDirectory')
+    release = Path(target).resolve() if target else None
+    if release not in releases:
+        raise ValueError('cannot identify the releases to keep')
+    return release
+
+
+def prune(base, agents, apply=False):
+    """Remove superseded releases; keep the live one and its rollback target.
+
+    Raises before deleting anything if either cannot be identified. Only
+    releases/<sha> goes: logs, journals and plist backups stay.
+    """
+    base = base.resolve()
+    roots = [base, *sorted((base / 'rollouts').glob('*'))]
+    releases = {release: root for root in roots if (release := recorded_release(root))}
+    live = plist_release(agents / (LABEL + '.plist'), releases)
+    state = json.loads((releases[live] / 'activation-state.json').read_text())
+    previous = plist_release(Path(state['backup']), releases)
+    removed = []
+    for release, root in releases.items():
+        if release in (live, previous):
+            continue
+        if apply:
+            try:
+                with lock(root):
+                    shutil.rmtree(release)
+            except BlockingIOError:
+                continue  # another deploy is using this root
+        removed.append(release)
+    return removed
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('stage', 'activate', 'rollback'))
+    parser.add_argument('command', choices=('stage', 'activate', 'rollback', 'prune'))
     parser.add_argument('--runtime-root', type=Path, default=Path.home() / 'Library/Application Support/KitchenOS API')
     parser.add_argument('--source', type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument('--sha')
@@ -255,7 +318,9 @@ def main():
     parser.add_argument('--ship-check-dir', type=Path, default=None)
     parser.add_argument('--skip-ship-check', metavar='REASON', default=None,
                         help='stage without a passing ship check; the reason is recorded in release.json')
+    parser.add_argument('--apply', action='store_true', help='prune: delete, instead of only listing')
     args = parser.parse_args()
+    agents = Path.home() / 'Library/LaunchAgents'
     try:
         if args.command == 'stage' and not (args.sha and args.python and args.env_file):
             raise ValueError('stage requires --sha, --python and --env-file')
@@ -264,13 +329,18 @@ def main():
         common = Path(checked(run, ['git', '-C', args.source, 'rev-parse', '--path-format=absolute', '--git-common-dir']).strip())
         if args.runtime_root.resolve().is_relative_to(common.parent):
             raise ValueError('runtime must be outside all checkouts')
+        if args.command == 'prune':
+            for release in prune(runtime_base(args.runtime_root), agents, apply=args.apply):
+                print(('removed ' if args.apply else 'would remove ') + str(release))
+            print('PASS: prune')
+            return 0
         with lock(args.runtime_root):
             if args.command == 'stage':
                 stage(args.source, args.sha, args.runtime_root, args.python, args.env_file,
                       ship_checks=args.ship_check_dir, skip_reason=args.skip_ship_check)
             elif args.command == 'activate':
                 activate(args.runtime_root, args.runtime_root / 'releases' / args.sha,
-                         Path.home() / 'Library/LaunchAgents', os.getuid())
+                         agents, os.getuid())
             else:
                 rollback(args.runtime_root)
     except ShipCheckMissing:
@@ -279,9 +349,18 @@ def main():
               + '. Run scripts/ship_check.py on it, or pass --skip-ship-check "<reason>"')
         return 1
     except (OSError, ValueError, RuntimeError, KeyError):
+        if args.command == 'prune':
+            print('FAIL: prune stopped; the live release and its rollback target were not touched')
+            return 1
         print('FAIL: API deployment incomplete; retained release and activation-state.json support recovery')
         return 1
     print('PASS: ' + args.command)
+    if args.command == 'activate':
+        try:
+            removed = prune(runtime_base(args.runtime_root), agents, apply=True)
+            print(f'pruned {len(removed)} old release(s)')
+        except Exception:  # the deploy is live and healthy; tidying must not fail it
+            print('WARNING: cleanup skipped; run the prune command to see what is left')
     return 0
 
 

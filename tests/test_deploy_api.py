@@ -341,3 +341,177 @@ def test_a_release_running_on_a_pinned_clock_is_rolled_back(deployment):
     with pytest.raises(RuntimeError, match='restored'):
         deploy.activate(root, release, agents, 501, runner)
     assert plist.read_bytes() == old
+
+
+# --- prune: old releases are removed, the live one and its rollback target never are
+
+def sha_of(number):
+    return f"{number:040x}"
+
+
+@pytest.fixture
+def rollouts(tmp_path):
+    """Four chained rollouts: 1 <- 2 <- 3 <- 4 (live), as separate runtime roots."""
+    base = tmp_path / "KitchenOS API"
+    agents = tmp_path / "LaunchAgents"
+    agents.mkdir()
+    installed = agents / "com.kitchenos.api.plist"
+    installed.write_bytes(plistlib.dumps({"Label": deploy.LABEL, "WorkingDirectory": "/original/checkout"}))
+    releases = {}
+    for number in (1, 2, 3, 4):
+        root = base / "rollouts" / f"rollout-{number}"
+        release = root / "releases" / sha_of(number)
+        release.mkdir(parents=True)
+        (release / "api_server.py").write_text("x" * 100)
+        (root / "logs").mkdir()
+        (root / "logs/api.log").write_text("keep")
+        backup = root / "backups/b/api.plist"
+        backup.parent.mkdir(parents=True)
+        backup.write_bytes(installed.read_bytes())
+        installed.write_bytes(plistlib.dumps({"Label": deploy.LABEL, "WorkingDirectory": str(release)}))
+        deploy.save(root, {"status": "active", "uid": 501, "destination": str(installed),
+                           "backup": str(backup), "was_loaded": True, "sha": sha_of(number)})
+        releases[number] = release
+    return base, agents, releases
+
+
+def test_prune_keeps_the_live_release_and_its_rollback_target(rollouts):
+    base, agents, releases = rollouts
+    removed = deploy.prune(base, agents, apply=True)
+    assert set(removed) == {releases[1], releases[2]}
+    assert [n for n in releases if releases[n].exists()] == [3, 4]
+
+
+def test_prune_previews_without_deleting_by_default(rollouts):
+    base, agents, releases = rollouts
+    assert set(deploy.prune(base, agents)) == {releases[1], releases[2]}
+    assert all(release.exists() for release in releases.values())
+
+
+def test_prune_keeps_logs_and_journals(rollouts):
+    base, agents, releases = rollouts
+    deploy.prune(base, agents, apply=True)
+    root = releases[1].parents[1]
+    assert (root / "logs/api.log").read_text() == "keep"
+    assert (root / "activation-state.json").exists()
+    assert (root / "backups/b/api.plist").exists()
+
+
+def test_prune_keeps_a_release_staged_but_never_activated(rollouts):
+    base, agents, releases = rollouts
+    staged = base / "rollouts/next/releases" / sha_of(9)
+    staged.mkdir(parents=True)
+    assert staged not in deploy.prune(base, agents, apply=True)
+    assert staged.exists()
+
+
+def test_prune_keeps_a_release_whose_activation_is_unfinished(rollouts):
+    base, agents, releases = rollouts
+    root = releases[1].parents[1]
+    state = json.loads((root / "activation-state.json").read_text())
+    deploy.save(root, {**state, "status": "pending"})
+    deploy.prune(base, agents, apply=True)
+    assert releases[1].exists()
+
+
+def test_prune_follows_the_live_plist_after_a_rollback(rollouts):
+    base, agents, releases = rollouts
+    root = releases[4].parents[1]
+    (agents / "com.kitchenos.api.plist").write_bytes((root / "backups/b/api.plist").read_bytes())
+    removed = deploy.prune(base, agents, apply=True)
+    assert releases[3].exists() and releases[2].exists()
+    assert releases[1] in removed
+
+
+@pytest.mark.parametrize("broken", ["live", "previous", "journal"])
+def test_prune_deletes_nothing_when_the_kept_releases_are_uncertain(rollouts, broken):
+    base, agents, releases = rollouts
+    root = releases[4].parents[1]
+    elsewhere = plistlib.dumps({"Label": deploy.LABEL, "WorkingDirectory": "/somewhere/else"})
+    if broken == "live":
+        (agents / "com.kitchenos.api.plist").write_bytes(elsewhere)
+    elif broken == "previous":
+        (root / "backups/b/api.plist").write_bytes(elsewhere)
+    else:
+        state = json.loads((root / "activation-state.json").read_text())
+        deploy.save(root, {**state, "sha": sha_of(8)})
+    with pytest.raises(ValueError):
+        deploy.prune(base, agents, apply=True)
+    assert all(release.exists() for release in releases.values())
+
+
+def test_prune_never_follows_a_symlinked_rollout(rollouts, tmp_path):
+    base, agents, releases = rollouts
+    outside = tmp_path / "outside"
+    releases[1].parents[1].rename(outside)
+    (base / "rollouts/rollout-1").symlink_to(outside)
+    deploy.prune(base, agents, apply=True)
+    assert (outside / "releases" / sha_of(1)).exists()
+
+
+def test_prune_skips_a_rollout_another_deploy_has_locked(rollouts):
+    base, agents, releases = rollouts
+    with deploy.lock(releases[1].parents[1]):
+        removed = deploy.prune(base, agents, apply=True)
+    assert removed == [releases[2]]
+    assert releases[1].exists()
+
+
+def test_rollback_refuses_before_stopping_the_service_when_its_target_was_pruned(rollouts):
+    base, agents, releases = rollouts
+    deploy.prune(base, agents, apply=True)
+    calls = []
+    with pytest.raises(RuntimeError, match="pruned"):
+        deploy.rollback(releases[3].parents[1], lambda args: calls.append(args))
+    assert calls == []
+
+
+def run_main(monkeypatch, tmp_path, base, *argv):
+    monkeypatch.setattr(deploy, "checked", lambda runner, args: str(tmp_path / "repo/.git"))
+    monkeypatch.setattr(deploy.Path, "home", lambda: tmp_path)
+    (tmp_path / "Library").mkdir(exist_ok=True)
+    if not (tmp_path / "Library/LaunchAgents").exists():
+        (tmp_path / "Library/LaunchAgents").symlink_to(tmp_path / "LaunchAgents")
+    monkeypatch.setattr("sys.argv", ["deploy_api.py", *argv])
+    return deploy.main()
+
+
+def test_prune_command_only_deletes_with_apply(rollouts, tmp_path, monkeypatch, capsys):
+    base, agents, releases = rollouts
+    assert run_main(monkeypatch, tmp_path, base, "prune", "--runtime-root", str(base)) == 0
+    assert releases[1].exists()
+    assert "rollout-1" in capsys.readouterr().out
+    assert run_main(monkeypatch, tmp_path, base, "prune", "--apply", "--runtime-root", str(base)) == 0
+    assert not releases[1].exists()
+
+
+def test_a_successful_activation_prunes_old_rollouts(rollouts, tmp_path, monkeypatch):
+    base, agents, releases = rollouts
+    monkeypatch.setattr(deploy, "activate", lambda *a, **k: None)
+    root = releases[4].parents[1]
+    assert run_main(monkeypatch, tmp_path, base, "activate", "--sha", sha_of(4), "--runtime-root", str(root)) == 0
+    assert [n for n in releases if releases[n].exists()] == [3, 4]
+
+
+def test_a_failed_activation_prunes_nothing(rollouts, tmp_path, monkeypatch):
+    base, agents, releases = rollouts
+
+    def fail(*a, **k):
+        raise RuntimeError("activation failed")
+    monkeypatch.setattr(deploy, "activate", fail)
+    root = releases[4].parents[1]
+    assert run_main(monkeypatch, tmp_path, base, "activate", "--sha", sha_of(4), "--runtime-root", str(root)) == 1
+    assert all(release.exists() for release in releases.values())
+
+
+def test_a_cleanup_problem_does_not_report_a_live_deploy_as_failed(rollouts, tmp_path, monkeypatch, capsys):
+    base, agents, releases = rollouts
+    monkeypatch.setattr(deploy, "activate", lambda *a, **k: None)
+
+    def fail(*a, **k):
+        raise OSError("disk trouble")
+    monkeypatch.setattr(deploy, "prune", fail, raising=False)
+    root = releases[4].parents[1]
+    assert run_main(monkeypatch, tmp_path, base, "activate", "--sha", sha_of(4), "--runtime-root", str(root)) == 0
+    out = capsys.readouterr().out
+    assert "PASS: activate" in out and "cleanup skipped" in out
