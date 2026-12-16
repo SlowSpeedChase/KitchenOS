@@ -480,6 +480,45 @@ def _ago(ts: float) -> str:
     return f"{secs // 86400}d ago"
 
 
+def check_vault_sync(vault: Path | None = None, home: Path | None = None) -> dict:
+    """Does Obsidian on other devices hold the same files as this Mac?
+
+    Two questions, because either alone was true through the 2026 outage or could
+    be: is the sync job alive (edits made elsewhere arrive), and does the cloud
+    hold every file this Mac has (edits made here leave)?
+    """
+    from lib import paths, vault_sync
+
+    def result(status, detail, fix=""):
+        return _check(
+            "vault_sync", "Obsidian in step with the website", status, detail,
+            "" if status == OK else
+            "Obsidian on the iPad, phone and laptop shows old recipes and plans, "
+            "and edits made there do not reach the website. Obsidian itself "
+            "looks normal.", fix)
+
+    vault = Path(vault) if vault else paths.vault_root()
+    link = vault_sync.find_link(vault, home)
+    if link is None:
+        return result(UNKNOWN, "unattended Obsidian Sync is not set up for this vault",
+                      "See com.kitchenos.vault-sync in docs/OPERATIONS.md.")
+
+    restart = ("tail logs/vault_sync.log, then: launchctl kickstart -k "
+               "gui/$(id -u)/com.kitchenos.vault-sync")
+    age = vault_sync.heartbeat_age(vault)
+    if age is None or age > vault_sync.HEARTBEAT_MAX_AGE_S:
+        seen = "" if age is None else f" (last seen {_ago(datetime.now().timestamp() - age)})"
+        return result(FAILING, f"the sync job is not running{seen}", restart)
+
+    diff = vault_sync.compare(vault, vault_sync.cloud_hashes(link),
+                              grace_s=vault_sync.UPLOAD_GRACE_S)
+    if diff:
+        behind = diff.only_local + diff.different + diff.only_cloud
+        return result(FAILING, f"{len(behind)} file(s) do not match the cloud copy, "
+                               f"including {Path(behind[0]).stem}", restart)
+    return result(OK, "every note and photo matches the cloud copy")
+
+
 def run_all(recipes_dir=None, meal_plans_dir=None, week=None,
             run_logs=None, failure_logs=None) -> dict:
     """Every assertion, plus a rollup. Never raises."""
@@ -501,6 +540,7 @@ def run_all(recipes_dir=None, meal_plans_dir=None, week=None,
         lambda: check_failure_analysis_agent(),
         lambda: check_prep_sidecar(meal_plans_dir, week),
         lambda: check_server_freshness(),
+        lambda: check_vault_sync(),
     ):
         try:
             checks.append(fn())
