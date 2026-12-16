@@ -6,7 +6,7 @@
     rehearse   download the cloud copy into a spare folder and report the differences
     connect    back up, then link the live vault (does not start syncing)
     run        guard, then sync continuously (the LaunchAgent runs this)
-    check      daily backup, parity check, and one Reminder per outage
+    check      refresh Home, daily backup, parity check, and one Reminder per outage
     status     print the parity check
 
 See docs/OPERATIONS.md, "com.kitchenos.vault-sync".
@@ -23,7 +23,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from lib import health_assertions, paths, vault_sync  # noqa: E402
+from lib import health_assertions, home_note, paths, vault_sync  # noqa: E402
 
 #: Beta software holding delete rights over the vault: upgrade on purpose, after
 #: re-checking the facts listed in lib/vault_sync.py.
@@ -130,8 +130,22 @@ def run(_args) -> None:
     os.execv(node, [node, str(OB), "sync", "--continuous", "--path", str(live)])
 
 
+def _refresh_home(live: Path) -> None:
+    """Home shows the plan, the pantry and new recipes; every source changes separately, so
+    it is refreshed here rather than from each of them."""
+    try:
+        problem = vault_sync.refusal(live, _last_good())
+        if problem:
+            print(f"Home skipped: {problem}")
+        elif changed := home_note.write():
+            print(f"Home refreshed: {changed} file(s)")
+    except Exception as e:  # noqa: BLE001 - must not stop the parity check below
+        print(f"Warning: Home refresh failed: {e}")
+
+
 def check(_args) -> None:
     live = paths.vault_root()
+    _refresh_home(live)
     if not list(BACKUPS.glob(f"vault-{date.today().isoformat()}T*.tar.gz")):
         try:
             # Never rotate good backups out in favour of a damaged vault.

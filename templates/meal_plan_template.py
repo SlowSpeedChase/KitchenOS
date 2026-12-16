@@ -7,6 +7,8 @@ import re
 from datetime import date, timedelta
 from typing import Optional
 
+from lib import note_buttons
+
 
 DAYS_OF_WEEK = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
 
@@ -104,11 +106,7 @@ def generate_meal_plan_markdown(year: int, week: int) -> str:
     lines = [
         f"# Meal Plan - {format_week_range(week_id)}",
         "",
-        "```button",
-        "name Generate Shopping List",
-        "type link",
-        f"action kitchenos://generate-shopping-list?week={week_id}",
-        "```",
+        *note_buttons.shopping_list(week_id),
         "",
     ]
 

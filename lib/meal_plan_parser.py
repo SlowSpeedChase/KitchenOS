@@ -9,6 +9,8 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import NamedTuple, Optional
 
+from lib import note_buttons
+
 
 class MealEntry(NamedTuple):
     """A recipe or meal reference in a meal plan with optional servings multiplier.
@@ -273,11 +275,7 @@ def rebuild_meal_plan_markdown(week: str, days: list[dict]) -> str:
     lines = [
         f"# Meal Plan - {fmt_date(start_date)} - {fmt_date(end_date)}, {year}",
         "",
-        "```button",
-        "name Generate Shopping List",
-        "type link",
-        f"action kitchenos://generate-shopping-list?week={week}",
-        "```",
+        *note_buttons.shopping_list(week),
         "",
     ]
 
