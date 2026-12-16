@@ -1129,7 +1129,8 @@ Needs Tailscale on the device; browsing does not.
 
 - Every recipe note opens with **Plan it**, which opens `/add-to-meal-plan`: the next seven
   days by meal, one tap, with Undo. New and refreshed recipes get it from the template.
-- `Plan.md` embeds the live planner (`home_note.render_plan`). Home links to it.
+- `Plan.md` embeds the live planner, filling the note's pane (`home_note.render_plan`). Home
+  links to it. Blank means the device cannot reach the server: turn on Tailscale.
 
 ```bash
 .venv/bin/python scripts/add_plan_buttons.py            # recipes missing a current button

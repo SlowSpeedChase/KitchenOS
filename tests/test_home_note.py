@@ -199,6 +199,6 @@ def test_plan_note_embeds_the_configured_planner_and_home_links_to_it(vault, mon
     hn.write(DAY)
     plan = (vault / "Plan.md").read_text(encoding="utf-8")
     assert '<iframe src="https://kitchen.example/meal-planner"' in plan
-    assert "[Open in the browser](https://kitchen.example/meal-planner)" in plan
+    assert "Turn on Tailscale" in plan
     assert "[[Plan|" in (vault / "Home.md").read_text(encoding="utf-8")
     assert hn.write(DAY) == 0

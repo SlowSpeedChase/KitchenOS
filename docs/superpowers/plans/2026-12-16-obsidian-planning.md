@@ -46,6 +46,13 @@ proves clumsy on the real iPad.
    changed in the last 10 minutes is left alone (someone may be typing).
 6. **Docs, vault-copy rehearsal, ship check.**
 
+## Found on the real iPad (2026-12-16)
+
+- The embed works in reading view; no plugin is needed.
+- The first try answered 404: scripts wrote the portless address, which over Tailscale is
+  Funnel. The default origin is now the `:8445` one.
+- He asked for it to fill the screen, so the frame covers the note's pane.
+
 ## Needs the real iPad
 
 Dragging, scrolling inside the frame, the keyboard, and links from the frame back to a recipe.

@@ -3,7 +3,7 @@
 **Created:** 2026-12-16
 **Design Doc:** docs/superpowers/specs/2026-12-15-obsidian-parity-design.md (slice 3)
 **Plan:** docs/superpowers/plans/2026-12-16-obsidian-planning.md
-**Current Stage:** testing
+**Current Stage:** shipping
 
 ## Done
 
@@ -12,6 +12,6 @@
 
 ## Left
 
-- [ ] Ship check
-- [ ] Try the embedded planner on the real iPad (a test Plan.md is in the live vault)
+- [x] Ship check passed on 648c569
+- [x] Embedded planner confirmed on the real iPad
 - [ ] Go live: merge, deploy, then add the buttons to the live recipes

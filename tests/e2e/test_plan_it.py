@@ -91,7 +91,12 @@ def test_the_plan_note_embeds_a_planner_that_can_change_the_plan(
     """The note's own HTML, framed by a page of another origin as Obsidian does."""
     frame_html = next(ln for ln in home_note.render_plan().splitlines() if "<iframe" in ln)
     page.set_viewport_size({"width": 820, "height": 1180})
-    page.goto(another_origin(frame_html.replace(web_origin(), live_server.base_url)))
+    # How Obsidian holds a note: the scrolling pane, and a narrow column inside it.
+    page.goto(another_origin(
+        '<div id="pane" style="position:relative;overflow:auto;width:700px;height:900px">'
+        f'<div style="max-width:400px;margin:auto">'
+        f'{frame_html.replace(web_origin(), live_server.base_url)}</div></div>'))
+    assert page.locator("iframe").bounding_box() == page.locator("#pane").bounding_box()
     planner = page.frame_locator("iframe")
     planner.locator(".recipe-card").first.wait_for(timeout=20_000)
     inner = next(f for f in page.frames if f.url.startswith(live_server.base_url))
