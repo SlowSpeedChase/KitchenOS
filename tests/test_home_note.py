@@ -193,6 +193,18 @@ def test_every_caption_on_a_card_has_its_label(vault):
                 assert prop in base["properties"], (v["name"], prop)
 
 
+def test_a_card_shows_its_whole_title_and_caption(vault):
+    """The formula is text in a file here; tests/e2e/test_recipe_cards.py draws it."""
+    vault.add("Tofu Bowl")
+    hn.write(DAY)
+    base = _base(vault)
+    for v in base["views"]:
+        words = base["formulas"][v["order"][0].removeprefix("formula.")]
+        assert words.startswith("html(") and "escapeHTML(formula.name)" in words, v["name"]
+        caption = v["order"][1]
+        assert (caption if caption.startswith("formula.") else "total_time") in words, v["name"]
+
+
 def test_plan_note_embeds_the_configured_planner_and_home_links_to_it(vault, monkeypatch):
     vault.add("Tofu Bowl")
     monkeypatch.setenv("KITCHENOS_WEB_BASE_URL", "https://kitchen.example")

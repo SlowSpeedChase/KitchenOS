@@ -153,12 +153,35 @@ def _todays(candidates: list, day: date, salt: str) -> list:
         candidates, min(PER_SECTION, len(candidates)))
 
 
+#: The words on a card: the title on up to two lines, the caption under it. Obsidian gives a
+#: title one line and cuts the rest, and changing that needs a CSS snippet on every device.
+#: A card is ``contain: strict``, so ``fixed`` means "within this card" and escapes the
+#: one-line box. The plain caption row stays in the view, hidden behind this block: it is
+#: what makes the card tall enough.
+_WORDS = ('<div style="position:fixed;left:0;right:0;bottom:0;height:76px;z-index:1;'
+          'box-sizing:border-box;padding:8px 10px;background:var(--bases-cards-background);'
+          'display:flex;flex-direction:column;justify-content:space-between;'
+          'white-space:normal;line-height:1.25">'
+          '<div style="font-size:15px;font-weight:600;color:var(--text-normal);'
+          'display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;'
+          'overflow:hidden;overflow-wrap:anywhere">', '</div>'
+          '<div style="font-size:13px;font-weight:400;color:var(--text-muted);'
+          'white-space:nowrap;overflow:hidden;text-overflow:ellipsis">', '</div></div>')
+
+
+def _words(caption: str) -> str:
+    """A formula for a whole card's text. ``caption``: the formula of its second line."""
+    head, middle, tail = (_q(part) for part in _WORDS)
+    return (f"html({head} + escapeHTML(formula.name) + {middle} + "
+            f"escapeHTML({caption}) + {tail})")
+
+
 def _view(name: str, filters: list[str], order: list[str], **extra) -> dict:
     view = {"type": "cards", "name": name}
     if filters:
         view["filters"] = {"and": filters}
     return {**view, "order": order, "image": "formula.photo", "imageFit": "cover",
-            "imageAspectRatio": 0.75, "cardSize": 190, **extra}
+            "imageAspectRatio": 0.75, "cardSize": 210, **extra}
 
 
 _CAPTION = {"This Week": "when", "Cook Now": "have", "Quick": "time", "In Season": "season",
@@ -202,6 +225,7 @@ def render(day: date, lost_photos: Iterable[str] = ()) -> tuple[str, str]:
                  'link("Recipes/Images/Cards/" + file.basename + ".svg"))',
         "name": "if(short_title, short_title, file.basename)",
         "kitchen": cuisine_formula,
+        "card": _words('if(total_time, total_time.toString(), "")'),
     }
     views = []
     for section, rows in picks.items():
@@ -209,14 +233,15 @@ def render(day: date, lost_photos: Iterable[str] = ()) -> tuple[str, str]:
             continue
         caption = _CAPTION[section]
         formulas[caption] = _lookup(((n, _q(c)) for n, c in rows), '""')
+        formulas[f"{caption}_card"] = _words(f"formula.{caption}")
         formulas[f"{caption}_rank"] = _lookup(((n, i) for i, (n, _) in enumerate(rows)), "999")
         views.append(_view(
             section, [f"{_any_of(n for n, _ in rows)}.contains(file.basename)"],
-            ["formula.name", f"formula.{caption}"],
+            [f"formula.{caption}_card", f"formula.{caption}"],
             sort=[{"property": f"formula.{caption}_rank", "direction": "ASC"}]))
     newest = [{"property": "date_added", "direction": "DESC"},
               {"property": "file.name", "direction": "ASC"}]
-    plain = ["formula.name", "note.total_time"]
+    plain = ["formula.card", "note.total_time"]
     views.append(_view("Newest", [], plain, sort=newest, limit=PER_SECTION))
     views.append(_view("All Recipes", [], plain,
                        sort=[{"property": "file.name", "direction": "ASC"}]))
@@ -233,7 +258,8 @@ def render(day: date, lost_photos: Iterable[str] = ()) -> tuple[str, str]:
         "filters": {"and": ['file.folder == "Recipes"', 'file.ext == "md"']},
         "formulas": formulas,
         "properties": {
-            "formula.name": {"displayName": "Recipe"},
+            **{f"formula.{f}": {"displayName": "Recipe"}
+               for f in formulas if f in ("name", "card") or f.endswith("_card")},
             "note.total_time": {"displayName": "Time"},
             **{f"formula.{c}": {"displayName": _CAPTION_LABEL[c]}
                for c in _CAPTION.values() if c in formulas},
