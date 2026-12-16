@@ -161,6 +161,8 @@ search for `kitchenos-*` instead.
 | `com.kitchenos.cleanup-icloud-old` | Housekeeping — prunes stale iCloud/backup artifacts |
 | `com.kitchenos.dashboard-update` | Regenerates the nutrition/price dashboards |
 | `com.kitchenos.mealplan` | Daily 6am — generates weekly meal plan templates 2 weeks ahead |
+| `com.kitchenos.vault-sync` | Always on — sends the vault to other devices through Obsidian Sync (`lib/vault_sync.py`) |
+| `com.kitchenos.vault-sync-check` | Every 15 min — daily vault backup, parity check, one Reminder per outage |
 | `com.kitchenos.receipt-ingest` | Hourly (:25) — fetches receipt/CSA emails, parses, updates the inventory DB |
 
 Install/restart/log commands and full detail live in `docs/OPERATIONS.md`.

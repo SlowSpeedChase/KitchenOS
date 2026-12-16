@@ -59,6 +59,8 @@ LAUNCHERS=(
   "KitchenOS · Mac App|shim|/bin/bash|$REPO/scripts/launch_mac_app.sh"
   "KitchenOS · Meal Plan|shim|$PY|$REPO/generate_meal_plan.py"
   "KitchenOS · Receipt Ingest|shim|$PY|$REPO/ingest_receipts.py"
+  "KitchenOS · Vault Sync|shim|$PY|$REPO/scripts/vault_sync.py|run"
+  "KitchenOS · Vault Sync Check|shim|$PY|$REPO/scripts/vault_sync.py|check"
   "KitchenOS · Verdict Nudge|shim|$PY|$REPO/scripts/nudge_verdicts.py"
 )
 

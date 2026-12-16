@@ -1070,6 +1070,39 @@ launchctl load ~/Library/LaunchAgents/com.kitchenos.receipt-ingest.plist
 .venv/bin/python ingest_receipts.py
 ```
 
+### com.kitchenos.vault-sync
+
+Keeps the vault in **Obsidian Sync** with no Obsidian window open, using the official
+`obsidian-headless` client (open beta, version pinned in `scripts/vault_sync.py`, installed
+under `~/Library/Application Support/KitchenOS Sync/`). Needs an active Obsidian Sync plan.
+
+`com.kitchenos.vault-sync-check` runs every 15 minutes. It takes the day's backup (newest 14
+kept, in `KitchenOS Sync/backups/`), compares every note and photo with the cloud copy, and
+adds one Reminder to the **KitchenOS** list per outage. `/system-health` shows the same check.
+
+First setup, in this order:
+
+```bash
+.venv/bin/python scripts/vault_sync.py install
+.venv/bin/python scripts/vault_sync.py login       # asks for your Obsidian password
+.venv/bin/python scripts/vault_sync.py rehearse    # cloud copy into a spare folder + report
+# Decide about the "only in the cloud" files: they come back when syncing starts.
+# In the Obsidian app on this Mac: Settings → Sync → disconnect this vault.
+.venv/bin/python scripts/vault_sync.py connect     # backs up, then links the live vault
+cp ops/com.kitchenos.vault-sync.plist ops/com.kitchenos.vault-sync-check.plist ~/Library/LaunchAgents/
+launchctl load ~/Library/LaunchAgents/com.kitchenos.vault-sync.plist
+launchctl load ~/Library/LaunchAgents/com.kitchenos.vault-sync-check.plist
+```
+
+```bash
+.venv/bin/python scripts/vault_sync.py status      # do the two copies match?
+tail -f logs/vault_sync.log
+launchctl kickstart -k gui/$(id -u)/com.kitchenos.vault-sync
+```
+
+**Never run this and the desktop app's Sync on the same Mac.** Obsidian warns it can cause
+conflicts. To restore: stop the job first, then unpack a backup.
+
 ### com.kitchenos.verdict-nudge
 
 The one recurring cue in the system: asks "how did that go?" about a recent

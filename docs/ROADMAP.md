@@ -323,6 +323,10 @@ that needs vault access.
 
 ### P3 — Obsidian vault / web app parity
 
+**Designed 2026-12-15:** `docs/superpowers/specs/2026-12-15-obsidian-parity-design.md`.
+Slice 1 (always-on sync) is built and waits for the first login. Slice 2 is photos and a
+Home note; slice 3 is planning from the iPad.
+
 The vault is reported as messy, with the web app as the primary interface and the
 vault valued for browsing raw data. That's consistent with the existing
 generated-read-only-view pattern (`Inventory.md`, `Use It Up.md`, `Cook Now.md`),
