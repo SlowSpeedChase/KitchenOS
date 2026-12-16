@@ -7,7 +7,7 @@ from scripts.sync_safari_bookmarks import desired_bookmarks
 def test_bookmarks_use_canonical_https():
     wanted = desired_bookmarks()
     assert wanted
-    assert all(url.startswith("https://chases-mac-mini.taila69703.ts.net/") for _, url in wanted)
+    assert all(url.startswith("https://chases-mac-mini.taila69703.ts.net:8445/") for _, url in wanted)
 
 
 @pytest.mark.parametrize("variable", ["KITCHENOS_WEB_BASE_URL", "KITCHENOS_API_BASE"])

@@ -8,7 +8,18 @@ import re
 from collections.abc import Mapping
 from urllib.parse import urlsplit
 
-CANONICAL_WEB_ORIGIN = "https://chases-mac-mini.taila69703.ts.net"
+#: The port is part of it. Over Tailscale, 443 on this host is Funnel, which answers
+#: "404 page not found" to every page; only the Mac mini and the home LAN reach Caddy there.
+#: Test an address from another device, never from the mini.
+CANONICAL_WEB_ORIGIN = "https://chases-mac-mini.taila69703.ts.net:8445"
+
+#: Origins KitchenOS has retired, as written into generated notes. Custom ones never match.
+RETIRED_ORIGIN = re.compile(
+    r"(?:http://(?:localhost|100\.103\.114\.106|100\.111\.6\.10|"
+    r"chases-mac-mini\.taila69703\.ts\.net|Chases-Mac-mini\.local):5001"
+    r"|https://chases-mac-mini\.taila69703\.ts\.net)"
+    r"(?=[/?#\s)]|$)"
+)
 
 # urlsplit separates URL parts but does not validate DNS/authority characters.
 # Accept DNS labels (including IDNA), IPv4, and bracketed IPv6, with a port.

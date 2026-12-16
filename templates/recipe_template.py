@@ -6,7 +6,7 @@ from fractions import Fraction
 from urllib.parse import quote
 
 from lib.web_origin import web_origin
-from lib import frontmatter
+from lib import frontmatter, note_buttons
 from lib.ingredient_parser import parse_ingredient
 from lib.recipe_parser import INSTRUCTION_PHASE_HEADINGS, normalize_instruction_phase
 
@@ -110,7 +110,7 @@ def convert_quantity_to_decimal(quantity_str):
 
 
 def generate_tools_callout(filename: str) -> str:
-    """Generate the Tools callout block with reprocess buttons.
+    """Generate the Plan it button and the Tools callout block under it.
 
     Args:
         filename: The recipe filename (e.g., "Pasta Aglio E Olio.md")
@@ -120,7 +120,7 @@ def generate_tools_callout(filename: str) -> str:
     """
     encoded_filename = quote(filename, safe='')
     base = web_origin()
-    return f'''> [!tools]- Tools
+    return note_buttons.plan_it(filename) + f'''> [!tools]- Tools
 > ```button
 > name Re-extract
 > type link

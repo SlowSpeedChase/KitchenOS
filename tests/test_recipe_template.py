@@ -73,7 +73,7 @@ def test_api_base_url_uses_tailscale():
     # Compatibility export is captured at import; reload after env isolation.
     from importlib import reload
     from templates import recipe_template
-    assert reload(recipe_template).API_BASE_URL == "https://chases-mac-mini.taila69703.ts.net"
+    assert reload(recipe_template).API_BASE_URL == "https://chases-mac-mini.taila69703.ts.net:8445"
 
 
 def test_tools_callout_contains_add_to_meal_plan():
@@ -85,7 +85,7 @@ def test_tools_callout_contains_add_to_meal_plan():
 
 def test_tools_callout_uses_tailscale_hostname():
     result = generate_tools_callout("Test.md")
-    assert 'https://chases-mac-mini.taila69703.ts.net' in result
+    assert 'https://chases-mac-mini.taila69703.ts.net:8445' in result
     assert "localhost" not in result
 
 

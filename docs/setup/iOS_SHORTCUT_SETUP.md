@@ -45,7 +45,7 @@ curl http://localhost:5001/health
 
 **Action 2: Get Contents of URL**
 - Add: **Get Contents of URL**
-- URL: `https://chases-mac-mini.taila69703.ts.net/extract`
+- URL: `https://chases-mac-mini.taila69703.ts.net:8445/extract`
 - Method: **POST**
 - Request Body: **JSON**
 - Add key: `url` with value: select **Shortcut Input**
@@ -88,7 +88,7 @@ restart/uninstall commands rather than hand-authoring one here.
 **"Could not connect to server"**
 - Away from home, check Tailscale / VPN On Demand is connected on the phone
 - Verify server is running: `curl http://localhost:5001/health`
-- Open `https://chases-mac-mini.taila69703.ts.net` from the phone; follow the shared gateway runbook for DNS or certificate failures
+- Open `https://chases-mac-mini.taila69703.ts.net:8445` from the phone; follow the shared gateway runbook for DNS or certificate failures
 
 **"Extraction failed"**
 - Ensure Ollama is running: `ollama serve`

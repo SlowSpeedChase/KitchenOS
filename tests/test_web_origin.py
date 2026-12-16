@@ -3,7 +3,7 @@ import pytest
 
 from lib.web_origin import web_origin as resolve
 
-CANONICAL = "https://chases-mac-mini.taila69703.ts.net"
+CANONICAL = "https://chases-mac-mini.taila69703.ts.net:8445"
 
 
 def test_default_is_canonical_https():

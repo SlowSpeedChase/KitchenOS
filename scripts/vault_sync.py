@@ -6,7 +6,7 @@
     rehearse   download the cloud copy into a spare folder and report the differences
     connect    back up, then link the live vault (does not start syncing)
     run        guard, then sync continuously (the LaunchAgent runs this)
-    check      refresh Home, daily backup, parity check, and one Reminder per outage
+    check      put right edited or stale notes, refresh Home, daily backup, parity check, and one Reminder per outage
     status     print the parity check
 
 See docs/OPERATIONS.md, "com.kitchenos.vault-sync".
@@ -23,7 +23,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from lib import health_assertions, home_note, paths, vault_sync  # noqa: E402
+from lib import generated_notes, health_assertions, home_note, paths, vault_sync  # noqa: E402
 
 #: Beta software holding delete rights over the vault: upgrade on purpose, after
 #: re-checking the facts listed in lib/vault_sync.py.
@@ -143,8 +143,19 @@ def _refresh_home(live: Path) -> None:
         print(f"Warning: Home refresh failed: {e}")
 
 
+def _restore_edited(live: Path) -> None:
+    try:
+        if vault_sync.refusal(live, _last_good()):
+            return  # _refresh_home reports it
+        if names := generated_notes.restore_edited():
+            print(f"Notes put right: {', '.join(names)}")
+    except Exception as e:  # noqa: BLE001 - must not stop the parity check below
+        print(f"Warning: edited notes were not checked: {e}")
+
+
 def check(_args) -> None:
     live = paths.vault_root()
+    _restore_edited(live)
     _refresh_home(live)
     if not list(BACKUPS.glob(f"vault-{date.today().isoformat()}T*.tar.gz")):
         try:

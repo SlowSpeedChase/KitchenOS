@@ -169,7 +169,7 @@ content hash of `date + total + item names` on `trips.source_id` (source
 
 ### Shared home gateway
 
-The public origin is `https://chases-mac-mini.taila69703.ts.net`. DNS, TLS, Caddy, VPN On Demand,
+The public origin is `https://chases-mac-mini.taila69703.ts.net:8445`. DNS, TLS, Caddy, VPN On Demand,
 and recovery procedures live in the shared [gateway runbook](https://github.com/SlowSpeedChase/dotfiles/blob/main/docs/home-web-gateway.md).
 Keep local service/operator probes on `http://localhost:5001`; the Flask
 service remains the gateway's HTTP upstream.
@@ -210,7 +210,7 @@ Writes `Dashboards/KitchenOS Web.md` — a tap-anywhere launcher for the web app
 (Meal Planner, Nutrition Review, Inventory Review, System Health, Paste a
 Receipt, current plan/shopping list). Links point at `KITCHENOS_WEB_BASE_URL`
 (default the canonical HTTPS origin
-`https://chases-mac-mini.taila69703.ts.net`), so the note works from any
+`https://chases-mac-mini.taila69703.ts.net:8445`), so the note works from any
 device on the tailnet, not just localhost on the server. Re-run when the web
 base URL changes **or when `SECTIONS` in `lib/web_dashboard.py` changes**.
 
@@ -950,7 +950,7 @@ launchctl load ~/Library/LaunchAgents/com.kitchenos.calendar-sync.plist
 ```
 
 Output ICS file: `{Obsidian Vault}/meal_calendar.ics`, also served at
-`https://chases-mac-mini.taila69703.ts.net/calendar.ics`.
+`https://chases-mac-mini.taila69703.ts.net:8445/calendar.ics`.
 
 ### com.kitchenos.mac-app
 
@@ -1093,7 +1093,9 @@ Keeps the vault in **Obsidian Sync** with no Obsidian window open, using the off
 `obsidian-headless` client (open beta, version pinned in `scripts/vault_sync.py`, installed
 under `~/Library/Application Support/KitchenOS Sync/`). Needs an active Obsidian Sync plan.
 
-`com.kitchenos.vault-sync-check` runs every 15 minutes. It refreshes Home (below), takes the
+`com.kitchenos.vault-sync-check` runs every 15 minutes. It puts right plan notes
+and `Inventory.md` that were edited or went stale (`lib/generated_notes.py`; a typed plan note
+is copied to `.history/` first), refreshes Home (below), takes the
 day's backup (newest 14
 kept, in `KitchenOS Sync/backups/`), compares every note and photo with the cloud copy, and
 adds one Reminder to the **KitchenOS** list per outage. `/system-health` shows the same check.
@@ -1120,6 +1122,22 @@ launchctl kickstart -k gui/$(id -u)/com.kitchenos.vault-sync
 
 **Never run this and the desktop app's Sync on the same Mac.** Obsidian warns it can cause
 conflicts. To restore: stop the job first, then unpack a backup.
+
+### Planning from Obsidian
+
+Needs Tailscale on the device; browsing does not.
+
+- Every recipe note opens with **Plan it**, which opens `/add-to-meal-plan`: the next seven
+  days by meal, one tap, with Undo. New and refreshed recipes get it from the template.
+- `Plan.md` embeds the live planner, filling the note's pane (`home_note.render_plan`). Home
+  links to it. Blank means the device cannot reach the server: turn on Tailscale.
+
+```bash
+.venv/bin/python scripts/add_plan_buttons.py            # recipes missing a current button
+.venv/bin/python scripts/add_plan_buttons.py --apply    # add it; repair old tool addresses
+```
+
+A meal typed into a plan note is not a plan: the next check removes it.
 
 ### Home and recipe pictures in Obsidian
 
