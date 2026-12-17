@@ -100,7 +100,8 @@ def parse_inventory_table(markdown: str) -> dict:
             # An explicit, unmarked location is the caller's stated choice.
             location, location_source = normalize_location(raw_location), "manual"
         purchased = (row.get("purchased") or "").strip() or None
-        expires = (row.get("expires") or "").strip() or compute_expires(purchased, name, category)
+        expires = (row.get("expires") or "").strip() or compute_expires(
+            purchased, name, category, location=location)
 
         items.append(
             InventoryItem(

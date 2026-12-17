@@ -58,6 +58,19 @@ _ATOMIC_FOODS: tuple[frozenset, ...] = tuple(
 )
 
 
+# Foods whose other form is a different thing to cook with. `canned` and
+# `ground` are stopwords, and `powder` is skipped when finding a head noun, so
+# without these rules "Canned chicken breast" *equals* "chicken breast" and
+# "Garlic powder" covers "2 cloves garlic". Deliberately short lists: canned
+# beans, tomatoes and tuna are what those recipe lines mean, and coriander
+# powder is ground coriander.
+_CANNED_DIFFERS = frozenset({"chicken", "turkey", "beef", "pork", "ham", "salmon"})
+_POWDER_DIFFERS = frozenset({"garlic", "onion", "ginger"})
+_MILK_PRODUCTS = frozenset({"yogurt", "yoghurt", "cheese", "kefir", "buttermilk"})
+_CANNED_RE = re.compile(r"\b(?:canned|tinned|cans? of)\b", re.IGNORECASE)
+_POWDER_RE = re.compile(r"\bpowder(?:ed)?\b", re.IGNORECASE)
+_CHOICE_RE = re.compile(r"\b(?:or|sub|substitute)\b", re.IGNORECASE)
+
 _TRAILER_RE = re.compile(r"\([^)]*\)")
 _OF_CHOICE_RE = re.compile(r"\bof choice\b", re.IGNORECASE)
 
@@ -109,11 +122,18 @@ class Phrase(NamedTuple):
     final strict-containment check in ``_covers`` keeps using ``head``, not
     this field — it means something different there (the phrase's own head,
     not a de-noised approximation).
+
+    ``canned`` and ``powdered`` record forms the tokens cannot (see
+    ``_CANNED_DIFFERS``); ``choice`` marks a line offering alternatives
+    ("cooked or canned chicken"), where naming a form rules nothing out.
     """
     tokens: frozenset
     head: Optional[str]
     strict: bool = True
     core_head: Optional[str] = None
+    canned: bool = False
+    powdered: bool = False
+    choice: bool = False
 
 
 def _clean_name(text: str) -> str:
@@ -137,12 +157,30 @@ def _phrase(text: str, strict: bool = True) -> Phrase:
     # even once its head read `ham`. Stripping gives {ham} ⊆ {deli, ham}.
     source = _clean_name(text) if strict else text
     return Phrase(_content_tokens(source), _head_token(source), strict,
-                  _core_head(text, strict, _head_token(source)))
+                  _core_head(text, strict, _head_token(source)),
+                  bool(_CANNED_RE.search(text or "")),
+                  bool(_POWDER_RE.search(text or "")),
+                  bool(_CHOICE_RE.search(text or "")))
 
 
 def _ingredient_phrase(text: str) -> Phrase:
     """Reduce free-text recipe ingredient text to matchable form."""
     return _phrase(text, strict=False)
+
+
+def _different_form(a: Phrase, b: Phrase) -> bool:
+    """True if ``a`` and ``b`` are the same word for two different products.
+
+    The food is read off the clean name(s) only; a recipe line's last word is
+    too unreliable to say what it is about.
+    """
+    if a.choice or b.choice:
+        return False
+    foods = {p.head for p in (a, b) if p.strict}
+    return bool(
+        (a.canned != b.canned and foods & _CANNED_DIFFERS)
+        or (a.powdered != b.powdered and foods & _POWDER_DIFFERS)
+    )
 
 
 def _covers(a: Phrase, b: Phrase) -> bool:
@@ -155,7 +193,7 @@ def _covers(a: Phrase, b: Phrase) -> bool:
     stands — its extra words are preparation notes ("butter, softened"), not a
     different food. Compound foods in ``_ATOMIC_FOODS`` demand an exact match.
     """
-    if not a.tokens or not b.tokens:
+    if not a.tokens or not b.tokens or _different_form(a, b):
         return False
     if a.tokens == b.tokens:
         return True
@@ -186,6 +224,10 @@ def _covers(a: Phrase, b: Phrase) -> bool:
             if shorter.tokens & core:
                 return False
     if not longer.strict:
+        # "whole plain milk yogurt" is made from milk; it is not milk.
+        if ("milk" in shorter.tokens and not longer.choice
+                and (longer.tokens - shorter.tokens) & _MILK_PRODUCTS):
+            return False
         return True
     return longer.head is not None and longer.head in shorter.tokens
 
@@ -220,8 +262,9 @@ def at_risk_items(items: list, today: Optional[date] = None,
 
     Included when expiring within ``soon_days`` or expired no more than
     ``expired_grace_days`` ago. Long-expired items are dropped (assumed already
-    used). Staples (butter, flour, milk, …) are excluded entirely — the user
-    keeps those stocked and manages their freshness, so KitchenOS never nags.
+    used), as are rows with none left. Staples (butter, flour, milk, …) are
+    excluded entirely — the user keeps those stocked and manages their
+    freshness, so KitchenOS never nags.
     """
     today = today or date.today()
     if staple_sets is None:
@@ -232,6 +275,8 @@ def at_risk_items(items: list, today: Optional[date] = None,
         delta = _days_to_expiry(getattr(it, "expires", None), today)
         if delta is None or delta > soon_days or delta < -expired_grace_days:
             continue
+        if getattr(it, "quantity", 1) <= 0:
+            continue  # already used up; the row just hasn't aged out
         if _is_staple(_phrase(it.name), staple_sets):
             continue
         status = "expired" if delta < 0 else "soon"

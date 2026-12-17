@@ -185,7 +185,6 @@ def test_split_no_match_returns_full_to_buy():
 @pytest.mark.parametrize(
     ("demand", "pantry_name", "amount", "unit"),
     [
-        ("bone-in chicken breast", "Canned chicken breast", "1", "whole"),
         ("onion", "caramelized onions", "2", "whole"),
         ("potatoes", "diced fried potatoes", "1", "whole"),
         ("banana", "frozen bananas", "5", "whole"),
@@ -204,6 +203,63 @@ def test_related_food_form_is_review_only(demand, pantry_name, amount, unit):
         "status": "review",
         "matched_inventory": pantry[0],
     }
+
+
+@pytest.mark.parametrize(
+    ("demand", "pantry_name"),
+    [
+        ("chicken breast", "Canned chicken breast"),
+        ("bone-in chicken breast", "Canned chicken breast"),
+        ("boneless, skinless chicken breasts", "Canned chicken breast"),
+        ("canned chicken", "chicken breast"),
+        ("garlic", "Garlic powder"),
+        ("cloves garlic", "Garlic powder"),
+        ("onion, diced", "Onion powder"),
+        ("garlic powder", "garlic"),
+        ("dollop whole plain milk yogurt", "Whole milk"),
+    ],
+)
+def test_a_different_product_is_not_in_stock(demand, pantry_name):
+    """Same words, different thing to cook with: never a match, so a plain buy."""
+    pantry = [{"item": pantry_name, "amount": "1", "unit": "ct"}]
+
+    assert find_match(demand, pantry) is None
+    assert split_against_pantry(demand, "1", "lb", pantry)["status"] == "buy"
+
+
+@pytest.mark.parametrize(
+    ("demand", "pantry_name"),
+    [
+        ("canned chicken breast", "Canned chicken breast"),
+        ("cooked or canned chicken", "Canned chicken breast"),
+        ("condensed cream of chicken soup", "Canned cream of chicken soup"),
+        ("black-eyed peas", "Canned black-eyed peas"),
+        ("tuna", "Canned albacore tuna"),
+        ("ground coriander", "Coriander powder"),
+        ("garlic powder, to taste", "Garlic powder"),
+        ("plain yogurt", "whole milk yogurt"),
+        ("milk, or yogurt", "Whole milk"),
+    ],
+)
+def test_form_rules_keep_the_real_matches(demand, pantry_name):
+    pantry = [{"item": pantry_name, "amount": "1", "unit": "ct"}]
+    assert find_match(demand, pantry)["item"] == pantry_name
+
+
+@pytest.mark.parametrize(
+    ("demand", "rows", "expected"),
+    [
+        ("dollop whole plain milk yogurt", ["Whole milk", "whole milk yogurt"], "whole milk yogurt"),
+        ("milk", ["Chocolate milk", "Whole milk"], "Whole milk"),
+        ("powdered sugar (optional icing)", ["granulated sugar", "Powdered sugar"], "Powdered sugar"),
+        ("evaporated milk *(inferred)*", ["Whole milk", "Evaporated milk"], "Evaporated milk"),
+        ("salt", ["Kosher salt", "Celtic sea salt"], "Kosher salt"),
+        ("large eggs", ["Brown jumbo eggs", "egg"], "Brown jumbo eggs"),
+    ],
+)
+def test_the_closest_row_wins_not_the_first(demand, rows, expected):
+    pantry = [{"item": r, "amount": "1", "unit": "ct"} for r in rows]
+    assert find_match(demand, pantry)["item"] == expected
 
 
 def test_package_count_is_review_only_against_ingredient_count():

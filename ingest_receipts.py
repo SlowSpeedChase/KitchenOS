@@ -142,6 +142,17 @@ def ingest(since_days: int = 14, dry_run: bool = False,
         except Exception as e:
             print(f"Warning: use-it-up refresh failed: {e}", file=sys.stderr)
 
+    # Decide which newly seen names count toward a staple. Every run, not only
+    # after a receipt: it also finishes whatever the API could not (Ollama down,
+    # an item added by voice), and costs one read when nothing is pending.
+    if not dry_run:
+        try:
+            from lib import staple_links
+            for item, staple in staple_links.link_pending()["linked"]:
+                print(f"Staple link: {item} counts as {staple}")
+        except Exception as e:
+            print(f"Warning: staple linking failed: {e}", file=sys.stderr)
+
     print(f"Done: {summary}")
     return summary
 

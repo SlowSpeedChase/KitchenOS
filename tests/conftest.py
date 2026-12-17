@@ -166,6 +166,19 @@ def _no_background_precompute(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_staple_link_model(monkeypatch):
+    """No test reaches a local model, or leaves a thread writing to a closed DB.
+
+    Adding inventory queues a background pass and receipt ingest runs one, so
+    unrelated tests would otherwise depend on whether Ollama is running.
+    tests/test_staple_links.py binds the real functions at import.
+    """
+    from lib import staple_links
+    monkeypatch.setattr(staple_links, "link_pending_async", lambda: None)
+    monkeypatch.setattr(staple_links, "ask_model", lambda item, candidates: None)
+
+
+@pytest.fixture(autouse=True)
 def _no_background_packet_jobs(request, monkeypatch):
     """Keep packet workers from outliving unrelated tests and their temp data."""
     if request.node.path.name in {"test_cooking_packet_jobs.py", "test_cooking_packet_api.py"}:

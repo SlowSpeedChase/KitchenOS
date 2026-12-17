@@ -9,8 +9,13 @@ mirroring ``storage_locations.py``:
 - ``by_category`` coarse fallback by category.
 
 A ``null`` window (e.g. household, other) means "no expiry" → no date is set.
-Resolution: exact item, then any item key whose words are all in the name
-("ground beef" matches "lean ground beef"), then category, else None.
+Resolution: frozen food takes the ``frozen`` window whatever it is called, then
+exact item, then any item key whose words are all in the name ("ground beef"
+matches "lean ground beef"), then category, else None.
+
+Frozen comes first because ``by_item`` describes *fresh* food: "Chicken pot
+stickers" contains the word chicken, so they expired two days after purchase
+while the pork ones beside them got six months.
 """
 from __future__ import annotations
 
@@ -45,10 +50,21 @@ def _tokens(s: str) -> set[str]:
     return set(re.findall(r"[a-z]+", (s or "").lower()))
 
 
-def default_expiry_days(name: str, category: Optional[str] = None) -> Optional[int]:
+def is_frozen(category: Optional[str], location: Optional[str]) -> bool:
+    """Whether a row is frozen food: filed as frozen, or kept in the freezer."""
+    return ((category or "").lower().strip() == "frozen"
+            or (location or "").lower().strip() == "freezer")
+
+
+def default_expiry_days(
+    name: str, category: Optional[str] = None, location: Optional[str] = None
+) -> Optional[int]:
     """Shelf-life in days for an item, or None when no window is configured."""
     table = load_table()
     by_item = table.get("by_item", {})
+
+    if is_frozen(category, location):
+        return table.get("by_category", {}).get("frozen")
 
     n = (name or "").lower().strip()
     if n in by_item:
@@ -71,12 +87,13 @@ def compute_expires(
     name: str,
     category: Optional[str] = None,
     today: Optional[date] = None,
+    location: Optional[str] = None,
 ) -> Optional[str]:
     """ISO expiry date = base date + shelf-life, or None if no window.
 
     Base date is ``purchased`` when present and parseable, else ``today``.
     """
-    days = default_expiry_days(name, category)
+    days = default_expiry_days(name, category, location)
     if days is None:
         return None
 

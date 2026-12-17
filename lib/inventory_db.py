@@ -198,6 +198,14 @@ CREATE TABLE IF NOT EXISTS ingredient_match (
     prompt_version TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+CREATE TABLE IF NOT EXISTS staple_links (
+    staple_key TEXT NOT NULL,
+    item_key TEXT NOT NULL,
+    linked INTEGER NOT NULL CHECK (linked IN (0, 1)),
+    source TEXT NOT NULL CHECK (source IN ('model', 'user')),
+    decided_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (staple_key, item_key)
+);
 CREATE TABLE IF NOT EXISTS cooks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     recipe TEXT NOT NULL,
@@ -485,12 +493,49 @@ def _ensure_par_staples(conn: sqlite3.Connection) -> None:
 
 
 def fetch_par_staples() -> list[dict]:
+    """Every par staple; ``linked_items`` names the inventory that counts toward it."""
     with closing(connect()) as conn:
         rows = conn.execute(
             "SELECT key, name, quantity, unit, category FROM par_staples"
             " ORDER BY category, name COLLATE NOCASE"
         ).fetchall()
+        links = conn.execute(
+            "SELECT staple_key, item_key FROM staple_links WHERE linked=1 ORDER BY item_key"
+        ).fetchall()
+    return [
+        {**dict(r), "linked_items": [k["item_key"] for k in links if k["staple_key"] == r["key"]]}
+        for r in rows
+    ]
+
+
+def fetch_staple_links() -> list[dict]:
+    """Every decision, "not the same product" included."""
+    with closing(connect()) as conn:
+        rows = conn.execute(
+            "SELECT staple_key, item_key, linked, source FROM staple_links"
+            " ORDER BY staple_key, item_key"
+        ).fetchall()
     return [dict(r) for r in rows]
+
+
+def record_staple_links(decisions: list[tuple[str, str, bool]], source: str) -> None:
+    """Store ``(staple key, item key, counts)`` decisions; ``source`` is model or user.
+
+    A person's answer replaces anything; the model's only fills a gap, since the
+    person may have decided while the model was still thinking. An answer about a
+    staple removed in the meantime is dropped.
+    """
+    on_conflict = (
+        "DO UPDATE SET linked=excluded.linked, source=excluded.source,"
+        " decided_at=excluded.decided_at" if source == "user" else "DO NOTHING"
+    )
+    with write_transaction() as conn:
+        conn.executemany(
+            "INSERT INTO staple_links (staple_key, item_key, linked, source)"
+            " SELECT key, ?, ?, ? FROM par_staples WHERE key=?"
+            f" ON CONFLICT(staple_key, item_key) {on_conflict}",
+            [(item, int(counts), source, staple) for staple, item, counts in decisions],
+        )
 
 
 def upsert_par_staple(name: str, quantity: float, unit: str, category: str) -> bool:
@@ -521,6 +566,7 @@ def delete_par_staple(name: str) -> dict | None:
         ).fetchone()
         if row:
             conn.execute("DELETE FROM par_staples WHERE key=?", (key,))
+            conn.execute("DELETE FROM staple_links WHERE staple_key=?", (key,))
     return dict(row) if row else None
 
 

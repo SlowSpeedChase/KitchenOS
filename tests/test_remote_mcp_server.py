@@ -20,7 +20,7 @@ WRITES = {"save_recipe", "set_pairings", "extract_recipe", "generate_shopping_li
           "cook_recipe", "log_food", "update_food_log_entry", "delete_food_log_entry", "log_water",
           "add_food_log_note",
           "add_meal_to_plan", "remove_meal_from_plan",
-          "add_shopping_item", "add_staple", "remove_staple"}
+          "add_shopping_item", "add_staple", "remove_staple", "set_staple_match"}
 
 
 def _tools(server):

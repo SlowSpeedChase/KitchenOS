@@ -490,7 +490,7 @@ def add_items(new_items: list[InventoryItem]) -> dict:
         # caller didn't supply one (category null window -> stays None).
         if item.expires is None:
             item.expires = compute_expires(
-                item.purchased, item.name, item.category
+                item.purchased, item.name, item.category, location=item.location
             )
         item.location_source = normalize_location_source(item.location_source)
 
@@ -697,6 +697,11 @@ def _apply_move(
         if source.location == dest:
             results.append(source)
             continue
+        if dest == "freezer" and source.expires:
+            # Its date was for fresh food; left alone, the daily prune would
+            # delete the row days after it was frozen.
+            source.expires = compute_expires(
+                date.today().isoformat(), source.name, source.category, location=dest)
         existing = next(
             (
                 it

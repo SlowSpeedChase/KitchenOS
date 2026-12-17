@@ -56,7 +56,7 @@ from lib.ingredient_cleaner import clean_ingredient_list
 from lib.seasonality import match_ingredients_to_seasonal, get_peak_months
 from lib.nutrition_engine import calculate_recipe_nutrition
 from lib import nutrition_store, pairings
-from lib import cook_sweep, meal_loader, pantry as pantry_module, paths, task_extractor
+from lib import cook_sweep, meal_loader, pantry as pantry_module, paths, staple_links, task_extractor
 from lib.browser_handoff import BrowserHandoffStore, CapacityExceeded, COOKIE_TTL
 from lib.safe_paths import (
     ROLLING, contained_markdown, parse_iso_week, parse_list_key, shopping_list_path,
@@ -4895,7 +4895,7 @@ def api_inventory_add():
         for item in parsed:
             if item.expires is None:
                 item.expires = compute_expires(
-                    item.purchased, item.name, item.category
+                    item.purchased, item.name, item.category, location=item.location
                 )
             item.location_source = normalize_location_source(item.location_source)
 
@@ -4923,6 +4923,7 @@ def api_inventory_add():
     else:
         result = add_items(parsed)
 
+    staple_links.link_pending_async()
     return jsonify({"status": "ok", **result})
 
 
@@ -4942,7 +4943,9 @@ def api_inventory_paste():
         return jsonify({"error": "'markdown' is required"}), 400
 
     if data.get('commit'):
-        return jsonify({"status": "committed", **receipt_paster.commit(markdown)})
+        result = receipt_paster.commit(markdown)
+        staple_links.link_pending_async()
+        return jsonify({"status": "committed", **result})
     return jsonify({"status": "preview", **receipt_paster.preview(markdown)})
 
 
@@ -4970,6 +4973,7 @@ def api_receipt_paste():
         result = receipt_ingest.commit(text)
         if "error" in result:
             return jsonify(result), 400
+        staple_links.link_pending_async()
         return jsonify({"mode": "committed", **result})
 
     result = receipt_ingest.preview(text)

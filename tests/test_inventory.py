@@ -1,5 +1,6 @@
 """Tests for the inventory module."""
 import json
+from datetime import date, timedelta
 
 import pytest
 
@@ -1404,3 +1405,19 @@ def test_review_link_uses_public_origin(monkeypatch):
     assert "(https://chases-mac-mini.taila69703.ts.net:8445/review)" in render_inventory_md([])
     monkeypatch.setenv("KITCHENOS_WEB_BASE_URL", "https://inventory.example/")
     assert "(https://inventory.example/review)" in render_inventory_md([])
+
+
+def test_moving_fresh_food_to_the_freezer_restarts_its_clock(tmp_db, tmp_vault):
+    """A fresh-food date left on a frozen row gets it pruned days later."""
+    from lib.inventory import move_item, read_inventory
+
+    add_items([InventoryItem(name="Chicken thighs", quantity=1, unit="lb",
+                             category="meat", location="fridge",
+                             expires="2026-01-02"),
+               InventoryItem(name="Ice packs", quantity=1, category="other",
+                             location="fridge")])
+    move_item("Chicken thighs", "freezer")
+    move_item("Ice packs", "freezer")
+    rows = {it.name: it for it in read_inventory()}
+    assert rows["Chicken thighs"].expires == (date.today() + timedelta(days=180)).isoformat()
+    assert rows["Ice packs"].expires is None

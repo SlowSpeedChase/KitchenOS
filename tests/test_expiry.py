@@ -54,3 +54,22 @@ class TestExpiryStatus:
     def test_none_or_bad(self):
         assert expiry_status(None) is None
         assert expiry_status("garbage") is None
+
+
+class TestFrozenWins:
+    """A name word must not give frozen food a fresh-food window (pot stickers,
+    bought 2026-12-13, were marked expired on 2026-12-15 for saying "chicken")."""
+
+    def test_frozen_category_beats_a_word_in_the_name(self):
+        assert compute_expires("2026-12-13", "Chicken pot stickers", "frozen") == "2027-06-11"
+
+    def test_freezer_location_beats_name_and_category(self):
+        assert compute_expires(
+            "2026-12-08", "shredded adobo chicken", "meat", location="freezer"
+        ) == "2027-06-06"
+
+    def test_an_exact_item_key_does_not_beat_the_freezer(self):
+        assert compute_expires("2026-06-01", "bread", "bakery", location="freezer") == "2026-11-28"
+
+    def test_fresh_chicken_in_the_fridge_is_unchanged(self):
+        assert compute_expires("2026-12-13", "chicken breast", "meat", location="fridge") == "2026-12-15"
