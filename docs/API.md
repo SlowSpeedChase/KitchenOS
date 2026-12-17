@@ -279,9 +279,12 @@ current ISO week. `KITCHENOS_MCP_API_BASE` overrides the loopback API base
 
 Items always kept stocked: `(name, quantity, unit, category)` in the `par_staples` table, seeded once on table creation. Below-par staples become `fallback` rows when a list is generated. Not the same as `config/pantry_staples.json` (ingredients assumed on hand).
 
+Names are matched exactly or through the `staple_links` table: a local model decides once per new inventory name whether it is the same product as a staple (`lib/staple_links.py`).
+
 | Tool | | Signature | Purpose |
 |------|-|-----------|---------|
-| `list_staples` | 🔍 R | `()` | Par level, category, and on-hand amount from inventory (or "can't compare units"). |
+| `list_staples` | 🔍 R | `()` | Par level, category, on-hand amount from inventory (or "can't compare units"), and the other item names that count toward it. |
+| `set_staple_match` | ✏️ R | `(staple, item, matches)` | Link an inventory name to a staple, or undo a wrong link. Never overwritten by the model. |
 | `add_staple` | ✏️ R | `(name, quantity=1, unit="ct", category="other")` | Add, or update the par of a same-named staple (case-insensitive). |
 | `remove_staple` | 🗑 R | `(name)` | Stop tracking; touches neither inventory nor any saved list. |
 

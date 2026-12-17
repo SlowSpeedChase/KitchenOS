@@ -163,6 +163,17 @@ def save_pantry(items: list[dict]) -> None:
     mutate_inventory(reconcile)
 
 
+# Carton wording that does not make it a different egg, so "eggs" finds the
+# dozen "Brown jumbo eggs" and not the placeholder "egg" staple row.
+_EGG_GRADES = {"brown", "jumbo", "cage", "free", "range", "pasture", "raised"}
+
+
+def _distance(row, phrase) -> int:
+    """How many words separate an inventory row from an ingredient."""
+    extra = row.tokens ^ phrase.tokens
+    return len(extra - _EGG_GRADES if row.head == "egg" else extra)
+
+
 def find_match(item_name: str, pantry: list[dict]) -> Optional[dict]:
     """The pantry entry naming the same food as `item_name`, or None.
 
@@ -177,6 +188,11 @@ def find_match(item_name: str, pantry: list[dict]) -> Optional[dict]:
     ("almond butter (or peanut ...)") is kept, since dropping it loses a real
     match. The exact-name check above still runs on the untouched
     `item_name` — only the fuzzy match is affected.
+
+    Of several rows naming the food, the closest one wins: the one differing
+    from the ingredient by the fewest words, then inventory order. Taking the
+    first instead answered "milk" with Chocolate milk and "milk yogurt" with
+    Whole milk while the yogurt sat further down the list.
     """
     target = _normalize(item_name)
     if not target:
@@ -188,11 +204,15 @@ def find_match(item_name: str, pantry: list[dict]) -> Optional[dict]:
     phrase = _ingredient_phrase(_match_text(item_name))
     if not phrase.tokens:
         return None
+    best, best_distance = None, None
     for entry in pantry:
-        name = entry.get("item") or ""
-        if name and _covers(_phrase(name), phrase):
-            return entry
-    return None
+        row = _phrase(entry.get("item") or "")
+        if not _covers(row, phrase):
+            continue
+        distance = _distance(row, phrase)
+        if best is None or distance < best_distance:
+            best, best_distance = entry, distance
+    return best
 
 
 # A matched row whose head is one of these is a different product made from

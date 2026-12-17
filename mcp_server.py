@@ -415,6 +415,8 @@ def add_to_inventory(items: list[dict], trip: dict = None) -> str:
                     beverages, household, other
         - location: fridge, freezer, pantry, counter, other (default pantry)
         - purchased: Date in YYYY-MM-DD format (optional)
+        - expires: YYYY-MM-DD, only if the user gave one. Otherwise leave it
+                   out: it is filled in, and frozen food gets a longer date.
         - source: receipt, manual, or claude (default claude)
         - notes: Optional context (e.g., raw receipt line)
         - unit_price: price per unit in dollars (optional, e.g. 5.49)
@@ -807,7 +809,8 @@ def list_staples() -> str:
     """List the staples kept always stocked, with par level and what's on hand.
 
     A staple below par is added to the week's shopping list (tagged "fallback")
-    when the list is generated.
+    when the list is generated. "also counts" lists inventory items under other
+    names that count toward it; change those with set_staple_match.
     """
     from lib import pantry, par_staples
 
@@ -824,26 +827,52 @@ def list_staples() -> str:
             status = f"on hand {_fmt_qty(have)} — BELOW PAR"
         else:
             status = f"on hand {_fmt_qty(have)}"
-        out.append(f"- {s['name']}: par {_fmt_qty(s['quantity'])} {s['unit']} [{s['category']}] · {status}")
+        linked = f" · also counts: {', '.join(s['linked_items'])}" if s["linked_items"] else ""
+        out.append(f"- {s['name']}: par {_fmt_qty(s['quantity'])} {s['unit']} [{s['category']}] · {status}{linked}")
     return "\n".join(out)
+
+
+def set_staple_match(staple: str, item: str, matches: bool) -> str:
+    """Say whether an inventory item counts toward a staple, or undo a wrong match.
+
+    Use when list_staples shows a staple below par though a version of it is in
+    stock ("pork gyoza" for "frozen potstickers"), or when its "also counts" list
+    has something that is not really the same product. The answer is remembered
+    and is never changed automatically.
+
+    Args:
+        staple: The staple's name, as shown by list_staples.
+        item: The inventory item's name, as shown by list_inventory.
+        matches: True if it counts toward the staple, False if it does not.
+    """
+    from lib import staple_links
+
+    try:
+        name = staple_links.decide(staple, item, matches)
+    except ValueError as exc:
+        return f"Not saved: {exc}. Use list_staples to see them."
+    return f"{item} {'now counts' if matches else 'does not count'} as {name}."
 
 
 def add_staple(name: str, quantity: float = 1, unit: str = "ct", category: str = "other") -> str:
     """Add a staple to keep always stocked, or change an existing staple's par.
 
     Args:
-        name: e.g. "Greek yogurt cups". Matched to inventory by name.
+        name: e.g. "Greek yogurt cups". Matched to inventory by name; items
+            that are the same product under another name are linked to it shortly
+            after (see list_staples).
         quantity: Par level — keep at least this much on hand (default 1).
         unit: ct (default), lb, oz, gal, etc. Use the unit inventory records.
         category: produce, dairy, meat, seafood, pantry, frozen, bakery,
             beverages, household, other (default other).
     """
-    from lib import par_staples
+    from lib import par_staples, staple_links
 
     try:
         staple, created = par_staples.add_staple(name, quantity, unit, category)
     except ValueError as exc:
         return f"Not saved: {exc}"
+    staple_links.link_pending_async()
     verb = "Added staple" if created else "Updated staple"
     return f"{verb}: {staple['name']} — par {_fmt_qty(staple['quantity'])} {staple['unit']} [{staple['category']}]"
 
@@ -1354,6 +1383,7 @@ TOOLS = [
     (log_water, _rw("Log water"), True),
     (add_food_log_note, _rw("Add food log note"), True),
     (add_staple, _rw("Add or update staple", idempotent=True), True),
+    (set_staple_match, _rw("Match item to staple", idempotent=True), True),
     (remove_staple, _rw("Remove staple", destructive=True, idempotent=True), True),
     # local only — see REMOTE_EXCLUDED_REASONS
     (update_meal_plan, _rw("Update meal plan", destructive=True), False),

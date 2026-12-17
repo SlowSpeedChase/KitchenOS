@@ -65,14 +65,17 @@ _MIN_GRAMS_PER_UNIT = 0.1
 _MAX_GRAMS_PER_UNIT = 5000.0
 
 
-def _ollama_json(prompt: str, timeout: int = 60):
-    """Call Ollama in JSON mode and return the parsed object, or None."""
+def _ollama_json(prompt: str, timeout: int = 60, model: Optional[str] = None):
+    """Call Ollama in JSON mode and return the parsed object, or None.
+
+    Naming a ``model`` also asks for a repeatable, direct answer: temperature 0,
+    and no thinking, which the newer models otherwise do before replying.
+    """
+    body = {"model": model or OLLAMA_MODEL, "prompt": prompt, "stream": False, "format": "json"}
+    if model:
+        body.update(think=False, options={"temperature": 0})
     try:
-        resp = requests.post(
-            OLLAMA_URL,
-            json={"model": OLLAMA_MODEL, "prompt": prompt, "stream": False, "format": "json"},
-            timeout=timeout,
-        )
+        resp = requests.post(OLLAMA_URL, json=body, timeout=timeout)
         if resp.status_code != 200:
             return None
         return json.loads(resp.json().get("response", ""))
@@ -80,18 +83,20 @@ def _ollama_json(prompt: str, timeout: int = 60):
         return None
 
 
-def json_call(prompt: str, provider: str = "ollama"):
+def json_call(prompt: str, provider: str = "ollama", model: Optional[str] = None,
+              timeout: int = 60):
     """Public entry point for the repo's JSON-mode LLM calls.
 
     Exposed so the other constrained-LLM jobs (currently
     ``scripts/backfill_short_titles.py``) reuse these exact clients instead of
     growing a second copy that drifts on model, timeout or error handling.
-    Returns the parsed object, or None on any failure.
+    ``model`` and ``timeout`` (seconds) apply to Ollama only. Returns the parsed object,
+    or None on any failure.
     """
     if provider == "claude":
         return _claude_json(prompt)
     if provider == "ollama":
-        return _ollama_json(prompt)
+        return _ollama_json(prompt, timeout=timeout, model=model)
     return None
 
 

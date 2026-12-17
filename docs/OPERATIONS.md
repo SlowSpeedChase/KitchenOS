@@ -541,6 +541,30 @@ Run before changing `lib/command/decider.DEFAULT_MODEL` or any prompt in that fi
 
 ---
 
+### Score local models on staple links
+
+```bash
+.venv/bin/python scripts/score_staple_links.py                        # the default model
+.venv/bin/python scripts/score_staple_links.py mistral:7b qwen3.5:9b
+```
+
+Run before changing the model (`KITCHENOS_LINK_MODEL` overrides it) or
+`prompts/staple_links.py`. WRONG is the column that matters: a wrong link hides
+something from the shopping list. The first call can take over a minute while the
+model loads. Links themselves need no command: the API decides new names after an
+add, and the hourly receipt job does whatever is left, including the first
+backfill. See and undo them with the `list_staples` / `set_staple_match` tools.
+
+### Repair frozen rows dated as fresh (one-off)
+
+```bash
+.venv/bin/python scripts/repair_frozen_expiry.py           # dry run
+.venv/bin/python scripts/repair_frozen_expiry.py --apply
+```
+
+Frozen food whose name held a fresh-food word ("Chicken pot stickers") was dated
+days after purchase, and the daily prune deletes a row four days past its date.
+
 ### Remote MCP connector (claude.ai / Claude app)
 
 `remote_mcp_server.py` serves the MCP tools over Streamable HTTP at

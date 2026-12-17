@@ -120,7 +120,7 @@ def ingest_parsed(
     for item in stock:
         if item.expires is None:
             item.expires = compute_expires(
-                item.purchased, item.name, item.category
+                item.purchased, item.name, item.category, location=item.location
             )
         item.location_source = normalize_location_source(item.location_source)
 

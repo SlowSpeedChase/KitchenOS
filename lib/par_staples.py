@@ -13,8 +13,10 @@ from a par. These live in the ``par_staples`` table of ``data/kitchenos.db``
 
 On-hand quantity is read from the same pantry view the shopping list uses
 (``pantry.load_pantry()``: expired rows excluded, rows summed across
-locations), matched by exact ``normalize_name`` — the same identity rule that
-credits a recipe line. A matching row whose unit cannot be compared to the
+locations), matched by exact ``normalize_name`` or by a remembered link
+(``staple_links``: "Chicken pot stickers" counts as "frozen potstickers"). A
+matching package (a bag, a box) covers a par it reaches by itself, so one bag
+meets a par of 1; against a larger count its contents are unknown. A matching row whose unit cannot be compared to the
 par's unit (``unit_compatibility`` → None) makes the on-hand amount
 *unknown*, and an unknown staple is not added: the fallback list is an
 additive convenience, and a row it cannot justify is a chore, not a help.
@@ -111,18 +113,24 @@ def remove_staple(name) -> dict | None:
     return db.delete_par_staple(_clean_name(name))
 
 
+def _is_package(unit) -> bool:
+    from lib.pantry import _PACKAGE_UNITS  # lazy: pantry pulls in the recipe matcher
+
+    return (unit or "").lower().strip() in _PACKAGE_UNITS
+
+
 def on_hand(staple: dict, pantry: list[dict]) -> float | None:
     """Amount of ``staple`` in stock, in the staple's unit; None if unknowable.
 
     ``pantry`` is ``pantry.load_pantry()`` output: ``[{item, amount, unit}]``.
     """
-    target = normalize_name(staple["name"])
+    names = {normalize_name(staple["name"]), *staple.get("linked_items", ())}
     unit = staple["unit"]
     family = get_unit_family(unit)
-    total = 0.0
+    total = packages = 0.0
     unknown = False
     for row in pantry or []:
-        if normalize_name(row.get("item") or "") != target:
+        if normalize_name(row.get("item") or "") not in names:
             continue
         amount = parse_amount_to_float(row.get("amount"))
         if amount is None:
@@ -134,8 +142,14 @@ def on_hand(staple: dict, pantry: list[dict]) -> float | None:
             total += base / convert_to_base_unit(1.0, unit, family)
         elif how == "one_to_one":
             total += amount
+        elif family not in ("volume", "weight") and _is_package(row.get("unit")):
+            packages += amount
         else:
             unknown = True
+    if packages:
+        if total + packages >= staple["quantity"]:
+            return total + packages
+        unknown = True
     if unknown and total < staple["quantity"]:
         return None
     return total

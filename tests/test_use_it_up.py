@@ -34,6 +34,11 @@ class TestAtRisk:
         flagged = use_it_up.at_risk_items(items, today=TODAY)
         assert [it.name for _, it in flagged] == ["Strawberries"]
 
+    def test_a_used_up_row_is_not_at_risk(self):
+        gone = _item("Shredded chicken", EXPIRED, category="meat")
+        gone.quantity = 0
+        assert use_it_up.at_risk_items([gone], today=TODAY) == []
+
     def test_excludes_staples(self):
         # Butter is a staple — even expiring, it must not be flagged.
         items = [_item("Salted Butter", SOON, category="dairy"),
