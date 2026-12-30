@@ -379,7 +379,7 @@ class TestForOthers:
 
 
 @patch("lib.mcp_tools.requests.post")
-def test_plan_cook_leaves_the_serving_default_to_the_api(post):
+def test_plan_cook_picks_the_serving_default_from_the_marker(post):
     from lib import mcp_tools
     post.return_value.status_code = 201
     post.return_value.json.return_value = {"id": 7}
@@ -417,11 +417,67 @@ def test_a_side_cooked_for_others_with_no_servings_is_not_planned_twice(plan):
     assert f"- side {SIDE}: already planned there" in out and plan.call_count == 1
 
 
+FREEZER = {"id": 3, "destination": "freezer", "date": None, "meal": None, "count": 4.0}
+TRASH = {"id": 4, "destination": "trash", "date": None, "meal": None, "count": 1.0}
+LATER = {"id": 2, "destination": "slot", "date": "2026-12-31", "meal": "lunch", "count": 1.0}
+
+
+def _bars_board(for_others, *placements):
+    return {"cooks": [{**BARS, "for_others": for_others, "placements": list(placements)}]}
+
+
+@pytest.mark.parametrize("placement", [FREEZER, LATER], ids=["freezer only", "later leftover only"])
 @patch("lib.mcp_tools.delete_placement")
+@patch("lib.mcp_tools.delete_cook")
+def test_an_ordinary_cook_without_its_own_serving_is_not_removed(cook, gone, placement):
+    with patch("lib.mcp_tools.week_board", return_value=_bars_board(False, placement)):
+        out = mcp_server.remove_meal_from_plan("2026-12-30", "snack")
+    assert out == "Nothing planned for 2026-12-30 snack."
+    assert cook.call_count == 0 and gone.call_count == 0
+
+
+@pytest.mark.parametrize("placement", [FREEZER, TRASH], ids=["freezer", "trash"])
+@patch("lib.mcp_tools.delete_placement")
+@patch("lib.mcp_tools.delete_cook")
+def test_a_for_others_cook_with_frozen_or_thrown_out_servings_is_kept(cook, gone, placement):
+    with patch("lib.mcp_tools.week_board", return_value=_bars_board(True, LATER, placement)):
+        out = mcp_server.remove_meal_from_plan("2026-12-30", "snack")
+    assert out == (f"Not removed: {RECIPE} has servings in the freezer or already thrown out; "
+                   "change it in the planner.")
+    assert cook.call_count == 0 and gone.call_count == 0
+
+
 @patch("lib.mcp_tools.delete_cook", return_value={"status": "deleted"})
-@patch("lib.mcp_tools.week_board", return_value={"cooks": [{**BARS, "for_others": False, "placements": [
-    {"id": 2, "destination": "slot", "date": "2026-12-31", "meal": "lunch", "count": 1.0}]}]})
-def test_removing_a_cook_slot_without_its_own_serving_counts_the_leftover(_, cook, placement):
+@patch("lib.mcp_tools.week_board", return_value=_bars_board(True, LATER))
+def test_a_for_others_cook_takes_its_later_leftovers_with_it(_, cook):
     out = mcp_server.remove_meal_from_plan("2026-12-30", "snack")
     cook.assert_called_once_with(7)
-    assert placement.call_count == 0 and "and its 1 leftover/freezer placement(s)" in out
+    assert "and its 1 leftover/freezer placement(s)" in out
+
+
+@patch("lib.mcp_tools.set_for_others", return_value={
+    **BARS, "for_others": False,
+    "placements": [{"id": 1, "destination": "slot", "date": "2026-12-30", "meal": "snack", "count": 1.0}]})
+@patch("lib.mcp_tools.week_board", return_value={"cooks": [BARS]})
+def test_unmarking_says_what_you_now_eat(*_):
+    out = mcp_server.set_cook_for_others("2026-12-30", "snack", RECIPE, for_others=False)
+    assert out == f"{RECIPE} on 2026-12-30 snack is back on your own plan; you eat 1."
+
+
+@pytest.mark.parametrize("eat,body", [(None, {"for_others": True}),
+                                      (2, {"for_others": True, "servings_to_eat": 2})])
+@patch("lib.mcp_tools.requests.patch")
+def test_set_for_others_patches_the_cook(send, eat, body):
+    from lib import mcp_tools
+    send.return_value.status_code = 200
+    send.return_value.json.return_value = {"id": 7}
+    assert mcp_tools.set_for_others(7, True, eat) == {"id": 7}
+    send.assert_called_once_with(f"{mcp_tools.API_BASE}/api/cooks/7", json=body, timeout=30)
+
+
+@patch("lib.mcp_tools.requests.patch")
+def test_set_for_others_returns_the_api_error(send):
+    from lib import mcp_tools
+    send.return_value.status_code = 400
+    send.return_value.json.return_value = {"error": "a dish on a plate"}
+    assert mcp_tools.set_for_others(7, True) == {"error": "a dish on a plate"}

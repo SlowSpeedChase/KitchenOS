@@ -1297,7 +1297,8 @@ def set_cook_for_others(date: str, meal: str, recipe: str, for_others: bool = Tr
         recipe: the recipe name as planned.
         for_others: true to mark it, false to put it back on the user's own plan.
         servings_to_eat: servings the user eats on that date and meal
-            (default: 0 when marking, 1 when undoing).
+            (default: 0 when marking, and 1, or what is left of the batch, when
+            undoing). Repeating the same marker keeps the current servings.
     """
     from lib import mcp_tools as mt
     if err := _require_api():
@@ -1324,7 +1325,7 @@ def set_cook_for_others(date: str, meal: str, recipe: str, for_others: bool = Tr
         p["count"] for p in cook.get("placements") or []
         if p.get("destination") == "slot" and p.get("date") == date and p.get("meal") == meal)
     if not cook["for_others"]:
-        return f"{name} on {date} {meal} is back on your own plan."
+        return f"{name} on {date} {meal} is back on your own plan; you eat {eaten:g}."
     return (f"{name} on {date} {meal} is for others: {cook['for_others_servings']:g} of "
             f"{cook['servings_produced']:g} servings; you eat {eaten:g}.")
 
@@ -1333,10 +1334,11 @@ def remove_meal_from_plan(date: str, meal: str, recipe: str = None,
                           leftover: bool = None) -> str:
     """Take a planned meal off the planner. Confirm with the user first.
 
-    If the slot is where the dish is cooked, the whole cook is removed, leftovers
-    included. If it is a leftover serving (from this week's cook or another
-    week's), only that serving is removed. A meal already marked cooked is never
-    removed.
+    If the slot is where the dish is cooked, the whole cook is removed, with its
+    leftovers and freezer servings. If it is a leftover serving (from this week's
+    cook or another week's), only that serving is removed. A meal already marked
+    cooked is never removed. Neither is a dish for others with no serving of the
+    user's in that slot, once it has servings in the freezer or thrown out.
 
     Args:
         date: YYYY-MM-DD.
@@ -1361,8 +1363,9 @@ def remove_meal_from_plan(date: str, meal: str, recipe: str = None,
         here = [p for p in cook.get("placements", [])
                 if p.get("destination") == "slot" and p.get("date") == date
                 and p.get("meal") == meal]
-        if not here and cook.get("date") == date and cook.get("meal") == meal:
-            here = [{"id": None}]   # cooked here with no servings of its own
+        if (not here and cook.get("for_others")
+                and cook.get("date") == date and cook.get("meal") == meal):
+            here = [{"id": None}]   # for others, with no servings of its own
         hits += [(cook, p) for p in here]
     # Another week's leftover placed here: only that serving can be removed
     # here (the cook belongs to its own week), so it is never the cook's slot.
@@ -1387,6 +1390,10 @@ def remove_meal_from_plan(date: str, meal: str, recipe: str = None,
     cook, p = hits[0]
     if cook.get("cooked_at"):
         return f"Not removed: {cook['recipe']} is already marked cooked; change it in the planner."
+    if p.get("id") is None and any(q.get("destination") in ("freezer", "trash")
+                                   for q in cook.get("placements", [])):
+        return (f"Not removed: {cook['recipe']} has servings in the freezer or already thrown out; "
+                "change it in the planner.")
     if not cook.get("foreign") and cook.get("date") == date and cook.get("meal") == meal:
         leftovers = [q for q in cook.get("placements", []) if q.get("id") != p.get("id")]
         r = mt.delete_cook(cook["id"])
