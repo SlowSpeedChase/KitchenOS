@@ -1,6 +1,6 @@
 # Party cooking: "for others" cooks and a Partiful calendar
 
-**Status:** Awaiting user review · **Date:** 2026-12-30
+**Status:** Approved 2026-12-30 · **Date:** 2026-12-30
 
 ## Goal
 
