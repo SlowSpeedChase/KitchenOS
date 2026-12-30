@@ -264,3 +264,98 @@ class TestApi:
             "servings_to_eat": 0})
         assert resp.status_code == 200
         assert resp.get_json()["cook"]["placements"] == []
+
+
+def _recipe(vault, name, kcal=200, item="marshmallows"):
+    folder = vault / "Recipes"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{name}.md").write_text(
+        f'---\ntitle: "{name}"\nservings: 24\nnutrition_calories: {kcal}\n'
+        f'nutrition_protein: 2\nnutrition_carbs: 30\nnutrition_fat: 8\n'
+        f'nutrition_coverage: 0.95\n---\n\n# {name}\n\n## Ingredients\n\n'
+        f"| Amount | Unit | Ingredient |\n|---|---|---|\n| 6 | cup | {item} |\n\n"
+        "## Instructions\n\n1. Melt it.\n", encoding="utf-8")
+    return folder
+
+
+class TestWeekNote:
+    def _note(self, vault):
+        from lib import week_view
+        (vault / "Meal Plans").mkdir(parents=True, exist_ok=True)
+        week_view.write_week_markdown(WEEK)
+        return (vault / "Meal Plans" / f"{WEEK}.md").read_text(encoding="utf-8")
+
+    def _entry(self, text):
+        from lib.meal_plan_parser import parse_meal_plan
+        return parse_meal_plan(text, 2026, 53)[2]["snack"]
+
+    def test_note_says_for_others(self, tmp_db, tmp_vault):
+        _recipe(tmp_vault, "Bars")
+        _bars()
+        text = self._note(tmp_vault)
+        assert "[[Bars]] x1\n> For others: 24\n" in text
+        assert "Unassigned" not in text and "Totals:" not in text
+        entry = self._entry(text)
+        assert (entry.servings, entry.for_others, entry.eaten) == (1.0, True, 0.0)
+
+    def test_note_says_what_you_eat(self, tmp_db, tmp_vault):
+        _recipe(tmp_vault, "Bars")
+        cook = _bars(initial_placement_count=2)
+        sl.add_placement(cook["id"], "freezer", 4)
+        text = self._note(tmp_vault)
+        assert "> For others: 18 · You eat: 2 · Freezer: 4" in text
+        assert self._entry(text).eaten == 2.0
+
+    def test_ordinary_entries_are_unmarked(self):
+        entry = self._entry("## Wednesday (Dec 30)\n### Snack\n[[Bars]] x2\n> Unassigned: 3\n")
+        assert (entry.servings, entry.for_others, entry.eaten) == (2.0, False, None)
+
+    def test_eaten_days_skips_party_food_and_keeps_the_next_dish(self):
+        from lib.meal_plan_parser import eaten_days, parse_meal_plan
+        text = ("## Wednesday (Dec 30)\n### Snack\n[[Bars]] x1\n> For others: 24\n[[Apple]] x2\n"
+                "### Dinner\n[[Cake]] x1\n> For others: 6 · You eat: 2\n")
+        day = eaten_days(parse_meal_plan(text, 2026, 53, all_entries=True))[2]
+        assert (day["snack"].name, day["snack"].servings) == ("Apple", 2.0)
+        assert (day["dinner"].name, day["dinner"].servings) == ("Cake", 2.0)
+        assert day["lunch"] is None
+
+    @pytest.mark.parametrize("eat,kcal,slots", [(0, None, 0), (2, 400, 1)])
+    def test_nutrition_dashboard_counts_only_what_you_eat(self, tmp_db, tmp_vault, eat, kcal, slots):
+        from lib.nutrition_dashboard import compute_dashboard
+        _recipe(tmp_vault, "Bars")
+        _bars(initial_placement_count=eat)
+        self._note(tmp_vault)
+        day = compute_dashboard(WEEK, tmp_vault)["days"][2]
+        assert (day["calories"], day["slots_filled"]) == (kcal, slots)
+
+    def test_plan_json_carries_the_marker(self, client, tmp_db, tmp_vault, monkeypatch):
+        _recipe(tmp_vault, "Bars")
+        _bars()
+        self._note(tmp_vault)
+        monkeypatch.setattr("api_server.MEAL_PLANS_PATH", tmp_vault / "Meal Plans")
+        (meal,) = client.get(f"/api/meal-plan/{WEEK}").get_json()["planned_meals"]
+        assert (meal["name"], meal["servings"], meal["for_others"]) == ("Bars", 0, True)
+
+    def test_suggester_sees_only_what_you_eat(self, client, tmp_db, tmp_vault, monkeypatch):
+        folder = _recipe(tmp_vault, "Bars")
+        _bars()
+        self._note(tmp_vault)
+        monkeypatch.setattr("api_server.MEAL_PLANS_PATH", tmp_vault / "Meal Plans")
+        monkeypatch.setattr("api_server.OBSIDIAN_RECIPES_PATH", folder)
+        seen = {}
+
+        def fake(**kw):
+            seen["planned"] = kw["planned_meals"]
+            return None
+        monkeypatch.setattr("lib.meal_suggester.suggest_meal", fake)
+        resp = client.post("/api/suggest-meal",
+                           json={"week": WEEK, "day": "Wednesday", "meal": "dinner"})
+        assert resp.status_code == 200 and seen["planned"] == []
+
+
+def test_day_totals_count_only_what_you_eat(tmp_db, tmp_vault):
+    folder = _recipe(tmp_vault, "Bars")
+    cook = _bars()
+    assert DAY not in sl.day_totals(WEEK, folder)
+    sl.update_cook(cook["id"], for_others=True, servings_to_eat=2)
+    assert sl.day_totals(WEEK, folder)[DAY]["calories"] == 400.0

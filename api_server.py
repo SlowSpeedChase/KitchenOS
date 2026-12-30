@@ -36,6 +36,7 @@ from lib.recipe_index import get_recipe_index
 from lib.meal_plan_parser import (
     flatten_to_recipes,
     parse_meal_plan,
+    eaten_days,
     rebuild_meal_plan_markdown,
 )
 from lib.meal_nutrition import meal_nutrition
@@ -2005,6 +2006,9 @@ def api_meal_plan_get(week):
         # One serializer keeps the legacy day fields and complete viewing list
         # consistent, including a plate's canonical member identities.
         slot_json = {"name": entry.name, "servings": entry.servings, "kind": entry.kind}
+        if entry.for_others:
+            slot_json["for_others"] = True
+            slot_json["servings"] = entry.eaten   # what the user eats; may be 0
         if entry.kind == "meal":
             meal_def = meal_loader.load_meal(entry.name)
             if meal_def is not None:
@@ -3444,7 +3448,7 @@ def api_suggest_meal():
     if plan_file.exists():
         content = plan_file.read_text(encoding="utf-8")
         year_num, week_num = int(week[:4]), int(week.split("W")[1])
-        parsed = parse_meal_plan(content, year_num, week_num)
+        parsed = eaten_days(parse_meal_plan(content, year_num, week_num, all_entries=True))
 
         for day_data in parsed:
             for meal_type in ("breakfast", "lunch", "snack", "dinner"):

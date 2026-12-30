@@ -51,6 +51,14 @@ def _slot_lines(date_iso: str, meal: str, cooks: list[dict]) -> list[str]:
             trashed = sum(p["count"] for p in cook["placements"]
                           if p["destination"] == "trash")
             summary = []
+            if cook.get("for_others"):
+                # Must stay first: meal_plan_parser reads this line back.
+                summary.append(f"For others: {fmt_mult(cook['for_others_servings'])}")
+                mine = sum(p["count"] for p in cook["placements"]
+                           if p["destination"] == "slot" and p["date"] == date_iso
+                           and p["meal"] == meal)
+                if mine:
+                    summary.append(f"You eat: {fmt_mult(mine)}")
             if frozen:
                 summary.append(f"Freezer: {fmt_mult(frozen)}")
             if trashed:
