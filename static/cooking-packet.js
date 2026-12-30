@@ -170,7 +170,7 @@
       let kind = ['text', 'notes'].includes(key) ? 'textarea' : key === 'date' ? 'date' : key === 'time' ? 'time' : ['duration_minutes', 'servings_to_eat'].includes(key) ? 'number' : ['meal', 'phase'].includes(key) ? 'select' : 'text';
       const opts = {};
       if (key === 'duration_minutes') Object.assign(opts, {min: ledger ? 15 : 1, max: ledger ? 360 : 1440, step: ledger ? 15 : 1});
-      if (key === 'servings_to_eat') Object.assign(opts, {min: .01, step: 'any'});
+      if (key === 'servings_to_eat') Object.assign(opts, {min: row.for_others ? 0 : .01, step: 'any'});
       if (key === 'time' && ledger) { value = (row.start || '').slice(11, 16); opts.step = 900; }
       if (key === 'meal') opts.choices = ['breakfast', 'lunch', 'dinner', 'snack'];
       if (key === 'phase') opts.choices = Object.entries(phases).map(([value, label]) => ({value, label}));
@@ -336,7 +336,7 @@
       if (ledger) {
         const cook = rows(packet.cooks).find(cook => cook.cook_id === row.cook_id || cook.id === row.cook_id);
         const count = rows(cook?.placements).filter(placement => placement.date === row.date && placement.meal === row.meal).reduce((total, placement) => total + Number(placement.count || 0), 0);
-        editRow(block, {...row, servings_to_eat: row.servings_to_eat || count || 1}, {title, ledger: true, fields: ['date', 'meal', 'time', 'timezone', 'duration_minutes', 'servings_to_eat']});
+        editRow(block, {...row, for_others: cook?.for_others, servings_to_eat: row.servings_to_eat || count || (cook?.for_others ? 0 : 1)}, {title, ledger: true, fields: ['date', 'meal', 'time', 'timezone', 'duration_minutes', 'servings_to_eat']});
       } else editRow(block, row, {title, fields: ['text', 'date', 'time', 'duration_minutes', 'notes']});
       editor.append(block);
     }

@@ -265,11 +265,13 @@
                         const line = el('div');
                         if (p.kind === 'recipe' || !p.kind) line.appendChild(recipeLink(p.name));
                         else line.appendChild(el('span', null, p.name));
-                        const servings = p.servings && Math.abs(p.servings - 1) > 1e-6
-                            ? ` · ${fmtCount(p.servings)} servings` : '';
-                        if (servings) {
+                        const tagText = p.for_others
+                            ? 'for others' + (p.servings ? `, you eat ${fmtCount(p.servings)}` : '')
+                            : p.servings && Math.abs(p.servings - 1) > 1e-6
+                                ? `${fmtCount(p.servings)} servings` : '';
+                        if (tagText) {
                             line.append(' ');
-                            line.appendChild(el('span', 'tag', servings.slice(3)));
+                            line.appendChild(el('span', 'tag', tagText));
                         }
                         list.appendChild(line);
                     });
@@ -353,9 +355,11 @@
                         const line = el('div');
                         line.appendChild(recipeLink(p.recipe));
                         line.append(' ');
+                        const forOthers = p.for_others
+                            ? 'for others' + (p.count ? `, you eat ${fmtCount(p.count)}` : '') : '';
                         const tagText = p.anchor ? 'cook' : 'leftover';
                         const servings = p.count && Math.abs(p.count - 1) > 1e-6 ? ` · ${fmtCount(p.count)} servings` : '';
-                        line.appendChild(el('span', `tag ${p.anchor ? 'cook' : ''}`, tagText + servings));
+                        line.appendChild(el('span', `tag ${p.anchor ? 'cook' : ''}`, forOthers || tagText + servings));
                         list.appendChild(line);
                     });
                     row.appendChild(list);

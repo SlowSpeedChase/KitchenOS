@@ -155,7 +155,8 @@
         acts.appendChild(edit);
         if (p.anchor) button('Remove from plan', 'danger', () => request(target, { method: 'DELETE' }));
 
-        const sub = [fullDay.format(day), p.meal, p.anchor ? null : 'leftover'].filter(Boolean).join(' · ');
+        const sub = [fullDay.format(day), p.meal, p.anchor ? null : 'leftover',
+            p.for_others ? 'for others' : null].filter(Boolean).join(' · ');
         const ings = el('div', 'ings');
         body.replaceChildren(el('h2', null, p.bundle_name || p.recipe), el('p', 'sub', sub), acts, ings);
         $('meal-pop').showPopover();
@@ -218,6 +219,7 @@
         const tags = [];
         if (p.meal !== 'dinner') tags.push(p.meal);
         if (!p.anchor) tags.push('leftover');
+        if (p.for_others) tags.push('for others');
         if (p.cooked) tags.push('cooked');
         if (tags.length) row.appendChild(el('span', 'tag', tags.join(' · ')));
         row.addEventListener('click', () => openMeal(p, monday));

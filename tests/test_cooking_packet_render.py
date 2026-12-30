@@ -631,3 +631,20 @@ def test_letter_print_long_placement_card_flows_without_a_mostly_blank_page(brow
     info = subprocess.run([executable, str(pdf)], check=True, capture_output=True, text=True).stdout
     count = int(next(line.split(":")[1].strip() for line in info.splitlines() if line.startswith("Pages:")))
     assert count <= 3, "A long placement card must flow instead of reserving a mostly blank page"
+
+
+def test_cook_schedule_for_others_offers_and_accepts_no_servings(browser_page):
+    page = browser_page
+    packet = packet_fixture()
+    packet["cooks"][0].update(item_id="cook:58", for_others=True, placements=[])
+    packet["production_schedule"] = []
+    calls = open_packet(page, packet=packet)
+    assert page.get_by_label("Servings to eat: Bean soup", exact=True).input_value() == "0"
+    page.get_by_label("Date: Bean soup", exact=True).fill("2026-09-30")
+    page.get_by_label("Start time: Bean soup", exact=True).fill("17:30")
+    page.get_by_label("Duration in minutes: Bean soup", exact=True).fill("60")
+    page.get_by_label("Timezone: Bean soup", exact=True).fill("America/Chicago")
+    page.get_by_role("button", name="Save Bean soup", exact=True).click()
+    page.get_by_role("status").filter(has_text="Saved").wait_for()
+    assert calls[0][0] == "/api/cooks/58/schedule"
+    assert calls[0][1]["servings_to_eat"] == 0
