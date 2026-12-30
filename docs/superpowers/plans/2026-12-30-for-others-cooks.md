@@ -1378,6 +1378,10 @@ def test_every_page_tags_it(totals_server, oats, page, page_errors):
     day = page.locator(f'.day[data-date="{DAY}"]')
     expect(day.locator(".meal", has_text="Total Oats").locator(".tag")).to_have_text("for others")
 
+    page.goto(totals_server.url("/meal-calendar?start=2026-12-11"), wait_until="networkidle")
+    window_day = page.locator(f'[data-date="{DAY}"]')
+    expect(window_day.locator(".tag", has_text="for others")).to_have_count(1)
+
     page.goto(totals_server.url(f"/meal-planner?week={WEEK}&view=calendar"),
               wait_until="networkidle")
     expect(page.locator(".pc-planned-meal", has_text="Total Oats · snack · for others")) \
@@ -1550,6 +1554,21 @@ In `templates/meal_calendar.html`, replace the `tagText` and `servings` statemen
                         const servings = p.count && Math.abs(p.count - 1) > 1e-6 ? ` · ${fmtCount(p.count)} servings` : '';
                         line.appendChild(el('span', `tag ${p.anchor ? 'cook' : ''}`, forOthers || tagText + servings));
 ```
+
+In the same file, `renderWindow` (the seven-day view, from `/api/window`) needs the tag too. Those meals carry `servings` and `for_others`, not `count` and `anchor`. Replace the `servings` statement and the `if (servings) {...}` block after it:
+
+```javascript
+                        const tagText = p.for_others
+                            ? 'for others' + (p.servings ? `, you eat ${fmtCount(p.servings)}` : '')
+                            : p.servings && Math.abs(p.servings - 1) > 1e-6
+                                ? `${fmtCount(p.servings)} servings` : '';
+                        if (tagText) {
+                            line.append(' ');
+                            line.appendChild(el('span', 'tag', tagText));
+                        }
+```
+
+`GET /api/meal-plan` can now return `servings: 0`. In `templates/meal_planner.html`, change every `servings || 1` in `createMealGridCard`, `createGridCard` and their two callers to `servings ?? 1`, so a 0 is never drawn as ×1 if the board fails to load.
 
 In `static/planning-calendar.js`, in `projectMeals`, after `if(entry.anchor&&!entry.bundle_id)row.cook=...;`:
 
