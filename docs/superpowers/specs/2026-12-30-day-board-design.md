@@ -69,7 +69,8 @@ Servings nobody has placed show as a pill on the recipe's first tile in the wind
 - **`N on hand`**, grey and quiet, for food that sits on the counter.
 - Drag either pill to a day or to the rail. With more than one serving left, a bubble asks
   how many: **1 · 2 · Half · All · 1 a day**. The default is 1 on a day and All on the
-  Freezer or Bin. Half rounds down, never below 1.
+  Freezer or Bin. Half rounds down. A choice that would repeat another (Half of 4 is 2)
+  is left out.
 - **1 a day** places one serving on the drop day and on each visible day after it, until the
   servings or the days run out.
 - Placed servings take the meal the recipe was cooked for (dinner when it has none).
@@ -117,10 +118,10 @@ The grid is not edited, apart from one link back to the board.
 | Unit | What it does | Depends on |
 |---|---|---|
 | `lib/day_board.py` | Builds the payload for a start date. Applies a move. Holds the Freeze rule. | `serving_ledger`, `recipe_index`, `week_view`, `lib/today` |
-| `lib/serving_ledger.py` (additions) | Cross-week cook move, spread, cook snapshot and restore | `inventory_db` |
-| `api_server.py` (three routes) | HTTP, legacy-week import, week regeneration | `day_board` |
+| `lib/serving_ledger.py` (one addition) | Cross-week cook move | `inventory_db` |
+| `api_server.py` (two routes) | HTTP, legacy-week import, week regeneration, logging the move for Undo | `day_board`, `lib/command/log` |
 | `templates/day_board.html` | Markup and the page shell | `tokens.css`, `kitchenos.css` |
-| `static/day-board.js` | Render, drag, sheets, calls | the three routes plus existing cook routes |
+| `static/day-board.js` | Render, drag, sheets, calls | the two routes plus the existing cook, recipe and command-undo routes |
 | `static/day-board.css` | Layout | `tokens.css` |
 
 ### Read: `GET /api/day-board?start=YYYY-MM-DD`
@@ -134,7 +135,6 @@ The grid is not edited, apart from one link back to the board.
   `cooked_at`, `left`, `keeps` (`"freeze"` or `"counter"`)
 - `on_hand[]`: cook ids for the On hand row
 - `freezer`: `count` and `items[]`
-- `undo`: `{label}` or `null`
 
 Tiles come from `planned_meals_for_week` for each ISO week the window touches, filtered to
 the window's dates. That function already returns a cook's anchor with a count of zero and
@@ -163,10 +163,11 @@ can be undone the same way.
 **Later** is not a target. The client sends the day seven days after the tile (or after
 today, for the On hand row).
 
-In one transaction the server snapshots the cook, applies the move, and stores the undo row.
-It then regenerates every ISO week the cook or its servings touched before or after, and
-returns the fresh board payload. The client redraws from that reply; it keeps no state of
-its own to fall out of step.
+The server snapshots the cook, applies the move, and logs it with a second snapshot. If any
+step of the move fails, the cook is restored from the first snapshot, so a spread cannot
+stop halfway. It then regenerates every ISO week the cook or its servings touched before or
+after, and returns the fresh board payload plus `undo: {command_id, label}`. The client
+redraws from that reply; it keeps no state of its own to fall out of step.
 
 Ledger additions behind it:
 
@@ -175,24 +176,27 @@ Ledger additions behind it:
   true. `POST /api/cooks/<id>/move` and `move_bundle` keep today's rule, because the grid
   shows one week. A serving left behind in the old week becomes another week's leftover
   there, which the grid already draws.
-- **Spread.** One function places one serving in each given slot. All or nothing: if the
-  cook has fewer servings left than slots, nothing is written. The client never sends more
-  slots than there are servings.
-- **Snapshot and restore.** A snapshot is the cook's `week`, `date`, `meal`, its placements
-  and its `cook_schedule` row. Restore puts all of it back.
+- **Spread** places one serving in each given slot. All or nothing: if the cook has fewer
+  servings left than slots, nothing is written. The client never sends more slots than there
+  are servings.
+- **Snapshot and restore already exist** (`lib/command/log.snap_cook` and `restore_cook`,
+  built for the command bar). A snapshot is the whole cook row, its placements and its
+  `cook_schedule` row. The board reuses them and adds none of its own.
 
 Plates (cooks sharing a `bundle_id`) get no special handling here. The ledger already lets a
 member move by itself, and the live database holds no bundles today.
 
-### Undo: `POST /api/day-board/undo`
+### Undo: the existing `POST /api/command/<id>/undo`
 
-One step deep. A new table `board_undo` holds a single row: a label, the snapshot before the
-move, and the snapshot after it.
+One step deep, and no new table or route. A move is written to `command_log` with its
+before and after snapshots, exactly as a command typed into the tell-it bar is. The page
+keeps the `command_id` of its last move and offers **Undo** until the next action or a
+reload.
 
 - Undo checks that the cook still matches the "after" snapshot. If it does not, something
   else changed it since, so the server answers 409 and the line reads "Can't undo: this meal
   changed since."
-- Otherwise it restores the "before" snapshot, deletes the row, and regenerates the weeks.
+- Otherwise it restores the "before" snapshot and regenerates the weeks.
 - A move also clears a cook's scheduled cooking time, as it does today. Undo brings it back.
 - Add meal, Batch size, Mark cooked and Delete are not moves and cannot be undone here.
   Delete asks first; Mark cooked says what it does.
@@ -217,6 +221,8 @@ move, and the snapshot after it.
   a **Board** link back.
 - The planner embedded in Obsidian's `Plan.md` loads `/meal-planner`, so it becomes the
   board at slice 3 with no change to the note.
+- A read-only Siri viewing session always gets the grid page, which already knows how to
+  disable its controls.
 
 ### Dragging
 
@@ -247,21 +253,25 @@ save the board ignores input.
 
 Each one ships on its own.
 
-1. **Server.** Ledger additions, `lib/day_board.py`, the three routes, `board_undo`.
-2. **Screen.** The board at `/meal-planner?view=board`, with a link from the grid.
-3. **Default.** After the board is confirmed on the real iPad: flip the default, add the
-   Grid button, and point the grid's own browser tests at `?view=grid`.
+1. **Library.** The ledger addition and `lib/day_board.py`. No routes: a route may not ship
+   without a browser test (`tests/test_e2e_coverage_guard.py`).
+2. **Screen.** The two routes and the board at `/meal-planner?view=board`, with a link from
+   the grid.
+3. **Default.** After the board is confirmed on the real iPad: flip the default and point the
+   grid's own browser tests (about 30 files) at `?view=grid`. It gets its own plan.
+
+Plan for slices 1 and 2: `docs/superpowers/plans/2026-12-30-day-board.md`.
 
 ## Tests
 
 - **Ledger** (`tests/test_serving_ledger.py`): a cross-week move updates `week` and takes
-  home servings; leftovers stay; the old rule still rejects without the flag; spread is all
-  or nothing; snapshot then restore returns identical rows, schedule included.
+  home servings; leftovers stay; the old rule still rejects without the flag.
 - **Board** (new `tests/test_day_board.py`): the payload for a window spanning two ISO weeks;
   the On hand row's rule and its ageing out; the Freeze rule for each branch; each
-  source-and-target pair of a move; a cooked meal's cook day does not move.
-- **API** (`tests/test_api_ledger.py`): both weeks regenerate after a cross-week move; a move
-  into a markdown-owned week imports it first; undo succeeds, then 409s once the meal
+  source-and-target pair of a move; a cooked meal's cook day does not move; spread is all or
+  nothing; undo restores identical rows, schedule included.
+- **API** (new `tests/test_api_day_board.py`): both weeks regenerate after a cross-week move;
+  a move into a markdown-owned week imports it first; undo succeeds, and 409s once the meal
   changes.
 - **Browser** (new `tests/e2e/test_day_board.py`, iPad sizes, real touch input): drag a tile
   to another day; drag to Later and see it after pressing the next arrow; use a pill with
