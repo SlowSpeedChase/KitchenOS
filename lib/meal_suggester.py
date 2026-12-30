@@ -261,7 +261,8 @@ def exclude_disliked(recipes: list[dict],
     salad was suggested onto W46–W48. This is a hard filter on the candidate
     pool, a deterministic string match (``lib/dislike_guard.py``), so neither
     the ranker nor Claude ever sees a disliked recipe. ``dislikes=None`` reads
-    the vault profile; a missing profile filters nothing.
+    the vault profile, minus its mild dislikes, which are suggested with a note
+    (see :func:`_note_mild_dislikes`); a missing profile filters nothing.
 
     Works on ``get_recipe_index(include_ingredients=True)`` rows, whose
     ``ingredient_items`` come from the same ingredient-section extractors the
@@ -269,7 +270,8 @@ def exclude_disliked(recipes: list[dict],
     """
     from lib import dislike_guard
     if dislikes is None:
-        dislikes = dislike_guard.current_dislikes()
+        mild = dislike_guard.current_mild_dislikes()
+        dislikes = [d for d in dislike_guard.current_dislikes() if d not in mild]
     if not dislikes:
         return list(recipes)
     return [r for r in recipes
@@ -640,6 +642,25 @@ def day_macro_gap(
             "rough": rough}
 
 
+def _note_mild_dislikes(result: dict, recipes: list[dict]) -> dict:
+    """Say in ``reason`` when the suggestion contains a mild dislike.
+
+    In ``reason`` because every client already shows it. A new idea has no
+    recipe to scan, so the ingredients it says it needs are checked instead.
+    """
+    from lib import dislike_guard
+    recipe = next((r for r in recipes if r["name"] == result.get("name")), None)
+    items = (recipe.get("ingredient_items") if recipe
+             else result.get("new_ingredients_needed")) or []
+    found = dislike_guard.mild_hits(items)
+    result["mild_dislikes"] = found
+    if found:
+        reason = (result.get("reason") or "").rstrip(" .")
+        result["reason"] = (f"{reason}. " if reason else "") + (
+            f"Heads up: contains {', '.join(found)}.")
+    return result
+
+
 def suggest_meal(
     recipes_dir: Path,
     planned_meals: list[dict],
@@ -678,19 +699,30 @@ def suggest_meal(
 
     Returns:
         Dict with name, score, reason, shared_ingredients, is_new_idea,
-        nutrition, macro_fit, nutrition_unknown; or None
+        nutrition, macro_fit, nutrition_unknown, mild_dislikes; or None
     """
     from lib.recipe_index import get_recipe_index
 
+    # Hard exclusion, ahead of every tier (waste, macro, overlap, Claude) — see
+    # exclude_disliked for why prose in the prompt was not enough.
+    recipes = exclude_disliked(get_recipe_index(recipes_dir, include_ingredients=True))
+    result = _choose_meal(recipes, planned_meals, day, meal, skip_index, at_risk, macro_gap)
+    return _note_mild_dislikes(result, recipes) if result else None
+
+
+def _choose_meal(
+    all_recipes: list[dict],
+    planned_meals: list[dict],
+    day: str,
+    meal: str,
+    skip_index: int,
+    at_risk: list[tuple[str, frozenset]] | None,
+    macro_gap: dict | None,
+) -> Optional[dict]:
+    """The tiers of :func:`suggest_meal`, over an already filtered library."""
     pantry = load_pantry_staples()
     if at_risk is None:
         at_risk = load_at_risk_index()
-
-    # Load all recipes with ingredients
-    all_recipes = get_recipe_index(recipes_dir, include_ingredients=True)
-    # Hard exclusion, ahead of every tier (waste, macro, overlap, Claude) — see
-    # exclude_disliked for why prose in the prompt was not enough.
-    all_recipes = exclude_disliked(all_recipes)
 
     # Names already in the plan
     planned_names = {m["name"] for m in planned_meals}
