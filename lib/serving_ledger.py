@@ -215,6 +215,8 @@ def create_cook(recipe: str, week: str, scale: float = 1.0,
         initial_placement_count = _validate_servings_to_eat(initial_placement_count)
         if initial_placement_count > float(servings_produced) + _EPS:
             raise ValueError("servings_to_eat is more than the batch makes")
+        if initial_placement_count and not (date and meal):
+            raise ValueError("give the cook a day and meal before setting servings")
     conn = inventory_db.connect()
     try:
         with conn:
@@ -348,8 +350,13 @@ def _set_own_servings(conn, cook_id: int, count: Optional[float]) -> None:
         return
     own = conn.execute(
         "SELECT id FROM placements WHERE cook_id = ? AND destination = 'slot'"
-        " AND date = ? AND meal = ?", (cook_id, row["date"], row["meal"])).fetchone()
-    own_id = own["id"] if own else None
+        " AND date = ? AND meal = ? ORDER BY id",
+        (cook_id, row["date"], row["meal"])).fetchall()
+    own_id = own[0]["id"] if own else None
+    # update_placement can leave more than one row on the slot; together they
+    # are the one serving count, so keep a single row to carry it.
+    conn.executemany("DELETE FROM placements WHERE id = ?",
+                     [(extra["id"],) for extra in own[1:]])
     if count is None:
         room = float(row["servings_produced"]) - _placed_sum(conn, cook_id, own_id)
         count = max(0.0, min(1.0, room))
@@ -1120,7 +1127,7 @@ def schedule_cook(cook_id: int, *, date: str, meal: str, start: str,
     # Native callers preserve an omitted count as null, never a guessed serving.
     # That is legal only for an anchored cook whose state is fenced below.
     if not (servings_to_eat is None and expected_unplaced is False):
-        if type(servings_to_eat) not in (int, float) or not math.isfinite(servings_to_eat) or servings_to_eat <= 0:
+        if type(servings_to_eat) not in (int, float) or not math.isfinite(servings_to_eat) or servings_to_eat < 0:
             raise ValueError('Servings must be a finite positive number')
     try:
         zone = ZoneInfo(timezone)
@@ -1141,13 +1148,16 @@ def schedule_cook(cook_id: int, *, date: str, meal: str, start: str,
         row = tx.execute('SELECT * FROM cooks WHERE id=?', (cook_id,)).fetchone()
         if row is None:
             raise ValueError('Cook not found')
+        # Only a cook made for others may be scheduled with nothing eaten.
+        if servings_to_eat == 0 and not row['for_others']:
+            raise ValueError('Servings must be a finite positive number')
         if row['bundle_id'] or row['cooked_at']:
             raise ValueError('Choose an uncooked single recipe')
         unplaced = row['date'] is None or row['meal'] is None
         if expected_unplaced is not None and unplaced != expected_unplaced:
             raise ValueError('Cook placement changed; choose the cook again')
         _move_cook_in_txn(tx, cook_id, date, meal)
-        if unplaced:
+        if unplaced and servings_to_eat != 0:
             _check_capacity(tx, cook_id, float(servings_to_eat))
             _merge_or_insert(tx, cook_id, 'slot', date, meal, float(servings_to_eat))
         tx.execute('INSERT INTO cook_schedule(cook_id,start,timezone,duration_minutes) VALUES (?,?,?,?) '

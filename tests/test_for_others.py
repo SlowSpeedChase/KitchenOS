@@ -21,6 +21,12 @@ def _slots(cook):
             if p["destination"] == "slot"}
 
 
+def _schedule(cook, count):
+    return sl.schedule_cook(
+        cook["id"], date=DAY, meal="snack", start="2026-12-30T14:00:00-06:00",
+        timezone="America/Chicago", duration_minutes=60, servings_to_eat=count)
+
+
 class TestLedger:
     def test_new_cook_places_nothing_and_has_no_unassigned(self, tmp_db):
         cook = _bars()
@@ -112,6 +118,56 @@ class TestLedger:
             cook["id"], date=DAY, meal="snack", start="2026-12-30T14:00:00-06:00",
             timezone="America/Chicago", duration_minutes=60, servings_to_eat=1)
         assert out["cook"]["placements"] == []
+
+    @pytest.mark.parametrize("count,slots", [(0, {}), (2, {(DAY, "snack"): 2.0})])
+    def test_scheduling_an_undated_cook_places_what_was_asked(self, tmp_db, count, slots):
+        cook = _bars(date=None, meal=None)
+        out = _schedule(cook, count)
+        assert _slots(out["cook"]) == slots
+        conn = inventory_db.connect()
+        saved = conn.execute("SELECT COUNT(*) FROM cook_schedule WHERE cook_id=?",
+                             (cook["id"],)).fetchone()[0]
+        conn.close()
+        assert saved == 1
+
+    def test_scheduling_a_dated_cook_accepts_zero(self, tmp_db):
+        cook = _bars(initial_placement_count=2)
+        assert _slots(_schedule(cook, 0)["cook"]) == {(DAY, "snack"): 2.0}
+
+    @pytest.mark.parametrize("dated", [False, True])
+    def test_scheduling_an_ordinary_cook_refuses_zero(self, tmp_db, dated):
+        cook = _bars(for_others=False, **({} if dated else {"date": None, "meal": None}))
+        with pytest.raises(ValueError, match="positive"):
+            _schedule(cook, 0)
+        assert sl.get_cook(cook["id"]) == cook
+
+    @pytest.mark.parametrize("for_others", [False, True])
+    @pytest.mark.parametrize("count", [-1, float("nan"), float("inf"), True, False, None])
+    def test_scheduling_rejects_bad_servings(self, tmp_db, for_others, count):
+        cook = _bars(for_others=for_others, date=None, meal=None)
+        with pytest.raises(ValueError, match="positive"):
+            _schedule(cook, count)
+        assert sl.get_cook(cook["id"]) == cook
+
+    @pytest.mark.parametrize("to_eat,total", [(None, 0), (2, 2.0), (24, 24.0)])
+    def test_every_own_slot_row_counts_as_own_servings(self, tmp_db, to_eat, total):
+        cook = _bars(for_others=False)
+        extra = sl.add_placement(cook["id"], "slot", 20, date="2026-12-31", meal="lunch")
+        sl.update_placement(extra["id"], date=DAY, meal="snack")
+        assert len(sl.get_cook(cook["id"])["placements"]) == 2
+        fields = {"for_others": True}
+        if to_eat is not None:
+            fields["servings_to_eat"] = to_eat
+        placements = sl.update_cook(cook["id"], **fields)["placements"]
+        assert [p["count"] for p in placements] == ([total] if total else [])
+
+    @pytest.mark.parametrize("slot", [
+        {"date": None, "meal": None}, {"meal": None}, {"date": None}])
+    def test_create_refuses_servings_without_a_slot(self, tmp_db, slot):
+        with pytest.raises(ValueError, match="day"):
+            _bars(initial_placement_count=2, **slot)
+        assert sl.cooks_for_week(WEEK) == []
+        assert _bars(initial_placement_count=0, **slot)["placements"] == []
 
     def test_planned_rows_tag_only_the_cooks_own_slot(self, tmp_db):
         cook = _bars()
