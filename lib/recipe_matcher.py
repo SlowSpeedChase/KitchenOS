@@ -131,12 +131,12 @@ def _planned_recipe_names(weeks: list[str]) -> list[str]:
         try:
             content = plan_path.read_text(encoding="utf-8")
             year, wk = int(week[:4]), int(week.split("W")[1])
-            days = parse_meal_plan(content, year, wk)
+            days = parse_meal_plan(content, year, wk, all_entries=True)
         except (OSError, ValueError):
             continue
         for day in days:
-            entries = [day.get(slot) for slot in
-                       ("breakfast", "lunch", "snack", "dinner")]
+            entries = [e for slot in ("breakfast", "lunch", "snack", "dinner")
+                       for e in day[slot]]
             for entry in flatten_to_recipes(entries, meals_dir=paths.meals_dir()):
                 if entry.name not in seen:
                     seen.add(entry.name)

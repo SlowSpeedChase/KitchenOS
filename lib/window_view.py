@@ -56,7 +56,7 @@ def window_payload(start: date, vault_path: Path, recipes_dir: Path) -> dict:
         iso = d.isoformat()
         src = by_date.get(iso) or {}
         slots = src.get("slots") or {}
-        meals = [{"meal": meal, **item}
+        meals = [{"meal": meal, "for_others": False, **item}
                  for meal in _MEAL_ORDER for item in slots.get(meal, [])]
         days.append({
             "date": iso,
@@ -97,8 +97,11 @@ def _meal_html(meal: dict) -> str:
         # A bundle has no page of its own, plain text is plain text, and a
         # blank name has nothing to link to.
         text = escape(name)
-    servings = meal.get("servings") or 1
-    if servings != 1:
+    servings = meal.get("servings", 1)
+    if meal.get("for_others"):
+        from lib import for_others
+        text += f" ({for_others.tag(servings)})"
+    elif servings is not None and servings != 1:
         text += f" x{servings:g}"
     return f"<p>{label}{text}</p>"
 

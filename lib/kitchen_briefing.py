@@ -32,7 +32,11 @@ WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday",
 
 
 def plate(today: date, cooks: list[dict]) -> list[dict]:
-    """Today's placed servings, in meal order.
+    """Today's placed servings, plus food being made for others, in meal order.
+
+    A cook for others gets a row on its own date and meal even with nothing
+    placed there, and only that row is marked ``for_others``. Within a meal a
+    row the user eats comes before one they don't.
 
     A placement whose parent cook's ``date`` is strictly earlier than today
     is a leftover. This is simpler than ``lib/week_view.py``'s rule — that
@@ -44,29 +48,39 @@ def plate(today: date, cooks: list[dict]) -> list[dict]:
     leftover from a prior ISO week would be invisible.
     """
     iso = today.isoformat()
-    rows = []
+    ranked = []  # (row, whether the user eats any of it)
     for cook in cooks:
+        cook_date, own_meal = cook.get("date"), cook.get("meal")
+        party = bool(cook.get("for_others")) and cook_date == iso
+        marked = False
         for p in cook.get("placements") or []:
             if p.get("destination") != "slot" or p.get("date") != iso:
                 continue
             if not p.get("count"):
                 continue
-            cook_date = cook.get("date")
-            rows.append({
+            own = party and p.get("meal") == own_meal
+            marked = marked or own
+            ranked.append(({
                 "meal": p.get("meal"),
                 "recipe": cook.get("recipe"),
                 "leftover": bool(cook_date and cook_date < iso),
-            })
+                "for_others": own,
+            }, True))
+        if party and not marked and own_meal in MEAL_ORDER:
+            ranked.append(({"meal": own_meal, "recipe": cook.get("recipe"),
+                            "leftover": False, "for_others": True}, False))
 
-    def _rank(row):
+    def _rank(pair):
+        row, eaten = pair
         meal = row["meal"]
-        return MEAL_ORDER.index(meal) if meal in MEAL_ORDER else len(MEAL_ORDER)
+        order = MEAL_ORDER.index(meal) if meal in MEAL_ORDER else len(MEAL_ORDER)
+        return order, not eaten
 
-    rows.sort(key=_rank)
+    ranked.sort(key=_rank)
 
     seen, out = set(), []
-    for row in rows:
-        key = (row["meal"], row["recipe"], row["leftover"])
+    for row, _ in ranked:
+        key = (row["meal"], row["recipe"], row["leftover"], row["for_others"])
         if key in seen:
             continue
         seen.add(key)

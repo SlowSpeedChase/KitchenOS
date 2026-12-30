@@ -243,15 +243,17 @@ def _week_has_meals_on(week: str, wanted: set) -> bool:
 
     Same ownership rule as ``generate_shopping_list_for_dates``: a week with
     ledger cooks or slot placements is ledger-owned and its meals are its slot
-    placements; any other week is read from its meal-plan markdown. Two cheap
-    reads, instead of building the whole print packet.
+    placements and its cooks for others; any other week is read from its
+    meal-plan markdown. Two cheap reads, instead of building the whole print
+    packet.
     """
     from lib import paths, serving_ledger
     from lib.meal_plan_parser import parse_meal_plan
 
     placements = serving_ledger.placements_for_week(week)
     if placements or serving_ledger.cooks_for_week(week):
-        return any(p.get("date") in wanted and p.get("meal") for p in placements)
+        return any(row["date"] in wanted and (row["count"] > 0 or row["for_others"])
+                   for row in serving_ledger.planned_meals_for_week(week))
     path = paths.meal_plans_dir() / f"{week}.md"
     if not path.exists():
         return False

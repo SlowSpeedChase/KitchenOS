@@ -936,6 +936,34 @@
             pointer-events: none;
         }
 
+        /* Solid, because it sits over the recipe photo. */
+        .grid-card .for-others-tag {
+            position: relative;
+            z-index: 1;
+            align-self: flex-start;
+            white-space: nowrap;
+            padding: 1px 6px;
+            border-radius: 8px;
+            font-size: 11px;
+            font-weight: 600;
+            background: var(--accent);
+            color: var(--text-on-accent);
+        }
+
+        /* overflow:hidden on a photo card lets its cell squash it, which cut
+           the name off. */
+        .grid-card.cook-card.has-image { flex-shrink: 0; }
+
+        .sheet-actions .for-others-stepper {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            color: var(--text);
+        }
+        .sheet-actions .for-others-stepper .label { flex: 1; }
+        .sheet-actions .for-others-stepper button { min-width: 52px; }
+        .sheet-actions .for-others-count { min-width: 2.5em; text-align: center; }
+
         .grid-card.sortable-ghost {
             opacity: 0.4;
         }
@@ -1324,7 +1352,7 @@
             font-size: 14px;
             font-weight: 500;
             color: var(--text-on-accent);
-            z-index: 1000;
+            z-index: 2147483001;   /* over the card sheet: its save errors show here */
             opacity: 0;
             transition: all 0.3s ease;
             pointer-events: none;
@@ -1753,6 +1781,8 @@
             z-index: 100;
         }
         .sheet-backdrop.visible { display: flex; }
+        /* Above the tab bar and the mic button, or they cover its last buttons. */
+        #card-sheet-backdrop { z-index: 2147483000; }
         .sheet {
             background: var(--bg);
             border-radius: 16px 16px 0 0;
@@ -2922,7 +2952,7 @@
             const card = document.createElement('div');
             card.className = 'grid-card';
             card.dataset.name = name;
-            card.dataset.servings = servings || 1;
+            card.dataset.servings = servings ?? 1;
 
             // Find image from recipe data
             const recipe = allRecipes.find(r => r.name === name);
@@ -2953,7 +2983,7 @@
 
             const servingsBtn = document.createElement('button');
             servingsBtn.className = 'servings-btn';
-            servingsBtn.textContent = `\u00d7${servings || 1}`;
+            servingsBtn.textContent = `\u00d7${servings ?? 1}`;
             servingsBtn.setAttribute('aria-label', 'Change servings');
             servingsBtn.addEventListener('click', function(e) {
                 e.stopPropagation();
@@ -3273,6 +3303,12 @@
             }
 
             card.appendChild(nameEl);
+            if (cook.for_others) {
+                const tag = document.createElement('span');
+                tag.className = 'for-others-tag';
+                tag.textContent = 'For others';
+                card.appendChild(tag);
+            }
             card.appendChild(removeBtn);
             card.appendChild(stepper);
             card.appendChild(cookedBtn);
@@ -3477,7 +3513,8 @@
 
                 const metaEl = document.createElement('span');
                 metaEl.className = 'unscheduled-row-meta';
-                metaEl.textContent = `${fmtMult(cook.scale)}× · ${fmtMult(cook.unassigned)} unassigned`;
+                metaEl.textContent = `${fmtMult(cook.scale)}× · ` + (cook.for_others
+                    ? 'for others' : `${fmtMult(cook.unassigned)} unassigned`);
 
                 header.appendChild(nameEl);
                 header.appendChild(metaEl);
@@ -3800,6 +3837,77 @@
             } catch (err) {
                 showToast('Failed to save verdict', 'error');
             }
+        }
+
+        // What you eat at the cook's own slot. Leftovers elsewhere don't count.
+        function ownServings(cook) {
+            const own = cook.placements.find(p => p.destination === 'slot'
+                && p.date === cook.date && p.meal === cook.meal);
+            return own ? own.count : 0;
+        }
+
+        // servingsToEat omitted: the server uses 0 when marking, 1 when undoing.
+        async function setForOthers(cookId, forOthers, servingsToEat) {
+            if (viewing.readOnly || ledgerBusy) return false;
+            ledgerBusy = true;
+            try {
+                const body = { for_others: forOthers };
+                if (servingsToEat !== undefined) body.servings_to_eat = servingsToEat;
+                const resp = await fetch(`/api/cooks/${cookId}`, {
+                    method: 'PATCH',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(body)
+                });
+                if (!resp.ok) {
+                    const err = await resp.json().catch(() => ({}));
+                    showToast(err.error || 'Couldn’t save that', 'error');
+                    return false;
+                }
+                await loadWeekBoard(currentWeek);
+                return true;
+            } catch (err) {
+                showToast('Couldn’t save that', 'error');
+                return false;
+            } finally {
+                ledgerBusy = false;
+            }
+        }
+
+        // "Servings I'll eat": stays open while you tap, and redraws itself from
+        // the reloaded board so the next tap starts from the saved number.
+        function addForOthersStepper(actions, cookId) {
+            const row = document.createElement('div');
+            row.className = 'for-others-stepper';
+            const label = document.createElement('span');
+            label.className = 'label';
+            label.textContent = 'Servings I’ll eat';
+            const count = document.createElement('span');
+            count.className = 'for-others-count';
+            count.setAttribute('aria-live', 'polite');
+            const step = (text, name, delta) => {
+                const btn = document.createElement('button');
+                btn.textContent = text;
+                btn.setAttribute('aria-label', name);
+                btn.addEventListener('click', async () => {
+                    const cook = weekBoard.cooks.find(c => c.id === cookId);
+                    const own = ownServings(cook);
+                    const next = Math.min(own + cook.for_others_servings, Math.max(0, own + delta));
+                    if (next !== own && await setForOthers(cookId, true, next)) draw();
+                });
+                return btn;
+            };
+            const minus = step('−', 'Eat one less serving', -1);
+            const plus = step('+', 'Eat one more serving', 1);
+            function draw() {
+                const cook = ((weekBoard && weekBoard.cooks) || []).find(c => c.id === cookId);
+                if (!cook) return;
+                count.textContent = fmtMult(ownServings(cook));
+                minus.disabled = ownServings(cook) <= 0;
+                plus.disabled = cook.for_others_servings <= 0;
+            }
+            row.append(label, minus, count, plus);
+            actions.appendChild(row);
+            draw();
         }
 
         async function addCookNote(cook) {
@@ -4242,9 +4350,9 @@
                             );
                             if (cell) {
                                 const card = (mealData.kind === 'meal')
-                                    ? createMealGridCard(mealData.name, mealData.servings || 1,
+                                    ? createMealGridCard(mealData.name, mealData.servings ?? 1,
                                                          mealData.sub_recipes || [], mealData)
-                                    : createGridCard(mealData.name, mealData.servings || 1);
+                                    : createGridCard(mealData.name, mealData.servings ?? 1);
                                 cell.appendChild(card);
                                 updateCellState(cell);
                             }
@@ -4265,7 +4373,7 @@
             card.className = 'grid-card is-meal';
             card.dataset.kind = 'meal';
             card.dataset.name = name;
-            card.dataset.servings = servings || 1;
+            card.dataset.servings = servings ?? 1;
 
             const headerEl = document.createElement('div');
             headerEl.className = 'meal-header';
@@ -4300,7 +4408,7 @@
                 card.dataset.mealProtein = nutrition.protein || 0;
                 card.dataset.mealIncomplete = nutrition.incomplete ? '1' : '';
                 card.dataset.mealSlot = slot || '';
-                macrosEl.textContent = mealMetaLine(slot, nutrition, servings || 1);
+                macrosEl.textContent = mealMetaLine(slot, nutrition, servings ?? 1);
                 if (nutrition.incomplete) macrosEl.title = MEAL_INCOMPLETE_TITLE;
             }
 
@@ -4319,7 +4427,7 @@
 
             const servingsBtn = document.createElement('button');
             servingsBtn.className = 'servings-btn';
-            servingsBtn.textContent = `×${servings || 1}`;
+            servingsBtn.textContent = `×${servings ?? 1}`;
             servingsBtn.addEventListener('click', function(e) {
                 e.stopPropagation();
                 e.preventDefault();
@@ -5057,6 +5165,12 @@
                 if (c && c.unassigned > 0) {
                     addAction(`Freeze the rest ❄️ (${fmtMult(c.unassigned)})`,
                               () => freezeRest(c));
+                }
+                if (c && c.for_others) {
+                    if (c.date && c.meal) addForOthersStepper(actions, c.id);
+                    addAction('Put back on my plan', () => setForOthers(c.id, false));
+                } else if (c) {
+                    addAction('Making this for others', () => setForOthers(c.id, true));
                 }
             }
 

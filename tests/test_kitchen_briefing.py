@@ -37,7 +37,7 @@ class TestPlate:
         plate line covers the day rather than just dinner."""
         cooks = [_cook("Chorizo Chili", "2026-08-20", [_slot("2026-08-22", "lunch")])]
         assert kb.plate(TODAY, cooks) == [
-            {"meal": "lunch", "recipe": "Chorizo Chili", "leftover": True}]
+            {"meal": "lunch", "recipe": "Chorizo Chili", "leftover": True, "for_others": False}]
 
     def test_same_day_cook_is_not_a_leftover(self):
         cooks = [_cook("Chicken Tinga", "2026-08-22", [_slot("2026-08-22", "dinner")])]
@@ -75,7 +75,7 @@ class TestPlate:
             _cook("Chicken Tinga", "2026-08-22", [_slot("2026-08-22", "dinner")]),
         ]
         assert kb.plate(TODAY, cooks) == [
-            {"meal": "dinner", "recipe": "Chicken Tinga", "leftover": False}]
+            {"meal": "dinner", "recipe": "Chicken Tinga", "leftover": False, "for_others": False}]
 
     def test_empty_when_nothing_is_placed(self):
         assert kb.plate(TODAY, []) == []
@@ -106,7 +106,7 @@ class TestLoadCooksAcrossWeeks:
 
         cooks = kb._load_cooks("2026-W34")
         assert kb.plate(TODAY, cooks) == [
-            {"meal": "lunch", "recipe": "Chorizo Chili", "leftover": True}]
+            {"meal": "lunch", "recipe": "Chorizo Chili", "leftover": True, "for_others": False}]
 
     def test_does_not_duplicate_a_cook_already_in_this_week(self, monkeypatch):
         """A cook already returned by `cooks_for_week` must not be re-fetched
@@ -140,7 +140,7 @@ def _cached(*tasks):
     return {"tasks": list(tasks)}
 
 
-PLATE = [{"meal": "dinner", "recipe": "Chicken Tinga", "leftover": False}]
+PLATE = [{"meal": "dinner", "recipe": "Chicken Tinga", "leftover": False, "for_others": False}]
 VERDICT = {"cook_id": 7, "recipe": "Lamb Ragu", "when": "Thursday"}
 
 

@@ -55,6 +55,7 @@
         if(!row){row={identity,date:entry.date,meal:entry.meal,kind:entry.bundle_id?'meal':'recipe',name:entry.bundle_id?entry.bundle_name:entry.recipe,recipes:[],cook:null};rows.set(key,row);}
         if(!row.recipes.includes(entry.recipe))row.recipes.push(entry.recipe);
         if(entry.anchor&&!entry.bundle_id)row.cook=owned.get(entry.cook_id)||null;
+        if(entry.for_others)row.forOthers=true;
       }
       const legacy=Array.isArray(plan.planned_meals)?plan.planned_meals:(plan.days||[]).flatMap(day=>slots.filter(meal=>day[meal]).map(meal=>({...day[meal],date:day.date,meal})));
       for(const entry of legacy){
@@ -131,7 +132,7 @@
         const meals=plannedMeals.filter(row=>row.date===d);
         meals.forEach(row=>{
           const item=el('div',null,'pc-planned-meal');item.dataset.identity=row.identity;
-          const title=`${row.name} · ${row.meal}`;
+          const title=`${row.name} · ${row.meal}${row.forOthers?' · for others':''}`;
           const linkTo=recipe=>{const link=el('a',recipe);link.href=`/recipe/${encodeURIComponent(recipe)}`;return link;};
           if(!readOnly&&row.cook&&!row.cook.cooked_at)item.append(button(title,()=>choose(row.cook)));
           else if(row.kind!=='meal'&&row.recipes.length===1){const link=linkTo(row.recipes[0]);link.textContent=title;item.append(link);}
@@ -160,7 +161,7 @@
       timeInput=input('time',start?.slice(11)||'18:00',{required:true,step:'900'});
       durationInput=input('number',existing?.duration_minutes||90,{min:'15',max:'360',step:'15',required:true});
       zoneInput=input('text',existing?.timezone||zone(),{required:true});
-      servingsInput=input('number','1',{min:'0.25',step:'0.25',required:true});
+      servingsInput=input('number',cook.for_others?'0':'1',{min:cook.for_others?'0':'0.25',step:'0.25',required:true});
       mealInput=el('select');['breakfast','lunch','snack','dinner'].forEach(m=>{const o=el('option',m[0].toUpperCase()+m.slice(1));o.value=m;mealInput.append(o);});mealInput.value=cook.meal||'dinner';
       const fields=el('div',null,'pc-fields');fields.append(label('Cooking date',dateInput),label('Start time',timeInput),label('Duration (minutes)',durationInput),label('Meal',mealInput),label('Timezone',zoneInput));
       if(!cook.date)fields.append(label('Servings to eat',servingsInput));else form.append(el('p','Existing servings and leftovers will be kept.'));

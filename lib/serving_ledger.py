@@ -43,7 +43,7 @@ DESTINATIONS = ("slot", "freezer", "trash")
 _WEEK_RE = re.compile(r"^\d{4}-W\d{2}$")
 
 _COOK_FIELDS = ("scale", "servings_produced", "date", "meal", "notes", "cooked_at",
-                "make_again", "cook_note")
+                "make_again", "cook_note", "for_others")
 _EPS = 1e-6
 
 
@@ -176,28 +176,52 @@ def _validate_cook(recipe: str, week: str, servings_produced, date, meal) -> Non
 def _insert_cook(conn, recipe: str, week: str, date, meal, scale,
                  servings_produced, notes,
                  bundle_id: Optional[str] = None,
-                 bundle_name: Optional[str] = None) -> int:
+                 bundle_name: Optional[str] = None,
+                 for_others: bool = False) -> int:
     """Write one cook row and return its id. Caller owns the transaction."""
     cur = conn.execute(
         "INSERT INTO cooks (recipe, week, date, meal, scale, servings_produced,"
-        " notes, bundle_id, bundle_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        " notes, bundle_id, bundle_name, for_others)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (recipe, week, date, meal, float(scale), float(servings_produced),
-         notes, bundle_id, bundle_name),
+         notes, bundle_id, bundle_name, int(for_others)),
     )
     return cur.lastrowid
+
+
+def _validate_for_others(value) -> None:
+    if type(value) is not bool:
+        raise ValueError("for_others must be true or false")
+
+
+def _validate_servings_to_eat(value) -> float:
+    if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+        raise ValueError("servings_to_eat must be a number, 0 or more")
+    return float(value)
 
 
 def create_cook(recipe: str, week: str, scale: float = 1.0,
                 servings_produced: Optional[float] = None,
                 date: Optional[str] = None, meal: Optional[str] = None,
-                initial_placement_count: float = 1.0,
-                notes: Optional[str] = None) -> dict:
+                initial_placement_count: Optional[float] = None,
+                notes: Optional[str] = None, for_others: bool = False) -> dict:
+    """Create a cook. ``initial_placement_count`` is what the user eats at its
+    own slot: 1 by default, 0 for a cook made for others."""
     _validate_cook(recipe, week, servings_produced, date, meal)
+    _validate_for_others(for_others)
+    if initial_placement_count is None:
+        initial_placement_count = 0.0 if for_others else 1.0
+    if for_others:
+        initial_placement_count = _validate_servings_to_eat(initial_placement_count)
+        if initial_placement_count > float(servings_produced) + _EPS:
+            raise ValueError("servings_to_eat is more than the batch makes")
+        if initial_placement_count and not (date and meal):
+            raise ValueError("give the cook a day and meal before setting servings")
     conn = inventory_db.connect()
     try:
         with conn:
             cook_id = _insert_cook(conn, recipe, week, date, meal, scale,
-                                   servings_produced, notes)
+                                   servings_produced, notes, for_others=for_others)
             if date and meal and initial_placement_count > 0:
                 _merge_or_insert(conn, cook_id, "slot", date, meal,
                                  min(float(initial_placement_count),
@@ -302,12 +326,60 @@ def _get_cook_in_txn(conn, cook_id: int) -> Optional[dict]:
         ).fetchall()
     ]
     cook["placements"] = placements
-    cook["unassigned"] = round(
+    left = round(
         float(cook["servings_produced"]) - sum(p["count"] for p in placements), 3)
+    # What a for-others cook has left is spoken for, so it is never "unassigned":
+    # that would offer to freeze the party's brownies.
+    cook["for_others"] = bool(cook.get("for_others"))
+    cook["for_others_servings"] = left if cook["for_others"] else 0
+    cook["unassigned"] = 0 if cook["for_others"] else left
     return cook
 
 
+def _set_own_servings(conn, cook_id: int, count: Optional[float]) -> None:
+    """Set what the user eats at the cook's own slot; other placements stay put.
+
+    ``None`` means one ordinary serving, or whatever smaller amount is left.
+    Caller owns the transaction.
+    """
+    row = conn.execute("SELECT date, meal, servings_produced FROM cooks WHERE id = ?",
+                       (cook_id,)).fetchone()
+    if not row["date"] or not row["meal"]:
+        if count:
+            raise ValueError("give the cook a day and meal before setting servings")
+        return
+    own = conn.execute(
+        "SELECT id FROM placements WHERE cook_id = ? AND destination = 'slot'"
+        " AND date = ? AND meal = ? ORDER BY id",
+        (cook_id, row["date"], row["meal"])).fetchall()
+    own_id = own[0]["id"] if own else None
+    # update_placement can leave more than one row on the slot; together they
+    # are the one serving count, so keep a single row to carry it.
+    conn.executemany("DELETE FROM placements WHERE id = ?",
+                     [(extra["id"],) for extra in own[1:]])
+    if count is None:
+        room = float(row["servings_produced"]) - _placed_sum(conn, cook_id, own_id)
+        count = max(0.0, min(1.0, room))
+    if count <= _EPS:
+        if own_id is not None:
+            conn.execute("DELETE FROM placements WHERE id = ?", (own_id,))
+        return
+    _check_capacity(conn, cook_id, count, exclude_placement=own_id)
+    if own_id is not None:
+        conn.execute("UPDATE placements SET count = ? WHERE id = ?", (count, own_id))
+    else:
+        _merge_or_insert(conn, cook_id, "slot", row["date"], row["meal"], count)
+
+
 def update_cook(cook_id: int, **fields) -> dict:
+    # Not a column: it sets the serving count at the cook's own slot.
+    to_eat = fields.pop("servings_to_eat", None)
+    if to_eat is not None:
+        if "for_others" not in fields:
+            raise ValueError("servings_to_eat needs for_others")
+        to_eat = _validate_servings_to_eat(to_eat)
+    if "for_others" in fields:
+        _validate_for_others(fields["for_others"])
     bad = set(fields) - set(_COOK_FIELDS)
     if bad:
         raise ValueError(f"cannot update fields: {sorted(bad)}")
@@ -322,6 +394,12 @@ def update_cook(cook_id: int, **fields) -> dict:
     conn = inventory_db.connect()
     try:
         with _write_txn(conn):
+            marker = None
+            if "for_others" in fields:
+                marker = conn.execute("SELECT for_others, bundle_id FROM cooks WHERE id = ?",
+                                      (cook_id,)).fetchone()
+                if marker is not None and marker["bundle_id"]:
+                    raise ValueError("a dish on a plate can't be marked for others")
             if "date" in fields or "meal" in fields:
                 row = conn.execute("SELECT date, meal FROM cooks WHERE id = ?",
                                    (cook_id,)).fetchone()
@@ -344,6 +422,12 @@ def update_cook(cook_id: int, **fields) -> dict:
             sets = ", ".join(f"{k} = ?" for k in fields)
             conn.execute(f"UPDATE cooks SET {sets} WHERE id = ?",
                          (*fields.values(), cook_id))
+            if marker is not None:
+                if to_eat is not None:
+                    _set_own_servings(conn, cook_id, to_eat)
+                elif bool(marker["for_others"]) != fields["for_others"]:
+                    # Only a real change resets servings; repeating a marker doesn't.
+                    _set_own_servings(conn, cook_id, 0.0 if fields["for_others"] else None)
     finally:
         conn.close()
     return get_cook(cook_id)
@@ -851,7 +935,10 @@ def planned_meals_for_week(week: str) -> list[dict]:
         return {"date": date, "meal": meal, "recipe": cook["recipe"],
                 "cook_id": cook["id"], "bundle_id": cook.get("bundle_id"),
                 "bundle_name": cook.get("bundle_name"), "anchor": anchor,
-                "count": 0.0}
+                "count": 0.0,
+                # A leftover of it is the user's own food, so only the cook's
+                # own slot carries the tag.
+                "for_others": anchor and bool(cook.get("for_others"))}
 
     for cook in cooks.values():
         if (cook.get("date") and first <= cook["date"] < after
@@ -1040,7 +1127,7 @@ def schedule_cook(cook_id: int, *, date: str, meal: str, start: str,
     # Native callers preserve an omitted count as null, never a guessed serving.
     # That is legal only for an anchored cook whose state is fenced below.
     if not (servings_to_eat is None and expected_unplaced is False):
-        if type(servings_to_eat) not in (int, float) or not math.isfinite(servings_to_eat) or servings_to_eat <= 0:
+        if type(servings_to_eat) not in (int, float) or not math.isfinite(servings_to_eat) or servings_to_eat < 0:
             raise ValueError('Servings must be a finite positive number')
     try:
         zone = ZoneInfo(timezone)
@@ -1061,13 +1148,16 @@ def schedule_cook(cook_id: int, *, date: str, meal: str, start: str,
         row = tx.execute('SELECT * FROM cooks WHERE id=?', (cook_id,)).fetchone()
         if row is None:
             raise ValueError('Cook not found')
+        # Only a cook made for others may be scheduled with nothing eaten.
+        if servings_to_eat == 0 and not row['for_others']:
+            raise ValueError('Servings must be a finite positive number')
         if row['bundle_id'] or row['cooked_at']:
             raise ValueError('Choose an uncooked single recipe')
         unplaced = row['date'] is None or row['meal'] is None
         if expected_unplaced is not None and unplaced != expected_unplaced:
             raise ValueError('Cook placement changed; choose the cook again')
         _move_cook_in_txn(tx, cook_id, date, meal)
-        if unplaced:
+        if unplaced and servings_to_eat != 0:
             _check_capacity(tx, cook_id, float(servings_to_eat))
             _merge_or_insert(tx, cook_id, 'slot', date, meal, float(servings_to_eat))
         tx.execute('INSERT INTO cook_schedule(cook_id,start,timezone,duration_minutes) VALUES (?,?,?,?) '

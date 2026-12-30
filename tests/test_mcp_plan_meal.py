@@ -313,3 +313,171 @@ def test_annotations():
     assert tools["add_meal_to_plan"].annotations.readOnlyHint is False
     assert tools["add_meal_to_plan"].annotations.destructiveHint is False
     assert tools["remove_meal_from_plan"].annotations.destructiveHint is True
+
+
+BARS = {"id": 7, "recipe": RECIPE, "date": "2026-12-30", "meal": "snack", "cooked_at": None,
+        "servings_produced": 24.0, "for_others": True, "for_others_servings": 24.0,
+        "placements": []}
+
+
+class TestForOthers:
+    @patch("lib.mcp_tools.plan_cook", return_value=BARS)
+    def test_add_for_others(self, plan):
+        out = mcp_server.add_meal_to_plan(RECIPE, "2026-12-30", "snack", for_others=True,
+                                          servings_to_eat=2)
+        plan.assert_called_once_with(RECIPE, "2026-12-30", "snack", None, None,
+                                     for_others=True, servings_to_eat=2)
+        assert "for others: 24" in out
+
+    @patch("lib.mcp_tools.plan_cook")
+    def test_servings_to_eat_needs_for_others(self, plan):
+        out = mcp_server.add_meal_to_plan(RECIPE, "2026-12-30", servings_to_eat=2)
+        assert out.startswith("Not added:") and plan.call_count == 0
+
+    @patch("lib.mcp_tools.plan_cook", return_value={**BARS, "for_others": False, "_duplicate": True})
+    def test_a_duplicate_that_is_not_marked_says_so(self, _):
+        out = mcp_server.add_meal_to_plan(RECIPE, "2026-12-30", "snack", for_others=True)
+        assert "set_cook_for_others" in out
+
+    @patch("lib.mcp_tools.set_for_others",
+           return_value={**BARS, "for_others_servings": 22.0})
+    @patch("lib.mcp_tools.week_board", return_value={"cooks": [{**BARS, "for_others": False}]})
+    def test_mark_an_existing_cook(self, _, mark):
+        out = mcp_server.set_cook_for_others("2026-12-30", "Snack", RECIPE.lower(),
+                                             servings_to_eat=2)
+        mark.assert_called_once_with(7, True, 2)
+        assert out == f"{RECIPE} on 2026-12-30 snack is for others: 22 of 24 servings; you eat 2."
+
+    @patch("lib.mcp_tools.set_for_others", return_value={**BARS, "for_others": False})
+    @patch("lib.mcp_tools.week_board", return_value={"cooks": [BARS]})
+    def test_unmark(self, _, mark):
+        out = mcp_server.set_cook_for_others("2026-12-30", "snack", RECIPE, for_others=False)
+        mark.assert_called_once_with(7, False, None)
+        assert "back on your own plan" in out
+
+    @patch("lib.mcp_tools.set_for_others")
+    @patch("lib.mcp_tools.week_board")
+    def test_nothing_or_two_matches_change_nothing(self, board, mark):
+        board.return_value = {"cooks": []}
+        assert "Nothing cooked" in mcp_server.set_cook_for_others("2026-12-30", "snack", RECIPE)
+        board.return_value = {"cooks": [BARS, {**BARS, "id": 8}]}
+        assert "2 cooks" in mcp_server.set_cook_for_others("2026-12-30", "snack", RECIPE)
+        assert mark.call_count == 0
+
+    @patch("lib.mcp_tools.set_for_others", return_value={"error": "a dish on a plate"})
+    @patch("lib.mcp_tools.week_board", return_value={"cooks": [BARS]})
+    def test_api_refusal_surfaces(self, *_):
+        assert mcp_server.set_cook_for_others("2026-12-30", "snack", RECIPE) \
+            == "Not changed: a dish on a plate"
+
+    @patch("lib.mcp_tools.delete_cook", return_value={"status": "deleted"})
+    @patch("lib.mcp_tools.week_board", return_value={"cooks": [BARS]})
+    def test_remove_finds_a_cook_with_no_servings(self, _, delete):
+        out = mcp_server.remove_meal_from_plan("2026-12-30", "snack")
+        delete.assert_called_once_with(7)
+        assert out == f"Removed {RECIPE} from 2026-12-30 snack."
+
+
+@patch("lib.mcp_tools.requests.post")
+def test_plan_cook_picks_the_serving_default_from_the_marker(post):
+    from lib import mcp_tools
+    post.return_value.status_code = 201
+    post.return_value.json.return_value = {"id": 7}
+    mcp_tools.plan_cook(RECIPE, "2026-12-30", "snack", for_others=True)
+    body = post.call_args.kwargs["json"]
+    assert body["for_others"] is True and body["initial_placement_count"] == 0.0
+    mcp_tools.plan_cook(RECIPE, "2026-12-30", "snack")
+    body = post.call_args.kwargs["json"]
+    assert "for_others" not in body and body["initial_placement_count"] == 1.0
+
+
+@patch("lib.mcp_tools.place_leftover", return_value={"id": 9})
+@patch("lib.mcp_tools.plan_cook", return_value=BARS)
+def test_for_others_count_leaves_out_placed_leftovers(*_):
+    out = mcp_server.add_meal_to_plan(RECIPE, "2026-12-30", "snack", for_others=True,
+                                      leftovers=[{"date": "2026-12-31", "meal": "lunch", "count": 3}])
+    assert "for others: 21 servings" in out
+
+
+@patch("lib.mcp_tools.set_for_others", return_value={
+    **BARS, "for_others_servings": 22.0,
+    "placements": [{"id": 1, "destination": "slot", "date": "2026-12-30", "meal": "snack", "count": 2.0},
+                   {"id": 2, "destination": "slot", "date": "2026-12-31", "meal": "lunch", "count": 1.0}]})
+@patch("lib.mcp_tools.week_board", return_value={"cooks": [BARS]})
+def test_marking_again_reports_the_servings_kept(*_):
+    assert mcp_server.set_cook_for_others("2026-12-30", "snack", RECIPE).endswith("you eat 2.")
+
+
+@patch("lib.mcp_tools.plan_cook")
+def test_a_side_cooked_for_others_with_no_servings_is_not_planned_twice(plan):
+    plan.return_value = {"id": 92, "date": "2026-12-30", "meal": "snack", "servings_produced": 4.0}
+    with patch("mcp_server._search_recipes", side_effect=_library(SIDE, pairs=(SIDE,))), \
+         patch("lib.mcp_tools.week_board", return_value={"cooks": [{**BARS, "recipe": SIDE}]}):
+        out = mcp_server.add_meal_to_plan(RECIPE, "2026-12-30", "snack", include_pairings=True)
+    assert f"- side {SIDE}: already planned there" in out and plan.call_count == 1
+
+
+FREEZER = {"id": 3, "destination": "freezer", "date": None, "meal": None, "count": 4.0}
+TRASH = {"id": 4, "destination": "trash", "date": None, "meal": None, "count": 1.0}
+LATER = {"id": 2, "destination": "slot", "date": "2026-12-31", "meal": "lunch", "count": 1.0}
+
+
+def _bars_board(for_others, *placements):
+    return {"cooks": [{**BARS, "for_others": for_others, "placements": list(placements)}]}
+
+
+@pytest.mark.parametrize("placement", [FREEZER, LATER], ids=["freezer only", "later leftover only"])
+@patch("lib.mcp_tools.delete_placement")
+@patch("lib.mcp_tools.delete_cook")
+def test_an_ordinary_cook_without_its_own_serving_is_not_removed(cook, gone, placement):
+    with patch("lib.mcp_tools.week_board", return_value=_bars_board(False, placement)):
+        out = mcp_server.remove_meal_from_plan("2026-12-30", "snack")
+    assert out == "Nothing planned for 2026-12-30 snack."
+    assert cook.call_count == 0 and gone.call_count == 0
+
+
+@pytest.mark.parametrize("placement", [FREEZER, TRASH], ids=["freezer", "trash"])
+@patch("lib.mcp_tools.delete_placement")
+@patch("lib.mcp_tools.delete_cook")
+def test_a_for_others_cook_with_frozen_or_thrown_out_servings_is_kept(cook, gone, placement):
+    with patch("lib.mcp_tools.week_board", return_value=_bars_board(True, LATER, placement)):
+        out = mcp_server.remove_meal_from_plan("2026-12-30", "snack")
+    assert out == (f"Not removed: {RECIPE} has servings in the freezer or already thrown out; "
+                   "change it in the planner.")
+    assert cook.call_count == 0 and gone.call_count == 0
+
+
+@patch("lib.mcp_tools.delete_cook", return_value={"status": "deleted"})
+@patch("lib.mcp_tools.week_board", return_value=_bars_board(True, LATER))
+def test_a_for_others_cook_takes_its_later_leftovers_with_it(_, cook):
+    out = mcp_server.remove_meal_from_plan("2026-12-30", "snack")
+    cook.assert_called_once_with(7)
+    assert "and its 1 leftover/freezer placement(s)" in out
+
+
+@patch("lib.mcp_tools.set_for_others", return_value={
+    **BARS, "for_others": False,
+    "placements": [{"id": 1, "destination": "slot", "date": "2026-12-30", "meal": "snack", "count": 1.0}]})
+@patch("lib.mcp_tools.week_board", return_value={"cooks": [BARS]})
+def test_unmarking_says_what_you_now_eat(*_):
+    out = mcp_server.set_cook_for_others("2026-12-30", "snack", RECIPE, for_others=False)
+    assert out == f"{RECIPE} on 2026-12-30 snack is back on your own plan; you eat 1."
+
+
+@pytest.mark.parametrize("eat,body", [(None, {"for_others": True}),
+                                      (2, {"for_others": True, "servings_to_eat": 2})])
+@patch("lib.mcp_tools.requests.patch")
+def test_set_for_others_patches_the_cook(send, eat, body):
+    from lib import mcp_tools
+    send.return_value.status_code = 200
+    send.return_value.json.return_value = {"id": 7}
+    assert mcp_tools.set_for_others(7, True, eat) == {"id": 7}
+    send.assert_called_once_with(f"{mcp_tools.API_BASE}/api/cooks/7", json=body, timeout=30)
+
+
+@patch("lib.mcp_tools.requests.patch")
+def test_set_for_others_returns_the_api_error(send):
+    from lib import mcp_tools
+    send.return_value.status_code = 400
+    send.return_value.json.return_value = {"error": "a dish on a plate"}
+    assert mcp_tools.set_for_others(7, True) == {"error": "a dish on a plate"}

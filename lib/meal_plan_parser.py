@@ -19,11 +19,23 @@ class MealEntry(NamedTuple):
     (a `[[Meal: Bundle]]` link that expands to multiple sub-recipes).
     `sub_recipes` is empty for recipe entries; populated by `flatten_to_recipes()`
     for meal entries.
+    ``for_others``: the ledger's week note marked this dish as made for other
+    people. ``eaten`` is then what the user eats (often 0); None means ``servings``.
+    ``leftover``: servings of a dish cooked at another slot, so nothing to cook here.
     """
     name: str
     servings: float = 1.0
     kind: str = "recipe"
     sub_recipes: tuple = ()
+    for_others: bool = False
+    eaten: Optional[float] = None
+    leftover: bool = False
+
+
+# week_view's line under a dish made for other people.
+_FOR_OTHERS = re.compile(r"\n> For others: [\d.]+(?: · You eat: ([\d.]+))?")
+# week_view's suffix on servings of a dish cooked at another slot.
+_LEFTOVER = re.compile(r"\s*\(leftover\b")
 
 
 def fmt_mult(x: float) -> str:
@@ -65,7 +77,11 @@ def extract_meals_for_day(section: str, *, all_entries: bool = False) -> dict:
                 kind = "meal" if link_match.group(1) else "recipe"
                 name = link_match.group(2).strip()
                 servings = float(link_match.group(3)) if link_match.group(3) else 1.0
-                entry = MealEntry(name=name, servings=servings, kind=kind)
+                mark = _FOR_OTHERS.match(content, link_match.end())
+                entry = MealEntry(
+                    name=name, servings=servings, kind=kind, for_others=bool(mark),
+                    eaten=float(mark.group(1) or 0) if mark else None,
+                    leftover=bool(_LEFTOVER.match(content, link_match.end())))
                 if all_entries:
                     meals[meal_type].append(entry)
                 else:
@@ -236,6 +252,25 @@ def parse_meal_plan(content: str, year: int, week: int, *, all_entries: bool = F
         })
 
     return result
+
+
+def eaten_days(days: list[dict]) -> list[dict]:
+    """An ``all_entries`` parse reduced to what the user eats.
+
+    Returns the one-entry-per-slot shape: only the first entry the user eats is
+    kept, any later dish in the slot is dropped. An ordinary dish keeps its
+    ``xN`` as ``servings``. A dish made for others has ``servings`` set to what
+    the user eats of it, and when that is nothing it does not hide the next dish.
+    """
+    out = []
+    for day in days:
+        row = dict(day)
+        for slot in ("breakfast", "lunch", "snack", "dinner"):
+            eaten = (e if e.eaten is None else e._replace(servings=e.eaten)
+                     for e in day[slot] if e.eaten is None or e.eaten > 0)
+            row[slot] = next(eaten, None)
+        out.append(row)
+    return out
 
 
 def rebuild_meal_plan_markdown(week: str, days: list[dict]) -> str:

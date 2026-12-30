@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Optional
 from urllib.parse import quote
 
+from lib import for_others
 from templates.meal_plan_template import format_week_heading
 
 _MEALS = ("breakfast", "lunch", "snack", "dinner")
@@ -72,7 +73,7 @@ def _markdown_week(week: str, vault_path: Path) -> tuple[list[dict], dict, list[
 
 def _ledger_week(week: str, recipes_dir: Path,
                  targets: dict) -> tuple[list[dict], list[str]]:
-    """Days for a ledger-owned week (slot placements + coverage-aware totals)."""
+    """Days for a ledger-owned week: servings placed, cooks for others, totals."""
     from lib import serving_ledger
     from lib.meal_plan_parser import get_week_start_date
 
@@ -81,16 +82,20 @@ def _ledger_week(week: str, recipes_dir: Path,
     day_names = ["Monday", "Tuesday", "Wednesday", "Thursday",
                  "Friday", "Saturday", "Sunday"]
 
-    placements = serving_ledger.placements_for_week(week)
+    planned = serving_ledger.planned_meals_for_week(week)
     totals = serving_ledger.day_totals(week, recipes_dir)
 
     by_date: dict[str, dict] = {}
-    for p in placements:
+    for p in planned:
+        # A cook with nothing placed is on paper only when it's for others.
+        if p["count"] <= 0 and not p["for_others"]:
+            continue
         slot = by_date.setdefault(p["date"], {m: [] for m in _MEALS})
-        meal = p.get("meal")
-        if meal in slot:
-            slot[meal].append({"name": p["recipe"], "kind": "recipe",
-                               "servings": float(p.get("count", 1) or 1)})
+        if p["meal"] in slot:
+            item = {"name": p["recipe"], "kind": "recipe", "servings": p["count"]}
+            if p["for_others"]:
+                item["for_others"] = True
+            slot[p["meal"]].append(item)
 
     days = []
     for i, day_name in enumerate(day_names):
@@ -523,7 +528,9 @@ def _slot_html(slot_items: list[dict], base_url: str) -> str:
     for s in slot_items:
         name = s["name"]
         label = escape(name)
-        if s.get("servings", 1) and float(s["servings"]) != 1:
+        if s.get("for_others"):
+            label += f" <span class='mult'>({for_others.tag(s['servings'])})</span>"
+        elif s.get("servings", 1) and float(s["servings"]) != 1:
             label += f" <span class='mult'>×{_fmt(s['servings'])}</span>"
         if s.get("kind") == "recipe":
             href = f"{base_url}/recipe-card/{quote(name)}"

@@ -155,7 +155,8 @@
         acts.appendChild(edit);
         if (p.anchor) button('Remove from plan', 'danger', () => request(target, { method: 'DELETE' }));
 
-        const sub = [fullDay.format(day), p.meal, p.anchor ? null : 'leftover'].filter(Boolean).join(' · ');
+        const sub = [fullDay.format(day), p.meal, p.anchor ? null : 'leftover',
+            p.for_others ? 'for others' : null].filter(Boolean).join(' · ');
         const ings = el('div', 'ings');
         body.replaceChildren(el('h2', null, p.bundle_name || p.recipe), el('p', 'sub', sub), acts, ings);
         $('meal-pop').showPopover();
@@ -218,6 +219,7 @@
         const tags = [];
         if (p.meal !== 'dinner') tags.push(p.meal);
         if (!p.anchor) tags.push('leftover');
+        if (p.for_others) tags.push('for others');
         if (p.cooked) tags.push('cooked');
         if (tags.length) row.appendChild(el('span', 'tag', tags.join(' · ')));
         row.addEventListener('click', () => openMeal(p, monday));
@@ -294,9 +296,11 @@
             if (date === todayISO) cell.classList.add('today');
             cell.appendChild(el('span', 'num', String(d.getDate())));
             const dinners = mealsOn(planned, date).filter(p => p.meal === 'dinner');
-            dinners.forEach(p => cell.appendChild(el('span', 'dish', p.bundle_name || p.recipe)));
+            const names = dinners.map(p =>
+                (p.bundle_name || p.recipe) + (p.for_others ? ' (for others)' : ''));
+            names.forEach(name => cell.appendChild(el('span', 'dish', name)));
             cell.setAttribute('aria-label',
-                `${spoken.format(d)}: ${dinners.map(p => p.bundle_name || p.recipe).join(', ') || 'open'}`);
+                `${spoken.format(d)}: ${names.join(', ') || 'open'}`);
             cell.addEventListener('click', () => {
                 state.week = weekOf(d);
                 window.koDash.week = state.week;

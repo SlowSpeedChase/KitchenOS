@@ -8,7 +8,7 @@ from typing import Optional
 from lib.web_origin import web_origin
 from lib.nutrition import NutritionData
 from lib.macro_targets import load_macro_targets
-from lib.meal_plan_parser import parse_meal_plan, MealEntry, flatten_to_recipes
+from lib.meal_plan_parser import eaten_days, parse_meal_plan, MealEntry, flatten_to_recipes
 from lib.recipe_parser import parse_recipe_file
 
 #: The four slots a planned day can fill. One authority, so "is this day
@@ -177,7 +177,7 @@ def compute_dashboard(
         raise FileNotFoundError(f"Meal plan not found: {meal_plan_file}")
 
     meal_plan_content = meal_plan_file.read_text(encoding='utf-8')
-    days = parse_meal_plan(meal_plan_content, year, week_num)
+    days = eaten_days(parse_meal_plan(meal_plan_content, year, week_num, all_entries=True))
 
     # Calculate nutrition for each day
     recipes_dir = vault_path / "Recipes"

@@ -36,6 +36,7 @@ from lib.recipe_index import get_recipe_index
 from lib.meal_plan_parser import (
     flatten_to_recipes,
     parse_meal_plan,
+    eaten_days,
     rebuild_meal_plan_markdown,
 )
 from lib.meal_nutrition import meal_nutrition
@@ -2005,6 +2006,9 @@ def api_meal_plan_get(week):
         # One serializer keeps the legacy day fields and complete viewing list
         # consistent, including a plate's canonical member identities.
         slot_json = {"name": entry.name, "servings": entry.servings, "kind": entry.kind}
+        if entry.for_others:
+            slot_json["for_others"] = True
+            slot_json["servings"] = entry.eaten   # what the user eats; may be 0
         if entry.kind == "meal":
             meal_def = meal_loader.load_meal(entry.name)
             if meal_def is not None:
@@ -2028,7 +2032,10 @@ def api_meal_plan_get(week):
         for meal in ("breakfast", "lunch", "snack", "dinner"):
             for entry in day_data[meal]:
                 slot_json = serialize_entry(entry)
-                if day_json[meal] is None:
+                # One dish per slot here: the first the user eats, else the first.
+                eats = entry.eaten is None or entry.eaten > 0
+                if day_json[meal] is None or (eats and day_json[meal].get("servings") == 0
+                                              and day_json[meal].get("for_others")):
                     day_json[meal] = slot_json
                 planned_meals.append({"date": day_json["date"], "meal": meal, **slot_json})
         days.append(day_json)
@@ -2748,6 +2755,11 @@ def api_week_board_import_legacy(week):
 def api_cook_create():
     from lib import serving_ledger
     data = request.get_json(force=True, silent=True) or {}
+    # Checked before the import hook below, so a bad request converts nothing.
+    for_others = data.get('for_others', False)
+    if type(for_others) is not bool:
+        raise ValueError("for_others must be true or false")
+    eat = data.get('initial_placement_count')
 
     # Absorb a double-tap. Returns 200 (not 201) so a caller can tell the
     # difference between creating and matching. See find_recent_duplicate for
@@ -2786,7 +2798,8 @@ def api_cook_create():
         scale=scale,
         servings_produced=servings,
         date=data.get('date'), meal=data.get('meal'),
-        initial_placement_count=float(data.get('initial_placement_count', 1.0)),
+        initial_placement_count=float(eat) if eat is not None else None,
+        for_others=for_others,
         notes=data.get('notes'))
     _regen_weeks(cook["week"], _iso_week_of(data["date"]) if data.get("date") else None)
     _sync_cook_history(cook["recipe"])
@@ -3438,7 +3451,7 @@ def api_suggest_meal():
     if plan_file.exists():
         content = plan_file.read_text(encoding="utf-8")
         year_num, week_num = int(week[:4]), int(week.split("W")[1])
-        parsed = parse_meal_plan(content, year_num, week_num)
+        parsed = eaten_days(parse_meal_plan(content, year_num, week_num, all_entries=True))
 
         for day_data in parsed:
             for meal_type in ("breakfast", "lunch", "snack", "dinner"):

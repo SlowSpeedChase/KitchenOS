@@ -63,7 +63,9 @@ def _source(conn, cook_id, week, prior=None):
         fields = dict(prior.fields)
     title = row["recipe"] if row else prior.title
     values = {
-        "cook": dict(row) if row else None,
+        # for_others changes nothing on the calendar event, and hashing it would
+        # give every scheduled cook a new revision on upgrade.
+        "cook": {k: row[k] for k in row.keys() if k != "for_others"} if row else None,
         "schedule": dict(schedule) if schedule else None,
         "placements": placements,
         "state": state,
