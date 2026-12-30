@@ -2032,7 +2032,10 @@ def api_meal_plan_get(week):
         for meal in ("breakfast", "lunch", "snack", "dinner"):
             for entry in day_data[meal]:
                 slot_json = serialize_entry(entry)
-                if day_json[meal] is None:
+                # One dish per slot here: the first the user eats, else the first.
+                eats = entry.eaten is None or entry.eaten > 0
+                if day_json[meal] is None or (eats and day_json[meal].get("servings") == 0
+                                              and day_json[meal].get("for_others")):
                     day_json[meal] = slot_json
                 planned_meals.append({"date": day_json["date"], "meal": meal, **slot_json})
         days.append(day_json)

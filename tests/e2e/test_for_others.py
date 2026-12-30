@@ -1,6 +1,8 @@
 """Food made for other people: marked in the planner, tagged everywhere, not eaten."""
 from __future__ import annotations
 
+import re
+
 import pytest
 import requests
 from playwright.sync_api import expect
@@ -92,6 +94,16 @@ def test_every_page_tags_it(totals_server, oats, page, page_errors):
     page.goto(totals_server.url(f"/?week={WEEK}"), wait_until="networkidle")
     row = page.locator(f'#meals-body .day[data-date="{DAY}"] button.meal', has_text="Total Oats")
     expect(row.locator(".tag")).to_contain_text("for others")
+
+    # The month view shows dinners only.
+    moved = requests.patch(totals_server.url(f"/api/cooks/{oats}"), timeout=30,
+                           json={"meal": "dinner"})
+    assert moved.status_code == 200, moved.text
+    page.goto(totals_server.url(f"/?week={WEEK}"), wait_until="networkidle")
+    page.locator("#view-month").click()
+    cell = page.locator('.month .cell[aria-label^="Saturday, December 12"]')
+    expect(cell.locator(".dish", has_text="Total Oats")).to_have_text("Total Oats (for others)")
+    expect(cell).to_have_attribute("aria-label", re.compile(r"Total Oats \(for others\)"))
 
     page.goto(totals_server.url("/print/week?start=2026-12-11"), wait_until="networkidle")
     expect(page.locator(f'tr[data-date="{DAY}"]')).to_contain_text("Total Oats (for others)")

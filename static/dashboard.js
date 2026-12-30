@@ -296,9 +296,11 @@
             if (date === todayISO) cell.classList.add('today');
             cell.appendChild(el('span', 'num', String(d.getDate())));
             const dinners = mealsOn(planned, date).filter(p => p.meal === 'dinner');
-            dinners.forEach(p => cell.appendChild(el('span', 'dish', p.bundle_name || p.recipe)));
+            const names = dinners.map(p =>
+                (p.bundle_name || p.recipe) + (p.for_others ? ' (for others)' : ''));
+            names.forEach(name => cell.appendChild(el('span', 'dish', name)));
             cell.setAttribute('aria-label',
-                `${spoken.format(d)}: ${dinners.map(p => p.bundle_name || p.recipe).join(', ') || 'open'}`);
+                `${spoken.format(d)}: ${names.join(', ') || 'open'}`);
             cell.addEventListener('click', () => {
                 state.week = weekOf(d);
                 window.koDash.week = state.week;

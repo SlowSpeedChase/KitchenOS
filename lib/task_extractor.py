@@ -115,7 +115,8 @@ def _collect_scheduled_steps(week: str) -> list[ScheduledStep]:
     if not plan_path.exists():
         return []
     year, week_num = _parse_week_to_year(week)
-    days = parse_meal_plan(plan_path.read_text(encoding="utf-8"), year, week_num)
+    days = parse_meal_plan(plan_path.read_text(encoding="utf-8"), year, week_num,
+                           all_entries=True)
 
     steps: list[ScheduledStep] = []
     seen: set[tuple[str, str, str]] = set()  # (recipe, day, slot)
@@ -123,10 +124,7 @@ def _collect_scheduled_steps(week: str) -> list[ScheduledStep]:
     for day in days:
         day_name = day["day"]
         for slot in ("breakfast", "lunch", "snack", "dinner"):
-            entry = day.get(slot)
-            if entry is None:
-                continue
-            recipes = flatten_to_recipes(entry)
+            recipes = flatten_to_recipes(day[slot])
             for recipe_entry in recipes:
                 key = (recipe_entry.name, day_name, slot)
                 if key in seen:

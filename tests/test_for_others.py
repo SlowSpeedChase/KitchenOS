@@ -431,3 +431,137 @@ class TestWindowAndPrint:
         _bars()
         assert _week_has_meals_on(WEEK, {DAY}) is True
         assert _week_has_meals_on(WEEK, {"2026-12-31"}) is False
+
+
+class TestBriefing:
+    from datetime import date as _date
+    TODAY = _date(2026, 12, 30)
+
+    def _plate(self, day=None):
+        from lib import kitchen_briefing as kb
+        return kb.plate(day or self.TODAY, kb._load_cooks(WEEK))
+
+    def test_eating_nothing_is_one_marked_row_and_not_an_empty_day(self, tmp_db, tmp_vault):
+        from lib import kitchen_briefing as kb
+        _bars()
+        block = kb.build(self.TODAY)
+        assert block["plate"] == [
+            {"meal": "snack", "recipe": "Bars", "leftover": False, "for_others": True}]
+        assert (block["next"] or {}).get("kind") != "plan-week"
+        assert "plate" not in block["degraded"] and "ledger" not in block["degraded"]
+
+    def test_eating_some_is_still_one_marked_row(self, tmp_db, tmp_vault):
+        _bars(initial_placement_count=2)
+        assert self._plate() == [
+            {"meal": "snack", "recipe": "Bars", "leftover": False, "for_others": True}]
+
+    def test_a_later_leftover_is_the_users_own_food(self, tmp_db, tmp_vault):
+        from datetime import date
+        cook = _bars()
+        sl.add_placement(cook["id"], "slot", 1, date="2026-12-31", meal="lunch")
+        assert self._plate(date(2026, 12, 31)) == [
+            {"meal": "lunch", "recipe": "Bars", "leftover": True, "for_others": False}]
+
+    def test_the_users_dinner_comes_before_party_food(self, tmp_db, tmp_vault):
+        _bars(meal="dinner")
+        _bars(recipe="Stew", meal="dinner", for_others=False)
+        _bars(recipe="Cake", meal="breakfast")
+        assert [(r["recipe"], r["for_others"]) for r in self._plate()] == [
+            ("Cake", True), ("Stew", False), ("Bars", True)]
+
+
+class TestPlanWeekFilled:
+    def _html(self, *dinner):
+        from lib import plan_week
+        targets = {"calories": 2300, "protein": 190, "carbs": 228, "fat": 70}
+        empty = {m: [] for m in ("breakfast", "lunch", "snack", "dinner")}
+        macros = {"calories": 500, "protein": 30, "carbs": 40, "fat": 10}
+        # The second day keeps the page out of its "week is empty" branch.
+        days = [
+            {"day": "Monday", "date": "2026-12-28", "macros": None,
+             "slots": {**empty, "dinner": list(dinner)}},
+            {"day": "Tuesday", "date": "2026-12-29", "macros": macros,
+             "slots": {**empty, "lunch": [{"name": "Stew", "servings": 1}]}},
+        ]
+        return plan_week.render_plan_center_html(
+            WEEK, {"days": days}, targets, "https://ko.example", "2026-W52", "2027-W01")
+
+    PARTY = {"name": "Bars", "servings": 0.0, "for_others": True}
+
+    @pytest.mark.parametrize("dinner,filled", [
+        ([PARTY], False),
+        ([{**PARTY, "servings": 2.0}], True),
+        ([PARTY, {"name": "Stew", "servings": 1}], True),
+    ])
+    def test_only_food_you_eat_fills_a_slot(self, dinner, filled):
+        html = self._html(*dinner)
+        assert f"{2 if filled else 1}/7 days have meals" in html
+        monday = html.split("<td class='day'>Monday</td>")[1].split("</tr>")[0]
+        assert ("○○○●" if filled else "○○○○") in monday
+        assert f"title='{int(filled)}/4 slots filled'" in monday
+
+
+class TestSharedSlot:
+    """Prep steps and the receipt matcher see every dish in a slot."""
+
+    def _week(self, vault, monkeypatch, *links):
+        import lib.shopping_list_generator as slg
+        for name in ("Bars", "Stew"):
+            folder = _recipe(vault, name)
+        monkeypatch.setattr(slg, "RECIPES_PATH", folder)
+        (vault / "Meal Plans").mkdir(exist_ok=True)
+        body = "\n".join(links)
+        (vault / "Meal Plans" / f"{WEEK}.md").write_text(
+            f"## Wednesday (Dec 30)\n### Dinner\n{body}\n", encoding="utf-8")
+
+    @pytest.mark.parametrize("names", [("Bars", "Stew"), ("Stew", "Bars")])
+    def test_both_dishes_get_steps_and_keep_their_ids(self, tmp_vault, monkeypatch, names):
+        from lib import task_extractor as te
+        self._week(tmp_vault, monkeypatch,
+                   f"[[{names[0]}]] x1\n> For others: 24", f"[[{names[1]}]]")
+        steps = te._collect_scheduled_steps(WEEK)
+        assert [(s.recipe, s.day, s.slot, s.step) for s in steps] == [
+            (n, "Wednesday", "dinner", 1) for n in names]
+
+    def test_matcher_names_both(self, tmp_vault, monkeypatch):
+        from lib.recipe_matcher import _planned_recipe_names
+        self._week(tmp_vault, monkeypatch, "[[Bars]]", "[[Stew]]")
+        assert _planned_recipe_names([WEEK]) == ["Bars", "Stew"]
+
+    def test_a_plate_still_expands_to_its_members(self, tmp_vault, monkeypatch):
+        from lib import task_extractor as te
+        from lib.recipe_matcher import _planned_recipe_names
+        self._week(tmp_vault, monkeypatch, "[[Meal: Both]]")
+        meals = tmp_vault / "Meals"
+        meals.mkdir()
+        (meals / "Both.meal.md").write_text(
+            "---\nname: Both\nsub_recipes:\n  - recipe: Bars\n    servings: 1\n"
+            "  - recipe: Stew\n    servings: 1\n---\n", encoding="utf-8")
+        assert [s.recipe for s in te._collect_scheduled_steps(WEEK)] == ["Bars", "Stew"]
+        assert _planned_recipe_names([WEEK]) == ["Bars", "Stew"]
+
+
+class TestSmallerFixes:
+    @pytest.mark.parametrize("dishes,shown", [
+        (("[[Bars]] x1\n> For others: 24", "[[Stew]]"), "Stew"),
+        (("[[Bars]] x1\n> For others: 22 · You eat: 2", "[[Stew]]"), "Bars"),
+        (("[[Bars]] x1\n> For others: 24", "[[Cake]] x1\n> For others: 6"), "Bars"),
+    ])
+    def test_plan_json_day_shows_the_first_dish_you_eat(
+            self, client, tmp_vault, monkeypatch, dishes, shown):
+        plans = tmp_vault / "Meal Plans"
+        plans.mkdir()
+        body = "\n".join(dishes)
+        (plans / f"{WEEK}.md").write_text(
+            f"## Wednesday (Dec 30)\n### Dinner\n{body}\n", encoding="utf-8")
+        monkeypatch.setattr("api_server.MEAL_PLANS_PATH", plans)
+        data = client.get(f"/api/meal-plan/{WEEK}").get_json()
+        assert data["days"][2]["dinner"]["name"] == shown
+        assert [m["name"] for m in data["planned_meals"]] == [
+            d.split("]]")[0][2:] for d in dishes]
+
+    def test_create_places_the_servings_asked_for(self, client, tmp_db, tmp_vault):
+        resp = client.post("/api/cooks",
+                           json={**TestApi.BODY, "initial_placement_count": 2})
+        assert resp.status_code == 201
+        assert _slots(resp.get_json()) == {(DAY, "snack"): 2.0}

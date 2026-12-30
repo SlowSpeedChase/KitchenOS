@@ -75,9 +75,15 @@ def window_nav_html(start: date, base_url: str, label: str,
             f"<a href='{escape(whole)}'>Whole week</a></div>")
 
 
+def _is_filled(items: list) -> bool:
+    """Whether a slot holds food the user eats: party food alone does not."""
+    return any(not i.get("for_others") or i.get("servings", 0) > 0 for i in items or [])
+
+
 def _day_status_row(d: dict, targets: dict, base_url: str, dated: bool = False) -> str:
-    filled = sum(1 for m in _MEALS if d["slots"].get(m))
-    dots = "".join("●" if d["slots"].get(m) else "○" for m in _MEALS)
+    taken = [_is_filled(d["slots"].get(m)) for m in _MEALS]
+    filled = sum(taken)
+    dots = "".join("●" if t else "○" for t in taken)
     dot_cls = "full" if filled == len(_MEALS) else ("some" if filled else "empty")
     if d["macros"]:
         p, tp = d["macros"]["protein"], targets["protein"]
@@ -124,7 +130,7 @@ def render_plan_center_html(week: str, packet: Optional[dict], targets: dict,
     if packet and any(d["macros"] for d in packet["days"]):
         rows = "".join(_day_status_row(d, t, base, dated_rows) for d in packet["days"])
         status = (f"<table class='status'><tbody>{rows}</tbody></table>")
-        planned_days = sum(1 for d in packet["days"] if any(d["slots"].get(m) for m in _MEALS))
+        planned_days = sum(1 for d in packet["days"] if any(_is_filled(d["slots"].get(m)) for m in _MEALS))
         lead = f"<p class='lead'>{planned_days}/7 days have meals. Fill the gaps, then print.</p>"
     else:
         status = ("<p class='empty-week'>This week is empty. Start by filling it "

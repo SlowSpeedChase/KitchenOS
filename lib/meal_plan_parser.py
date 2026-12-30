@@ -252,9 +252,10 @@ def parse_meal_plan(content: str, year: int, week: int, *, all_entries: bool = F
 def eaten_days(days: list[dict]) -> list[dict]:
     """An ``all_entries`` parse reduced to what the user eats.
 
-    Returns the one-entry-per-slot shape: the first entry the user eats, with
-    ``servings`` set to what they eat. A dish made for others counts only for
-    its own servings, and never hides another dish in the slot.
+    Returns the one-entry-per-slot shape: only the first entry the user eats is
+    kept, any later dish in the slot is dropped. An ordinary dish keeps its
+    ``xN`` as ``servings``. A dish made for others has ``servings`` set to what
+    the user eats of it, and when that is nothing it does not hide the next dish.
     """
     out = []
     for day in days:
