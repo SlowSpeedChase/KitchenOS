@@ -21,6 +21,7 @@ class MealEntry(NamedTuple):
     for meal entries.
     ``for_others``: the ledger's week note marked this dish as made for other
     people. ``eaten`` is then what the user eats (often 0); None means ``servings``.
+    ``leftover``: servings of a dish cooked at another slot, so nothing to cook here.
     """
     name: str
     servings: float = 1.0
@@ -28,10 +29,13 @@ class MealEntry(NamedTuple):
     sub_recipes: tuple = ()
     for_others: bool = False
     eaten: Optional[float] = None
+    leftover: bool = False
 
 
 # week_view's line under a dish made for other people.
 _FOR_OTHERS = re.compile(r"\n> For others: [\d.]+(?: · You eat: ([\d.]+))?")
+# week_view's suffix on servings of a dish cooked at another slot.
+_LEFTOVER = re.compile(r"\s*\(leftover\b")
 
 
 def fmt_mult(x: float) -> str:
@@ -76,7 +80,8 @@ def extract_meals_for_day(section: str, *, all_entries: bool = False) -> dict:
                 mark = _FOR_OTHERS.match(content, link_match.end())
                 entry = MealEntry(
                     name=name, servings=servings, kind=kind, for_others=bool(mark),
-                    eaten=float(mark.group(1) or 0) if mark else None)
+                    eaten=float(mark.group(1) or 0) if mark else None,
+                    leftover=bool(_LEFTOVER.match(content, link_match.end())))
                 if all_entries:
                     meals[meal_type].append(entry)
                 else:

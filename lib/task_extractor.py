@@ -124,7 +124,8 @@ def _collect_scheduled_steps(week: str) -> list[ScheduledStep]:
     for day in days:
         day_name = day["day"]
         for slot in ("breakfast", "lunch", "snack", "dinner"):
-            recipes = flatten_to_recipes(day[slot])
+            # A leftover is already cooked: its steps belong to the day it was made.
+            recipes = flatten_to_recipes([e for e in day[slot] if not e.leftover])
             for recipe_entry in recipes:
                 key = (recipe_entry.name, day_name, slot)
                 if key in seen:

@@ -515,13 +515,22 @@ class TestSharedSlot:
             f"## Wednesday (Dec 30)\n### Dinner\n{body}\n", encoding="utf-8")
 
     @pytest.mark.parametrize("names", [("Bars", "Stew"), ("Stew", "Bars")])
-    def test_both_dishes_get_steps_and_keep_their_ids(self, tmp_vault, monkeypatch, names):
+    def test_both_dishes_get_steps(self, tmp_vault, monkeypatch, names):
         from lib import task_extractor as te
         self._week(tmp_vault, monkeypatch,
                    f"[[{names[0]}]] x1\n> For others: 24", f"[[{names[1]}]]")
         steps = te._collect_scheduled_steps(WEEK)
         assert [(s.recipe, s.day, s.slot, s.step) for s in steps] == [
             (n, "Wednesday", "dinner", 1) for n in names]
+
+    @pytest.mark.parametrize("links,cooked", [
+        (("[[Stew]] x1", "[[Bars]] (leftover x1)"), ["Stew"]),
+        (("[[Bars]] (leftover x2)",), []),
+    ])
+    def test_leftovers_get_no_steps(self, tmp_vault, monkeypatch, links, cooked):
+        from lib import task_extractor as te
+        self._week(tmp_vault, monkeypatch, *links)
+        assert [s.recipe for s in te._collect_scheduled_steps(WEEK)] == cooked
 
     def test_matcher_names_both(self, tmp_vault, monkeypatch):
         from lib.recipe_matcher import _planned_recipe_names
