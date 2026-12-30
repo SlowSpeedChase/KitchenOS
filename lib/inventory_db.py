@@ -232,6 +232,9 @@ CREATE TABLE IF NOT EXISTS cooks (
     -- once and immutable. NULL on both means an ordinary standalone cook.
     bundle_id TEXT,
     bundle_name TEXT,
+    -- Made for other people (a party): shopped, printed and shown at full batch,
+    -- but only its slot placements are servings the user eats.
+    for_others INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE TABLE IF NOT EXISTS placements (
@@ -310,7 +313,8 @@ _MIGRATIONS = {
     ),
     "purchases": (("for_recipe", "TEXT"),),
     "cooks": (("make_again", "INTEGER"), ("cook_note", "TEXT"),
-              ("bundle_id", "TEXT"), ("bundle_name", "TEXT")),
+              ("bundle_id", "TEXT"), ("bundle_name", "TEXT"),
+              ("for_others", "INTEGER NOT NULL DEFAULT 0")),
 }
 
 

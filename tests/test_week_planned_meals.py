@@ -30,6 +30,7 @@ def test_week_board_exposes_one_anchor_with_its_placement_count(tmp_db, tmp_path
             "bundle_name": None,
             "anchor": True,
             "count": 1.5,
+            "for_others": False,
         }
     ]
 
@@ -69,6 +70,7 @@ def test_foreign_week_leftover_is_present_without_original_cook_anchor(
             "bundle_name": None,
             "anchor": False,
             "count": 2,
+            "for_others": False,
         }
     ]
 
