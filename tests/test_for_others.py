@@ -359,3 +359,75 @@ def test_day_totals_count_only_what_you_eat(tmp_db, tmp_vault):
     assert DAY not in sl.day_totals(WEEK, folder)
     sl.update_cook(cook["id"], for_others=True, servings_to_eat=2)
     assert sl.day_totals(WEEK, folder)[DAY]["calories"] == 400.0
+
+class TestWindowAndPrint:
+    from datetime import date as _date
+    START = _date(2026, 12, 30)
+
+    @pytest.fixture
+    def kitchen(self, tmp_db, tmp_vault, monkeypatch):
+        import lib.shopping_list_generator as slg
+        folder = _recipe(tmp_vault, "Bars")
+        (tmp_vault / "Meal Plans").mkdir()
+        monkeypatch.setattr(slg, "RECIPES_PATH", folder)
+        monkeypatch.setattr(slg, "MEAL_PLANS_PATH", tmp_vault / "Meal Plans")
+        return tmp_vault, folder
+
+    def test_window_shows_the_cook_with_zero_servings(self, kitchen):
+        from lib import window_view
+        _bars()
+        day = window_view.window_payload(self.START, *kitchen)["days"][0]
+        (meal,) = day["meals"]
+        assert (meal["name"], meal["servings"], meal["for_others"]) == ("Bars", 0.0, True)
+        assert day["totals"] is None
+        html = window_view.window_day_html(day)
+        assert "Bars</a> (for others)</p>" in html
+
+    def test_window_says_how_many_you_eat(self, kitchen):
+        from lib import window_view
+        _bars(initial_placement_count=2)
+        day = window_view.window_payload(self.START, *kitchen)["days"][0]
+        assert day["totals"]["calories"] == 400
+        assert "Bars</a> (for others, you eat 2)</p>" in window_view.window_day_html(day)
+
+    def test_ordinary_meals_are_not_tagged(self, kitchen):
+        from lib import window_view
+        _bars(for_others=False)
+        day = window_view.window_payload(self.START, *kitchen)["days"][0]
+        assert day["meals"][0]["for_others"] is False
+        assert "for others" not in window_view.window_day_html(day)
+
+    def test_an_ordinary_cook_with_no_servings_stays_off_paper(self, kitchen):
+        from lib import window_view
+        _bars(for_others=False, initial_placement_count=0)
+        assert window_view.window_payload(self.START, *kitchen)["days"][0]["meals"] == []
+
+    def test_print_tags_the_cook_and_prints_its_recipe(self, kitchen):
+        from lib import print_week
+        _bars()
+        packet = print_week.build_window_packet(self.START, *kitchen, pantry=[])
+        assert [r["name"] for r in packet["recipes"]] == ["Bars"]
+        assert "(for others)" in print_week.render_packet_html(packet)
+
+    def test_a_leftover_of_another_weeks_cook_still_prints(self, kitchen):
+        from lib import window_view
+        cook = _bars(week="2026-W52", date="2026-12-23")
+        sl.add_placement(cook["id"], "slot", 2, date=DAY, meal="lunch")
+        (meal,) = window_view.window_payload(self.START, *kitchen)["days"][0]["meals"]
+        assert (meal["name"], meal["servings"], meal["for_others"]) == ("Bars", 2.0, False)
+
+    def test_both_shopping_lists_buy_the_full_batch(self, kitchen):
+        import lib.shopping_list_generator as slg
+        from lib import print_week
+        _bars(scale=2.0, servings_produced=48.0)
+        weekly = slg.generate_shopping_list(WEEK, pantry=[])
+        rolling = slg.generate_shopping_list_for_dates(
+            print_week.window_dates(self.START), pantry=[])
+        for shop in (weekly, rolling):
+            assert any("12 cup" in i and "marshmallow" in i for i in shop["items"]), shop["items"]
+
+    def test_prep_knows_the_week_has_something_to_cook(self, kitchen):
+        from lib.kitchen_today import _week_has_meals_on
+        _bars()
+        assert _week_has_meals_on(WEEK, {DAY}) is True
+        assert _week_has_meals_on(WEEK, {"2026-12-31"}) is False
