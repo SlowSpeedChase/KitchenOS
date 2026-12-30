@@ -1285,6 +1285,7 @@ git commit -m "feat: connector can plan and mark cooks for others" -m "Co-Author
 - Modify: `templates/meal_calendar.html` (`render`)
 - Modify: `static/planning-calendar.js` (`projectMeals`, `renderCalendar`)
 - Modify: `static/dashboard.js` (`openMeal`, `mealRow`)
+- Modify: `static/cooking-packet.js` (`editRow` caller, ~337)
 - Test: `tests/e2e/test_for_others.py` (new)
 
 **Interfaces:**
@@ -1575,7 +1576,25 @@ In `openMeal`, replace the `sub` list:
             p.for_others ? 'for others' : null].filter(Boolean).join(' · ');
 ```
 
-- [ ] **Step 6: Run the browser tests**
+- [ ] **Step 6: The two scheduling forms**
+
+Both forms offer 1 serving for a cook with no day yet, which would count party food as eaten. `schedule_cook` accepts 0 for a for-others cook (Task 1).
+
+In `static/planning-calendar.js`, replace the `servingsInput=` statement:
+
+```javascript
+      servingsInput=input('number',cook.for_others?'0':'1',{min:cook.for_others?'0':'0.25',step:'0.25',required:true});
+```
+
+In `static/cooking-packet.js`, in the `if (ledger)` block, replace `servings_to_eat: row.servings_to_eat || count || 1` with:
+
+```javascript
+servings_to_eat: row.servings_to_eat || count || (cook?.for_others ? 0 : 1)
+```
+
+Check that `packet.cooks` rows carry `for_others` (they come from the ledger cook; pass it through if a field list drops it) and that the form's number input allows 0 for such a row. Add a browser test: create a for-others cook with no date, schedule it from the planning calendar form without touching the servings box, and assert that the cook has no placements.
+
+- [ ] **Step 7: Run the browser tests**
 
 ```bash
 $PY -m pytest tests/e2e/test_for_others.py tests/e2e/test_leftover_week.py tests/e2e/test_planning_calendar.py tests/e2e/test_dashboard.py tests/e2e/test_planner_touch.py tests/e2e/test_day_totals.py -q
@@ -1583,14 +1602,14 @@ $PY -m pytest tests/e2e/test_for_others.py tests/e2e/test_leftover_week.py tests
 
 Expected: all pass.
 
-- [ ] **Step 7: Look at it**
+- [ ] **Step 8: Look at it**
 
 Take screenshots of the planner card (with and without a photo), the open menu, and the meal calendar at iPad and phone widths. Read them. The tag must be legible over a photo and must not cover the name, ×, ⋮ or 👍. Send the card and menu shots to the user before merging: they decide visual questions from images.
 
-- [ ] **Step 8: Commit**
+- [ ] **Step 9: Commit**
 
 ```bash
-git add templates/meal_planner.html templates/meal_calendar.html static/planning-calendar.js static/dashboard.js tests/e2e/test_for_others.py
+git add templates/meal_planner.html templates/meal_calendar.html static/planning-calendar.js static/dashboard.js static/cooking-packet.js tests/e2e/test_for_others.py
 git commit -m "feat: mark cooks for others in the planner and tag them on every page" -m "Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 ```
 

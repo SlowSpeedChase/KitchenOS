@@ -61,7 +61,8 @@ Rules for `PATCH`, applied in one transaction:
 
 Giving a dated `for_others` cook a time (`POST /api/cooks/<id>/schedule`) must not place a
 serving. `schedule_cook` already behaves this way for a cook that has a date and meal; a
-test pins it.
+test pins it. A `for_others` cook with no day yet may be scheduled with 0 servings to eat, and
+the scheduling forms start at 0 for it. An ordinary cook still needs a positive number.
 
 ### What each surface shows
 
