@@ -201,3 +201,66 @@ def test_marker_does_not_change_the_apple_calendar_revision(tmp_db):
         assert _source(conn, cook["id"], WEEK) == before
     finally:
         conn.close()
+
+
+@pytest.fixture
+def client():
+    from api_server import app
+    app.config["TESTING"] = True
+    with app.test_client() as c:
+        yield c
+
+
+class TestApi:
+    BODY = {"recipe": "Bars", "week": WEEK, "date": DAY, "meal": "snack",
+            "servings_produced": 24, "for_others": True}
+
+    def test_create_defaults_to_no_servings(self, client, tmp_db, tmp_vault):
+        resp = client.post("/api/cooks", json=self.BODY)
+        assert resp.status_code == 201
+        cook = resp.get_json()
+        assert cook["for_others"] is True and cook["placements"] == []
+
+    def test_create_rejects_a_non_boolean_and_writes_nothing(self, client, tmp_db, tmp_vault):
+        resp = client.post("/api/cooks", json={**self.BODY, "for_others": "yes"})
+        assert resp.status_code == 400
+        assert sl.cooks_for_week(WEEK) == []
+
+    def test_patch_on_with_servings_then_off(self, client, tmp_db, tmp_vault):
+        cook = client.post("/api/cooks", json={**self.BODY, "for_others": False}).get_json()
+        url = f"/api/cooks/{cook['id']}"
+        on = client.patch(url, json={"for_others": True, "servings_to_eat": 2}).get_json()
+        assert on["for_others_servings"] == 22
+        off = client.patch(url, json={"for_others": False}).get_json()
+        assert off["unassigned"] == 23
+
+    @pytest.mark.parametrize("body,code", [
+        ({"servings_to_eat": 2}, 400),
+        ({"for_others": "yes"}, 400),
+        ({"for_others": True, "servings_to_eat": 25}, 409),
+    ])
+    def test_patch_refusals(self, client, tmp_db, tmp_vault, body, code):
+        cook = client.post("/api/cooks", json=self.BODY).get_json()
+        assert client.patch(f"/api/cooks/{cook['id']}", json=body).status_code == code
+
+    def test_freeze_rest_leaves_the_party_food_alone(self, client, tmp_db, tmp_vault):
+        cook = client.post("/api/cooks", json=self.BODY).get_json()
+        after = client.post(f"/api/cooks/{cook['id']}/freeze-rest").get_json()
+        assert after["placements"] == []
+
+    def test_marking_cooked_spends_the_full_batch(self, client, tmp_db, tmp_vault):
+        from unittest.mock import patch
+        cook = client.post("/api/cooks", json={**self.BODY, "scale": 2}).get_json()
+        with patch("api_server.cook_sweep.consume_for_cook", return_value=None) as spend:
+            client.patch(f"/api/cooks/{cook['id']}", json={"cooked_at": "2026-12-30T20:00:00Z"})
+        assert spend.call_args.args[0]["scale"] == 2.0
+
+    def test_schedule_undated_cook_eating_nothing(self, client, tmp_db, tmp_vault):
+        # Made in the ledger: POST /api/cooks always gives a cook a slot.
+        cook = _bars(date=None, meal=None)
+        resp = client.post(f"/api/cooks/{cook['id']}/schedule", json={
+            "date": DAY, "meal": "snack", "start": "2026-12-30T14:00:00-06:00",
+            "timezone": "America/Chicago", "duration_minutes": 60,
+            "servings_to_eat": 0})
+        assert resp.status_code == 200
+        assert resp.get_json()["cook"]["placements"] == []

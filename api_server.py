@@ -2748,6 +2748,11 @@ def api_week_board_import_legacy(week):
 def api_cook_create():
     from lib import serving_ledger
     data = request.get_json(force=True, silent=True) or {}
+    # Checked before the import hook below, so a bad request converts nothing.
+    for_others = data.get('for_others', False)
+    if type(for_others) is not bool:
+        raise ValueError("for_others must be true or false")
+    eat = data.get('initial_placement_count')
 
     # Absorb a double-tap. Returns 200 (not 201) so a caller can tell the
     # difference between creating and matching. See find_recent_duplicate for
@@ -2786,7 +2791,8 @@ def api_cook_create():
         scale=scale,
         servings_produced=servings,
         date=data.get('date'), meal=data.get('meal'),
-        initial_placement_count=float(data.get('initial_placement_count', 1.0)),
+        initial_placement_count=float(eat) if eat is not None else None,
+        for_others=for_others,
         notes=data.get('notes'))
     _regen_weeks(cook["week"], _iso_week_of(data["date"]) if data.get("date") else None)
     _sync_cook_history(cook["recipe"])
