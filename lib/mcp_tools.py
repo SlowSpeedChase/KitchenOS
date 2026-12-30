@@ -493,9 +493,13 @@ def _api_error(data: dict, status: int) -> dict:
     return out
 
 
-def plan_cook(recipe: str, date: str, meal: str, servings_produced=None, notes=None) -> dict:
+def plan_cook(recipe: str, date: str, meal: str, servings_produced=None, notes=None,
+              for_others: bool = False, servings_to_eat=None) -> dict:
+    eat = servings_to_eat if servings_to_eat is not None else (0.0 if for_others else 1.0)
     body = {"recipe": recipe, "week": _iso_week(date), "date": date, "meal": meal, "scale": 1.0,
-            "initial_placement_count": 1.0}
+            "initial_placement_count": float(eat)}
+    if for_others:
+        body["for_others"] = True
     if servings_produced is not None:
         body["servings_produced"] = float(servings_produced)
     if notes:
@@ -521,6 +525,18 @@ def place_leftover(cook_id: int, date: str, meal: str, count: float = 1.0) -> di
     if r.status_code >= 400 or "error" in data:
         return _api_error(data, r.status_code)
     return data
+
+
+def set_for_others(cook_id: int, for_others: bool, servings_to_eat=None) -> dict:
+    body = {"for_others": bool(for_others)}
+    if servings_to_eat is not None:
+        body["servings_to_eat"] = servings_to_eat
+    try:
+        r = requests.patch(f"{API_BASE}/api/cooks/{cook_id}", json=body, timeout=30)
+        data = r.json()
+    except (requests.exceptions.RequestException, ValueError) as e:
+        return {"error": f"API request failed: {e}"}
+    return data if r.status_code < 400 and "error" not in data else _api_error(data, r.status_code)
 
 
 def delete_cook(cook_id: int) -> dict:

@@ -1165,7 +1165,8 @@ def _recipe_row(name: str):
 
 def add_meal_to_plan(recipe: str, date: str, meal: str = "dinner", servings_made: float = None,
                      leftovers: list[dict] = None, notes: str = None,
-                     include_pairings: bool = False) -> str:
+                     include_pairings: bool = False, for_others: bool = False,
+                     servings_to_eat: float = None) -> str:
     """Put a recipe on the meal planner: cooked on `date` for `meal`, optionally with leftovers.
 
     Uses the planner's own cook ledger (the same path as adding a meal in the app),
@@ -1184,12 +1185,18 @@ def add_meal_to_plan(recipe: str, date: str, meal: str = "dinner", servings_made
         include_pairings: also plan every recipe this one pairs with, on the same
             date and meal, each at its own recipe's servings. Leftovers and notes
             apply to the main recipe only.
+        for_others: true for food made for other people (a party, a gift). It is
+            shopped for, printed and shown at full batch, but not counted as eaten.
+        servings_to_eat: with for_others, servings the user will eat themselves
+            on that date and meal (default 0).
     """
     from lib import mcp_tools as mt
     if err := _require_api():
         return err
     if msg := _check_slot_args(date, meal):
         return f"Not added: {msg}"
+    if servings_to_eat is not None and not for_others:
+        return "Not added: servings_to_eat needs for_others=true."
     for lo in leftovers or []:
         if not isinstance(lo, dict) or (msg := _check_slot_args(lo.get("date"), lo.get("meal"))):
             return f"Not added: leftover {lo!r}: {msg or 'needs date and meal'}"
@@ -1197,19 +1204,29 @@ def add_meal_to_plan(recipe: str, date: str, meal: str = "dinner", servings_made
     if msg:
         return f"Not added: {msg}"
     name = row["name"]
-    cook = mt.plan_cook(name, date.strip(), meal.strip().lower(), servings_made, notes)
+    extra = {"for_others": True, "servings_to_eat": servings_to_eat} if for_others else {}
+    cook = mt.plan_cook(name, date.strip(), meal.strip().lower(), servings_made, notes, **extra)
     if "error" in cook:
         return " ".join(filter(None, [f"Not added: {cook['error']}", _converted_note(cook)]))
     out = [("Already on the plan" if cook.get("_duplicate") else "Added")
            + f": {name} — {cook['date']} {cook['meal']} (cook #{cook['id']}, makes "
            f"{cook.get('servings_produced', '?'):g} servings)"]
     placed_results = []
+    placed = 0.0
     for lo in leftovers or []:
         p = mt.place_leftover(cook["id"], lo["date"].strip(), lo["meal"].strip().lower(),
                               float(lo.get("count", 1)))
         placed_results.append(p)
         out.append(f"- leftover {lo['date']} {lo['meal']}: "
                    + (f"not placed ({p['error']})" if "error" in p else "placed"))
+        if "error" not in p:
+            placed += float(lo.get("count", 1))
+    if cook.get("for_others"):
+        # The cook was read before its leftovers took their share.
+        out.insert(1, f"- for others: {cook.get('for_others_servings', 0) - placed:g} servings")
+    elif for_others:
+        out.insert(1, "- not marked for others: it was already planned. "
+                      "Use set_cook_for_others to mark it.")
     side_lines, side_cooks = _pairings(row.get("pairs_with") or [], date.strip(),
                                        meal.strip().lower(), include_pairings)
     out += side_lines
@@ -1238,6 +1255,9 @@ def _pairings(sides, date, meal, plan: bool):
              if p.get("destination") == "slot"]
     slots += [(p.get("recipe", ""), p) for p in board.get("foreign_placements") or []]
     there = {recipe.lower() for recipe, p in slots if p.get("date") == date and p.get("meal") == meal}
+    # A cook for others may have no servings placed, and is still planned there.
+    there |= {c.get("recipe", "").lower() for c in board.get("cooks") or []
+              if c.get("date") == date and c.get("meal") == meal}
     lines, cooks = [], []
     for side, name, msg in found:
         if not name:
@@ -1261,6 +1281,52 @@ def _converted_note(*results) -> str:
     msgs = [r["converted_message"] for r in results
             if isinstance(r, dict) and r.get("converted_message")]
     return f"Note: week {msgs[0]}" if msgs else ""
+
+
+def set_cook_for_others(date: str, meal: str, recipe: str, for_others: bool = True,
+                        servings_to_eat: float = None) -> str:
+    """Mark a dish already on the planner as made for other people, or undo that.
+
+    Food for others is still shopped for, printed and shown on its day at full
+    batch, but only the servings the user eats count toward their nutrition.
+    Leftovers planned on other dates and freezer servings are not changed.
+
+    Args:
+        date: YYYY-MM-DD the dish is cooked.
+        meal: breakfast, lunch, snack or dinner.
+        recipe: the recipe name as planned.
+        for_others: true to mark it, false to put it back on the user's own plan.
+        servings_to_eat: servings the user eats on that date and meal
+            (default: 0 when marking, 1 when undoing).
+    """
+    from lib import mcp_tools as mt
+    if err := _require_api():
+        return err
+    if msg := _check_slot_args(date, meal):
+        return f"Not changed: {msg}"
+    date, meal = date.strip(), meal.strip().lower()
+    board = mt.week_board(mt._iso_week(date))
+    if "error" in board:
+        return f"Not changed: {board['error']}"
+    hits = [c for c in board.get("cooks") or []
+            if c.get("date") == date and c.get("meal") == meal
+            and c.get("recipe", "").lower() == (recipe or "").strip().lower()]
+    if not hits:
+        return f"Not changed: Nothing cooked on {date} {meal} is named {recipe!r}."
+    if len(hits) > 1:
+        return f"Not changed: {len(hits)} cooks of {recipe!r} are in that slot; use the planner."
+    cook = mt.set_for_others(hits[0]["id"], for_others, servings_to_eat)
+    if "error" in cook:
+        return f"Not changed: {cook['error']}"
+    name = cook["recipe"]
+    # Marking an already-marked cook keeps what you eat, so read it back.
+    eaten = servings_to_eat if servings_to_eat is not None else sum(
+        p["count"] for p in cook.get("placements") or []
+        if p.get("destination") == "slot" and p.get("date") == date and p.get("meal") == meal)
+    if not cook["for_others"]:
+        return f"{name} on {date} {meal} is back on your own plan."
+    return (f"{name} on {date} {meal} is for others: {cook['for_others_servings']:g} of "
+            f"{cook['servings_produced']:g} servings; you eat {eaten:g}.")
 
 
 def remove_meal_from_plan(date: str, meal: str, recipe: str = None,
@@ -1292,9 +1358,12 @@ def remove_meal_from_plan(date: str, meal: str, recipe: str = None,
     for cook in board.get("cooks", []):
         if recipe and cook.get("recipe", "").lower() != recipe.strip().lower():
             continue
-        for p in cook.get("placements", []):
-            if p.get("destination") == "slot" and p.get("date") == date and p.get("meal") == meal:
-                hits.append((cook, p))
+        here = [p for p in cook.get("placements", [])
+                if p.get("destination") == "slot" and p.get("date") == date
+                and p.get("meal") == meal]
+        if not here and cook.get("date") == date and cook.get("meal") == meal:
+            here = [{"id": None}]   # cooked here with no servings of its own
+        hits += [(cook, p) for p in here]
     # Another week's leftover placed here: only that serving can be removed
     # here (the cook belongs to its own week), so it is never the cook's slot.
     for p in board.get("foreign_placements", []):
@@ -1376,6 +1445,7 @@ TOOLS = [
     (remove_from_inventory, _rw("Remove from inventory", destructive=True, idempotent=True), True),
     (cook_recipe, _rw("Mark recipe cooked", destructive=True), True),
     (add_meal_to_plan, _rw("Add meal to plan"), True),
+    (set_cook_for_others, _rw("Mark cook for others", idempotent=True), True),
     (remove_meal_from_plan, _rw("Remove meal from plan", destructive=True), True),
     (log_food, _rw("Log food"), True),
     (update_food_log_entry, _rw("Update food log entry", idempotent=True), True),
