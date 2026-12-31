@@ -503,8 +503,67 @@
   }
 
   // ---------- add meal ----------
+  let recipes = null;
+
+  function mealFor(recipe) {
+    const dish = String(recipe.dish_type || '').toLowerCase();
+    if (dish === 'breakfast') return 'breakfast';
+    return dish === 'dessert' || dish === 'snack' ? 'snack' : 'dinner';
+  }
+
+  async function addMeal(recipe, date) {
+    if (state.busy) return;
+    setBusy(true);
+    try {
+      const day = state.board.days.find(d => d.date === date);
+      await send('POST', '/api/cooks',
+                 {recipe: recipe.name, week: day.week, date, meal: mealFor(recipe)});
+      state.undo = null;
+      await load(state.board.start);
+      say(`Added ${recipe.name} on ${short(date)}`);
+    } catch (err) {
+      say(err instanceof TypeError ? "Couldn't save. Nothing added." : err.message, true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function listRecipes(term) {
+    const list = $('db-recipes');
+    list.replaceChildren();
+    const needle = term.trim().toLowerCase();
+    const shown = (recipes || [])
+      .filter(r => !needle || r.name.toLowerCase().includes(needle)).slice(0, 60);
+    for (const recipe of shown) {
+      list.append(el('li', null, el('button', {
+        class: 'db-btn', type: 'button', text: recipe.display_name || recipe.name,
+        'aria-label': recipe.name,
+        onclick: () => {
+          $('db-panel').hidden = true;
+          arm(`Tap a day for ${recipe.name}`, date => addMeal(recipe, date));
+        }})));
+    }
+  }
+
+  async function openAdd() {
+    $('db-panel').hidden = false;
+    $('db-search').value = '';
+    $('db-search').focus();
+    if (!recipes) {
+      try {
+        recipes = await api('/api/recipes');
+      } catch (err) {
+        recipes = null;
+        say("Couldn't load the recipes.", true);
+      }
+    }
+    listRecipes($('db-search').value);           // typed while the list was loading
+  }
 
   // ---------- wiring ----------
+  $('db-add').addEventListener('click', openAdd);
+  $('db-panel-close').addEventListener('click', () => { $('db-panel').hidden = true; });
+  $('db-search').addEventListener('input', e => listRecipes(e.target.value));
   $('db-freezer').addEventListener('click', () => {
     if (!state.justDragged && !state.busy && state.board) openFreezer();
   });

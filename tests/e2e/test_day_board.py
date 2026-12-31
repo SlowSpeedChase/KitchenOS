@@ -301,3 +301,40 @@ def test_a_frozen_serving_goes_back_on_a_day(board_server, page):
     expect(page.locator("#db-banner")).to_be_hidden()
     saved = placements(board_server, tacos["id"])
     assert (saved[("slot", days[3], "dinner")], saved[("freezer", None, None)]) == (1.0, 4.0)
+
+
+@covers("/meal-planner", "/api/recipes", "/api/cooks", "/api/day-board")
+def test_add_meal_puts_a_recipe_on_the_tapped_day(board_server, page, page_errors):
+    days = window(15)
+    open_board(page, board_server, days[0], IPAD_PORTRAIT)
+
+    page.click("#db-add")
+    page.fill("#db-search", "tacos")
+    expect(page.locator("#db-recipes li")).to_have_count(1)
+    page.locator("#db-recipes").get_by_role("button", name="Board Tacos").click()
+    expect(page.locator("#db-panel")).to_be_hidden()
+    expect(page.locator("#db-banner")).to_contain_text("Tap a day for Board Tacos")
+    row(page, days[2]).click()
+
+    added = page.locator(f'.db-row[data-date="{days[2]}"] .db-tile', has_text="Board Tacos")
+    expect(added).to_be_visible()
+    expect(added).to_contain_text("dinner")
+
+    page.click("#db-add")
+    page.fill("#db-search", "oats")
+    page.locator("#db-recipes").get_by_role("button", name="Board Oats").click()
+    row(page, days[3]).click()
+    oats = page.locator(f'.db-row[data-date="{days[3]}"] .db-tile', has_text="Board Oats")
+    expect(oats).to_contain_text("breakfast")
+    assert page_errors == []
+
+
+@covers("/meal-planner")
+def test_cancel_disarms_add_meal(board_server, page):
+    days = window(16)
+    open_board(page, board_server, days[0])
+    page.click("#db-add")
+    page.locator("#db-recipes").get_by_role("button", name="Board Stew").click()
+    page.click("#db-banner-cancel")
+    row(page, days[1]).click()
+    expect(page.locator(f'.db-row[data-date="{days[1]}"] .db-tile')).to_have_count(0)
