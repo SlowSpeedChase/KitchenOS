@@ -2581,6 +2581,18 @@ def _sync_cook_history(*recipes):
         print(f"Warning: On Track regen failed: {e}", file=sys.stderr)
 
 
+@app.route('/api/day-board', methods=['GET'])
+@require_token
+@_ledger_error
+def api_day_board():
+    """The day board's read model: seven day rows from ``?start=``."""
+    from lib import day_board
+    start, error = _window_start_or_error(request.args.get('start'), json_errors=True)
+    if error:
+        return error
+    return jsonify(day_board.board(start, _resolve_recipes_dir()))
+
+
 @app.route('/api/week-board/<week>', methods=['GET'])
 @require_token
 @_ledger_error
@@ -4005,9 +4017,42 @@ def add_to_meal_plan():
     return error_page(f"Unknown mode: {mode}"), 400
 
 
+def _board_start() -> str | None:
+    """The day board's first row, or None for today.
+
+    ``?start=`` names it. An old ``?week=`` link opens on today when today is
+    in that week, and on that week's Monday otherwise. Anything unreadable
+    falls back to today rather than an error page.
+    """
+    from lib import window_view
+    from lib.today import today
+
+    raw_start = request.args.get('start')
+    if raw_start:
+        try:
+            return window_view.parse_start(raw_start).isoformat()
+        except ValueError:
+            return None
+    week = _current_week(request.args.get('week')) if request.args.get('week') else None
+    if not week:
+        return None
+    monday = date.fromisocalendar(int(week[:4]), int(week[6:]), 1)
+    if monday <= today() <= monday + timedelta(days=6):
+        return None
+    return monday.isoformat()
+
+
 @app.route('/meal-planner', methods=['GET'])
 def meal_planner():
-    """Serve the interactive meal planner board."""
+    """Serve the planner: the day board for ``?view=board``, else the grid.
+
+    A read-only Siri viewing session always gets the grid page, which is the
+    one that knows how to disable its controls.
+    """
+    if request.args.get('view') == 'board' and not _browser_view_config()['readOnly']:
+        html = _serve_page('day_board.html', [
+            ('/*KO_BOARD*/{"start": null}', json.dumps({"start": _board_start()}))])
+        return html, 200, {'Content-Type': 'text/html'}
     html = _serve_page('meal_planner.html', [('vault=KitchenOS', f'vault={VAULT_NAME}')])
     return html, 200, {'Content-Type': 'text/html'}
 
