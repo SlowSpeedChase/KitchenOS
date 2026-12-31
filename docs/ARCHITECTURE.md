@@ -453,6 +453,13 @@ in `docs/setup/`.
   / DELETE) performs the operations that must act on a whole plate at once;
   there is no bundle GET, because `/api/week-board/<week>` already carries
   `bundle_id`/`bundle_name` on every cook and the client groups them.
+- **Day board** — `/meal-planner?view=board` (`templates/day_board.html`,
+  `static/day-board.js`) is a touch-first view of the same ledger: seven day
+  rows from any start date. `lib/day_board.py` builds the rows and applies each
+  move (day, next week, freezer, bin). A cook may change ISO week here and only
+  here (`move_cook(allow_week_change=True)`). Every move is logged to
+  `command_log`, so its Undo is the command bar's. `/meal-planner` still opens
+  the grid.
 - **Recipe detail page** — `/recipe/<name>` serves an interactive page with
   live ingredient scaling; the planner and Use-It-Up suggestions link into it.
 - **Nutrition review** — `/nutrition-review` + `/api/nutrition-review/*` is a

@@ -1,17 +1,17 @@
-# Branch Status: obsidian-planning
+# Branch Status: feat/day-board
 
-**Created:** 2026-12-16
-**Design Doc:** docs/superpowers/specs/2026-12-15-obsidian-parity-design.md (slice 3)
-**Plan:** docs/superpowers/plans/2026-12-16-obsidian-planning.md
-**Current Stage:** shipping
+**Created:** 2026-12-30
+**Design Doc:** docs/superpowers/specs/2026-12-30-day-board-design.md (slices 1 and 2)
+**Plan:** docs/superpowers/plans/2026-12-30-day-board.md
+**Current Stage:** review
 
 ## Done
 
-- [x] Planner photos load when seen, one-tap page, Plan it button, Plan note, note repair
-- [x] Run on a copy of the real vault: 489 recipes get one button, none parse differently
+- [x] All ten plan tasks
+- [x] Unit and browser suites pass, rebased on main
+- [x] Tried on the real iPad with a copy of the real plan
 
 ## Left
 
-- [x] Ship check passed on 648c569
-- [x] Embedded planner confirmed on the real iPad
-- [ ] Go live: merge, deploy, then add the buttons to the live recipes
+- [ ] Go live: merge, ship check, deploy
+- [ ] Slice 3 (board as the default at `/meal-planner`) gets its own plan
