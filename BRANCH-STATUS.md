@@ -13,6 +13,6 @@
 
 ## Left
 
-- [ ] Look at the planner message and Home captions in the running app
+- [x] Planner message seen in the running app and Home captions built, both on copied data
 - [ ] Ship check on the final commit
 - [ ] Go live: merge, then deploy
