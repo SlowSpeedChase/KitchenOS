@@ -555,15 +555,17 @@ model loads. Links themselves need no command: the API decides new names after a
 add, and the hourly receipt job does whatever is left, including the first
 backfill. See and undo them with the `list_staples` / `set_staple_match` tools.
 
-### Repair frozen rows dated as fresh (one-off)
+### Give every freezer row its six months (one-off)
 
 ```bash
 .venv/bin/python scripts/repair_frozen_expiry.py           # dry run
 .venv/bin/python scripts/repair_frozen_expiry.py --apply
 ```
 
-Frozen food whose name held a fresh-food word ("Chicken pot stickers") was dated
-days after purchase, and the daily prune deletes a row four days past its date.
+Rows added before frozen food had its own window kept a fresh-food date, a short
+guess, or no date. New rows, moves to the freezer and the Freeze button all date
+themselves; this fixes what is already stored. Anything you deliberately gave a
+date under six months is changed too, so read the dry run first.
 
 ### Remote MCP connector (claude.ai / Claude app)
 

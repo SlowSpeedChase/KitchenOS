@@ -679,6 +679,18 @@ def _teach_location(name: str, to_location: str) -> None:
               file=sys.stderr)
 
 
+def _freezer_expires(item: InventoryItem) -> Optional[str]:
+    """The date a row gets when it goes into the freezer today.
+
+    Every freezer row is dated, so it sorts below what needs using now and
+    still ages out by itself. A pantry staple never expires, wherever it is.
+    """
+    if item.source == "staple":
+        return None
+    return compute_expires(date.today().isoformat(), item.name, item.category,
+                           location="freezer")
+
+
 def _apply_move(
     items: list[InventoryItem], matches: list[InventoryItem], to_location: str
 ) -> list[InventoryItem]:
@@ -697,11 +709,10 @@ def _apply_move(
         if source.location == dest:
             results.append(source)
             continue
-        if dest == "freezer" and source.expires:
-            # Its date was for fresh food; left alone, the daily prune would
-            # delete the row days after it was frozen.
-            source.expires = compute_expires(
-                date.today().isoformat(), source.name, source.category, location=dest)
+        if dest == "freezer":
+            # Any date it had was for fresh food; left alone, the daily prune
+            # would delete the row days after it was frozen.
+            source.expires = _freezer_expires(source)
         existing = next(
             (
                 it
@@ -715,6 +726,8 @@ def _apply_move(
         )
         if existing is not None:
             existing.quantity += source.quantity
+            if dest == "freezer" and not existing.expires:
+                existing.expires = _freezer_expires(existing)
             _drop(items, source)
             results.append(existing)
         else:
@@ -738,14 +751,12 @@ def _apply_move(
 def _apply_freeze(
     items: list[InventoryItem], matches: list[InventoryItem]
 ) -> list[InventoryItem]:
-    """Freeze every matched row: move to the freezer, category=frozen, no expiry.
-
-    Freezing stops the expiry clock, so the date is cleared rather than extended.
-    """
+    """Freeze every matched row: move to the freezer, category=frozen, and
+    restart its clock at the frozen window (six months) from today."""
     moved = _apply_move(items, matches, "freezer")
     for it in moved:
         it.category = "frozen"
-        it.expires = None
+        it.expires = _freezer_expires(it)
     return moved
 
 
@@ -941,7 +952,7 @@ def freeze_item(
     name: str, location: Optional[str] = None
 ) -> Optional[InventoryItem]:
     """Mark the first match as frozen: move to the freezer, category=frozen, and
-    clear its expiry (freezing stops the expiry clock).
+    dated six months from today (the ``frozen`` window).
 
     Handles the destination-merge case. One write cycle — the previous
     implementation chained move + set_category + set_expiry for three writes and
