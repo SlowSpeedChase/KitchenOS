@@ -235,13 +235,80 @@
       move(source, target);
       return;
     }
-    const amount = source.left <= 1 || target.kind !== 'day' ? source.left : 1;
-    move(source, target, amount);
+    if (source.left <= 1) {
+      move(source, target, source.left);
+      return;
+    }
+    askHowMany(source, target, dest.zone === 'day', point);
+  }
+
+  function choice(label, onClick) {
+    return el('button', {class: 'db-btn', type: 'button', text: label, onclick: onClick});
+  }
+
+  function closeBubble() {
+    const bubble = $('db-bubble');
+    if (bubble) bubble.remove();
+  }
+
+  // How many servings of a pile go to `target`. `onDay` is true for a visible
+  // day: only there is "1 a day" offered, and only there is 1 the default.
+  function askHowMany(source, target, onDay, point) {
+    closeBubble();
+    const left = source.left;
+    const half = Math.floor(left / 2);
+    const options = [{n: 1, label: '1'}];
+    if (left > 2) options.push({n: 2, label: '2'});
+    if (half > 2) options.push({n: half, label: 'Half · ' + fmt(half)});
+    options.push({n: left, label: 'All · ' + fmt(left)});
+
+    const bubble = el('div', {class: 'db-bubble', id: 'db-bubble', role: 'dialog',
+                              'aria-label': 'How many servings?'});
+    bubble.append(el('p', {text: 'How many?'}));
+    const preferred = onDay ? 1 : left;
+    for (const option of options) {
+      const button = choice(option.label, () => {
+        closeBubble();
+        move(source, target, option.n);
+      });
+      if (option.n === preferred) button.classList.add('is-default');
+      bubble.append(button);
+    }
+    if (onDay) {
+      const dates = state.board.dates.filter(d => d >= target.date)
+        .slice(0, Math.floor(left));
+      if (dates.length > 1) {
+        bubble.append(choice(`1 a day · ${dates.length} days`, () => {
+          closeBubble();
+          move(source, {kind: 'spread', dates});
+        }));
+      }
+    }
+    bubble.append(choice('Cancel', closeBubble));
+    document.body.append(bubble);
+
+    const width = bubble.offsetWidth, height = bubble.offsetHeight;
+    bubble.style.left =
+      Math.max(8, Math.min(point.x - width / 2, innerWidth - width - 8)) + 'px';
+    bubble.style.top = (point.y + height + 16 > innerHeight
+      ? Math.max(8, point.y - height - 12) : point.y + 12) + 'px';
+    const first = bubble.querySelector('.is-default');
+    if (first) first.focus();
+  }
+
+  function onRowsClick(e) {
+    if (state.justDragged || state.busy) return;
+    const freeze = e.target.closest('[data-freeze]');
+    if (freeze) {
+      const cook = state.board.cooks[freeze.dataset.freeze];
+      move({kind: 'pile', cook_id: cook.id}, {kind: 'freezer'}, cook.left);
+    }
   }
 
   // Pointer Events, no library. A press that travels 6 px is a drag; less is a tap.
   let drag = null;
   function onDown(e) {
+    if ($('db-bubble') && !e.target.closest('#db-bubble')) closeBubble();
     if (state.busy || state.armed || e.button > 0 || !state.board) return;
     const node = e.target.closest('[data-kind]');
     if (!node) return;
@@ -299,6 +366,7 @@
   // ---------- add meal ----------
 
   // ---------- wiring ----------
+  $('db-rows').addEventListener('click', onRowsClick);
   document.addEventListener('pointerdown', onDown);
   document.addEventListener('pointermove', onMove, {passive: false});
   document.addEventListener('pointerup', onUp);

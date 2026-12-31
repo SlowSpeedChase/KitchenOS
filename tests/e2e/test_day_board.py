@@ -129,3 +129,87 @@ def test_a_mouse_can_drag_too(board_server, page):
     open_board(page, board_server, days[0])
     tile(page, chili["id"], days[0]).drag_to(row(page, days[2]))
     expect(tile(page, chili["id"], days[2])).to_be_visible()
+
+
+@covers("/meal-planner", "/api/day-board/move")
+def test_freeze_banks_every_extra_serving_in_one_tap(board_server, page):
+    days = window(7)
+    chili = add_cook(board_server, "Board Chili", days[1])
+    open_board(page, board_server, days[0])
+    frozen = freezer_count(page)
+
+    page.click(f'[data-freeze="{chili["id"]}"]')
+
+    expect(pill(page, chili["id"])).to_have_count(0)
+    expect(page.locator("#db-freezer-count")).to_have_text(f"{frozen + 5:g}")
+    assert placements(board_server, chili["id"])[("freezer", None, None)] == 5.0
+
+
+@covers("/meal-planner", "/api/day-board/move")
+def test_a_pill_asks_how_many_and_defaults_to_one_on_a_day(board_server, page):
+    days = window(8)
+    chili = add_cook(board_server, "Board Chili", days[0])
+    open_board(page, board_server, days[0])
+
+    finger_drag(page, pill(page, chili["id"]), row(page, days[3]))
+
+    bubble = page.locator("#db-bubble")
+    expect(bubble).to_be_visible()
+    expect(bubble.locator(".is-default")).to_have_text("1")
+    bubble.get_by_role("button", name="2", exact=True).click()
+
+    expect(tile(page, chili["id"], days[3])).to_contain_text("×2")
+    expect(pill(page, chili["id"])).to_have_text("+3 left")
+    assert placements(board_server, chili["id"])[("slot", days[3], "dinner")] == 2.0
+
+
+@covers("/meal-planner", "/api/day-board/move")
+def test_one_a_day_spreads_to_the_end_of_the_window(board_server, page):
+    days = window(9)
+    cookies = add_cook(board_server, "Board Cookies", days[0], meal="snack", servings=12)
+    open_board(page, board_server, days[0])
+
+    finger_drag(page, pill(page, cookies["id"]), row(page, days[2]))
+    page.locator("#db-bubble").get_by_role("button", name="1 a day · 5 days").click()
+
+    for day in days[2:]:
+        expect(tile(page, cookies["id"], day)).to_be_visible()
+    saved = placements(board_server, cookies["id"])
+    assert all(saved[("slot", day, "snack")] == 1.0 for day in days[2:])
+    expect(pill(page, cookies["id"])).to_have_text("6 on hand")
+
+
+@covers("/meal-planner", "/api/day-board/move")
+def test_on_the_freezer_the_bubble_defaults_to_all(board_server, page):
+    days = window(10)
+    cookies = add_cook(board_server, "Board Cookies", days[0], meal="snack", servings=12)
+    open_board(page, board_server, days[0])
+
+    finger_drag(page, pill(page, cookies["id"]), page.locator('[data-drop="freezer"]'))
+
+    bubble = page.locator("#db-bubble")
+    expect(bubble.locator(".is-default")).to_have_text("All · 11")
+    expect(bubble.get_by_role("button", name="Half · 5")).to_be_visible()
+    expect(bubble.get_by_text("1 a day")).to_have_count(0)
+    bubble.get_by_role("button", name="Cancel").click()
+    expect(bubble).to_have_count(0)
+    assert ("freezer", None, None) not in placements(board_server, cookies["id"])
+
+
+@covers("/meal-planner", "/api/day-board", "/api/day-board/move")
+def test_food_from_before_today_waits_in_the_on_hand_row(board_server, page):
+    days = window(11)
+    earlier = (date.fromisoformat(days[0]) - timedelta(days=2)).isoformat()
+    stew = add_cook(board_server, "Board Stew", earlier)
+    open_board(page, board_server, days[0])
+
+    on_hand = page.locator(".db-onhand")
+    expect(on_hand).to_contain_text("Board Stew")
+    expect(pill(page, stew["id"])).to_have_text("+5 left")
+
+    finger_drag(page, pill(page, stew["id"]), row(page, days[1]))
+    page.locator("#db-bubble").get_by_role("button", name="1", exact=True).click()
+
+    expect(tile(page, stew["id"], days[1])).to_be_visible()
+    expect(page.locator(".db-onhand")).to_have_count(0)     # its pill moved to the tile
+    expect(pill(page, stew["id"])).to_have_text("+4 left")
