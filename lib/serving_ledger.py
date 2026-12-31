@@ -445,7 +445,8 @@ def move_servings(placement_id: int, count: float, destination: str,
         conn.close()
 
 
-def move_cook(cook_id: int, date: str, meal: str) -> dict:
+def move_cook(cook_id: int, date: str, meal: str, *,
+              allow_week_change: bool = False) -> dict:
     """Re-anchor a cook to another slot, taking its home servings with it.
 
     The card and the servings eaten *at* it move together; slot placements in
@@ -455,12 +456,17 @@ def move_cook(cook_id: int, date: str, meal: str) -> dict:
 
     Total placed is conserved, so no capacity check is needed — the same
     reasoning ``move_servings`` records.
+
+    ``allow_week_change`` lets the date fall in another ISO week and rewrites
+    ``cooks.week`` to match. Only the day board passes it: the grid shows one
+    week, so there a cross-week date is still a caller's mistake.
     """
     _validate_placement("slot", date, meal)
     conn = inventory_db.connect()
     try:
         with _write_txn(conn):
-            _move_cook_in_txn(conn, cook_id, date, meal)
+            _move_cook_in_txn(conn, cook_id, date, meal,
+                              allow_week_change=allow_week_change)
     finally:
         conn.close()
     return get_cook(cook_id)
@@ -482,7 +488,8 @@ def schedules_for_week(week: str, *, conn=None) -> list[dict]:
             conn.close()
 
 
-def _move_cook_in_txn(conn, cook_id: int, date: str, meal: str) -> None:
+def _move_cook_in_txn(conn, cook_id: int, date: str, meal: str, *,
+                      allow_week_change: bool = False) -> None:
     """Re-anchor one cook. Caller owns validation and the transaction.
 
     Extracted so ``move_bundle`` moves its members through the same rules in one
@@ -497,7 +504,8 @@ def _move_cook_in_txn(conn, cook_id: int, date: str, meal: str) -> None:
     # than half-apply: the grid shows one week, so a drag cannot produce this,
     # but the endpoint is public.
     year, week_no, _ = _date.fromisoformat(date).isocalendar()
-    if f"{year}-W{week_no:02d}" != row["week"]:
+    new_week = f"{year}-W{week_no:02d}"
+    if new_week != row["week"] and not allow_week_change:
         raise ValueError(
             f"date {date} falls outside the cook's week {row['week']}")
 
@@ -505,8 +513,8 @@ def _move_cook_in_txn(conn, cook_id: int, date: str, meal: str) -> None:
     if (old_date, old_meal) == (date, meal):
         return
     conn.execute("DELETE FROM cook_schedule WHERE cook_id = ?", (cook_id,))
-    conn.execute("UPDATE cooks SET date = ?, meal = ? WHERE id = ?",
-                 (date, meal, cook_id))
+    conn.execute("UPDATE cooks SET date = ?, meal = ?, week = ? WHERE id = ?",
+                 (date, meal, new_week, cook_id))
     # `IS` rather than `=` so a NULL old anchor matches nothing instead of
     # everything — an unscheduled cook has no home servings to bring along.
     movers = conn.execute(

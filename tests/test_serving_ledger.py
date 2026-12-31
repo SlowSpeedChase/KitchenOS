@@ -575,6 +575,32 @@ def test_move_cook_rejects_a_date_outside_the_cooks_week(tmp_db):
         sl.move_cook(cook["id"], "2026-07-20", "dinner")   # 2026-W30
 
 
+def test_move_cook_across_weeks_updates_the_week_when_allowed(tmp_db):
+    cook = _mk_cook()                       # W28, Tue Jul 7 dinner, 1 serving at the anchor
+    sl.add_placement(cook["id"], "slot", 1.0, date="2026-07-09", meal="lunch")
+
+    moved = sl.move_cook(cook["id"], "2026-07-14", "dinner", allow_week_change=True)
+
+    assert (moved["week"], moved["date"], moved["meal"]) == \
+        ("2026-W29", "2026-07-14", "dinner")
+    slots = {(p["date"], p["meal"]): p["count"] for p in moved["placements"]}
+    assert slots == {("2026-07-14", "dinner"): 1.0,    # the home serving came along
+                     ("2026-07-09", "lunch"): 1.0}     # the leftover stayed behind
+    assert sl.cooks_for_week("2026-W28") == []
+    assert [c["id"] for c in sl.cooks_for_week("2026-W29")] == [cook["id"]]
+    # The serving left in W28 is now another week's leftover there.
+    left = sl.planned_meals_for_week("2026-W28")
+    assert [(r["date"], r["meal"], r["anchor"]) for r in left] == \
+        [("2026-07-09", "lunch", False)]
+
+
+def test_move_cook_across_weeks_is_still_refused_by_default(tmp_db):
+    cook = _mk_cook()
+    with pytest.raises(ValueError, match="outside the cook's week"):
+        sl.move_cook(cook["id"], "2026-07-14", "dinner")
+    assert sl.get_cook(cook["id"])["week"] == "2026-W28"
+
+
 def test_move_cook_rejects_an_unknown_cook(tmp_db):
     with pytest.raises(ValueError):
         sl.move_cook(9999, "2026-07-09", "dinner")
