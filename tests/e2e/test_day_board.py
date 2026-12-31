@@ -338,3 +338,51 @@ def test_cancel_disarms_add_meal(board_server, page):
     page.click("#db-banner-cancel")
     row(page, days[1]).click()
     expect(page.locator(f'.db-row[data-date="{days[1]}"] .db-tile')).to_have_count(0)
+
+
+SIZES = [
+    (IPAD_LANDSCAPE, "air-11-landscape"),
+    (IPAD_PORTRAIT, "air-11-portrait"),
+    ({"width": 768, "height": 1024}, "mini-portrait"),
+    ({"width": 1024, "height": 768}, "mini-landscape"),
+]
+
+SMALL_JS = """
+() => [...document.querySelectorAll('#board button, #board a, #board .db-zone')].filter(node => {
+  if (!node.checkVisibility({checkVisibilityCSS: true})) return false;
+  const box = node.getBoundingClientRect();
+  return box.width > 0 && box.height > 0 && Math.min(box.width, box.height) < 44;
+}).map(node => (node.id || node.className) + ' ' +
+              Math.round(node.getBoundingClientRect().width) + 'x' +
+              Math.round(node.getBoundingClientRect().height))
+"""
+
+
+@covers("/meal-planner", "/api/day-board")
+@pytest.mark.parametrize("viewport", [size for size, _ in SIZES],
+                         ids=[name for _, name in SIZES])
+def test_a_full_board_fits_the_screen_and_the_finger(board_server, page, viewport):
+    # One window for all four sizes: add the cooks once.
+    days = window(17)
+    existing = page.request.get(board_server.url(f"/api/day-board?start={days[0]}")).json()
+    if not any(day["tiles"] for day in existing["days"]):
+        for index, recipe in enumerate(
+                ["Board Chili", "Board Stew", "Board Tacos", "Board Oats"]):
+            add_cook(board_server, recipe, days[index % 3])
+        add_cook(board_server, "Board Cookies", days[0], meal="snack", servings=12)
+    open_board(page, board_server, days[0], viewport)
+
+    sideways = page.evaluate(
+        "() => document.documentElement.scrollWidth - window.innerWidth")
+    assert sideways <= 0, f"the page scrolls sideways by {sideways}px"
+    assert page.evaluate(SMALL_JS) == []
+    for zone in ("later", "freezer", "bin"):
+        expect(page.locator(f'[data-drop="{zone}"]')).to_be_in_viewport()
+
+
+@covers("/meal-planner")
+def test_the_grid_links_to_the_board(live_server, page):
+    page.goto(live_server.url("/meal-planner"), wait_until="domcontentloaded")
+    link = page.locator("#board-link")
+    expect(link).to_be_visible()
+    assert link.get_attribute("href") == "/meal-planner?view=board"
