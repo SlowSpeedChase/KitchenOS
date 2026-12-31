@@ -21,6 +21,10 @@ WEEK_NUM_RE = re.compile(r"\bWeek\s+\d\d?\b")
 def _open_planner(page, live_server):
     page.goto(live_server.url("/meal-planner"), wait_until="domcontentloaded")
     page.wait_for_selector(".recipe-card")
+    # The planner starts its Use It Up fetch last, after the cards are up. A test
+    # that opens the planner again before it lands aborts it, which logs
+    # "use-it-up load failed" and fails page_errors.
+    page.wait_for_load_state("networkidle")
 
 
 def _eligible_recipe(page):
