@@ -95,7 +95,7 @@ def _section(build: Callable[[], list]) -> list:
 
 def _picks(day: date) -> dict[str, list[tuple[str, str]]]:
     """Section -> [(recipe, caption)], chosen here because Obsidian cannot."""
-    from lib import serving_ledger
+    from lib import dislike_guard, serving_ledger
     from lib.meal_suggester import exclude_disliked
     from lib.recipe_parser import parse_recipe_file
 
@@ -108,6 +108,16 @@ def _picks(day: date) -> dict[str, list[tuple[str, str]]]:
         text = (paths.recipes_dir() / f"{name}.md").read_text(encoding="utf-8")
         return parse_recipe_file(text)["frontmatter"]
 
+    items = {r["name"]: r.get("ingredient_items") or [] for r in library}
+
+    def noted(picks):
+        """Name any mild dislike in the caption: it may be suggested, never silently."""
+        out = []
+        for name, caption in picks:
+            found = dislike_guard.mild_hits(items[name])
+            out.append((name, f"{caption} · has {', '.join(found)}" if found else caption))
+        return out
+
     def quick():
         out = []
         for r in meals:
@@ -118,7 +128,7 @@ def _picks(day: date) -> dict[str, list[tuple[str, str]]]:
                                      fm.get("cook_time"))
             if minutes and minutes <= QUICK_MINUTES:
                 out.append((r["name"], f"{minutes} min"))
-        return _todays(out, day, "quick")
+        return noted(_todays(out, day, "quick"))
 
     def season():
         now = [(r["name"],) for r in meals if day.month in (r["peak_months"] or [])]
@@ -127,12 +137,12 @@ def _picks(day: date) -> dict[str, list[tuple[str, str]]]:
             produce = [p for p in (frontmatter(name).get("seasonal_ingredients") or [])
                        if calculate_season_score([p], day.month)]
             out.append((name, ", ".join(produce[:2]).capitalize() or "In season"))
-        return out
+        return noted(out)
 
     def cook():
         result = cook_now.generate(recipe_index=liked, limit=PER_SECTION)
-        return [(r["recipe"], f"{round(r['coverage'] * 100)}% on hand")
-                for r in result["recipes"] if r["have"]]
+        return noted((r["recipe"], f"{round(r['coverage'] * 100)}% on hand")
+                     for r in result["recipes"] if r["have"])
 
     def freezer():
         counts: dict[str, float] = {}

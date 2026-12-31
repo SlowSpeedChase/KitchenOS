@@ -183,5 +183,23 @@ def test_dislikes_tolerates_rewording_and_parentheses():
     assert p.dislikes() == ["bell pepper", "pepperoncini", "peperoncini"]
 
 
+def test_a_mild_dislike_is_still_a_dislike_but_not_a_hard_one():
+    # Listed on both lines: warned about everywhere, filtered nowhere.
+    p = _profile(
+        "- **Dislike:** Bell pepper and pepperoncini (peperoncini). Exclude pepperoncini.\n"
+        "- **Mild dislike:** Bell peppers. Fine to suggest; mention it.\n")
+    assert p.dislikes() == ["bell pepper", "pepperoncini", "peperoncini"]
+    assert p.mild_dislikes() == ["bell pepper"]
+
+
+def test_a_food_only_on_the_mild_line_still_warns():
+    p = _profile("- **Mild dislikes:** Bell pepper.\n")
+    assert p.dislikes() == ["bell pepper"] == p.mild_dislikes()
+
+
+def test_no_mild_line_means_every_dislike_is_hard():
+    assert _profile("- **Dislike:** Bell pepper.\n").mild_dislikes() == []
+
+
 def test_dislikes_empty_when_no_bullet():
     assert _profile("## Vegetables built into meals\n\n- Eat more.\n").dislikes() == []

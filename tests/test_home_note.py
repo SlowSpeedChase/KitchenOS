@@ -134,6 +134,20 @@ def test_disliked_food_is_never_suggested(vault, monkeypatch):
         assert _names(_view(vault, name)) == ["Good"], name
 
 
+def test_a_mild_dislike_is_shown_with_a_note(vault):
+    (vault / "My Meal System.md").write_text(
+        "- **Dislike:** Bell pepper and pepperoncini.\n- **Mild dislike:** Bell pepper.\n")
+    vault.add("Fajitas", items="bell pepper")
+    vault.add("Dilly", items="pepperoncini")
+    _stock("bell pepper", "pepperoncini")
+    hn.write(DAY)
+    formulas = _base(vault)["formulas"]
+    for name in ("Quick", "In Season", "Cook Now"):
+        assert _names(_view(vault, name)) == ["Fajitas"], name
+    captions = " ".join(str(v) for v in formulas.values())
+    assert captions.count("has bell pepper") == 3
+
+
 def test_links_point_at_views_that_exist(vault):
     for i in range(6):
         vault.add(f"Dish {i}")

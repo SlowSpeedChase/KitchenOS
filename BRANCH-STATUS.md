@@ -1,17 +1,18 @@
-# Branch Status: obsidian-planning
+# Branch Status: mild-dislikes
 
-**Created:** 2026-12-16
-**Design Doc:** docs/superpowers/specs/2026-12-15-obsidian-parity-design.md (slice 3)
-**Plan:** docs/superpowers/plans/2026-12-16-obsidian-planning.md
-**Current Stage:** shipping
+**Created:** 2026-12-30
+**Design Doc:** none (small change; the behavior is described in CLAUDE.md and docs/API.md)
+**Current Stage:** review
 
 ## Done
 
-- [x] Planner photos load when seen, one-tap page, Plan it button, Plan note, note repair
-- [x] Run on a copy of the real vault: 489 recipes get one button, none parse differently
+- [x] `**Mild dislike:**` line in the profile note: suggested with a note, still warned about
+- [x] Planner suggestions and Home captions name the food
+- [x] Full test suite passes
+- [x] Run on a copy of the real vault: 13 more recipes can be suggested, pepperoncini still left out
 
 ## Left
 
-- [x] Ship check passed on 648c569
-- [x] Embedded planner confirmed on the real iPad
-- [ ] Go live: merge, deploy, then add the buttons to the live recipes
+- [x] Planner message seen in the running app and Home captions built, both on copied data
+- [ ] Ship check on the final commit
+- [ ] Go live: merge, then deploy

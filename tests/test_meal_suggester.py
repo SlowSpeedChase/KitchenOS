@@ -904,3 +904,58 @@ class TestDislikeExclusion:
             result = suggest_meal(recipes_dir=recipes_dir, planned_meals=planned,
                                   day="Tuesday", meal="dinner", at_risk=[])
             assert result is not None and result["name"] == "Chicken Gyros"
+
+    MILD_NOTE = ("- **Dislike:** Bell pepper and pepperoncini.\n"
+                 "- **Mild dislike:** Bell pepper. Fine to suggest.\n")
+
+    def test_only_hard_dislikes_leave_the_pool(self, tmp_vault):
+        from lib.meal_suggester import exclude_disliked
+        (tmp_vault / "My Meal System.md").write_text(self.MILD_NOTE)
+        recipes = [
+            {"name": "Fajitas", "ingredient_items": ["steak", "bell pepper"]},
+            {"name": "Dilly Salad", "ingredient_items": ["olives", "pepperoncini"]},
+            {"name": "Both", "ingredient_items": ["bell pepper", "pepperoncini"]},
+        ]
+        assert [r["name"] for r in exclude_disliked(recipes)] == ["Fajitas"]
+
+    def _suggest(self, tmp_vault, recipes, planned):
+        from lib.meal_suggester import suggest_meal
+        (tmp_vault / "My Meal System.md").write_text(self.MILD_NOTE)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            recipes_dir = TestSuggestMeal()._make_recipes_dir(tmpdir, recipes)
+            return suggest_meal(recipes_dir=recipes_dir, planned_meals=planned,
+                                day="Tuesday", meal="dinner", at_risk=[])
+
+    PLANNED = [{"day": "Monday", "meal": "dinner", "name": "Shawarma",
+                "ingredients": ["chicken", "yogurt", "pita"]}]
+
+    @patch("lib.meal_suggester.anthropic_client", None)
+    def test_a_mild_dislike_is_suggested_with_a_note(self, tmp_vault):
+        result = self._suggest(
+            tmp_vault, {"Pepper Chicken": ["chicken", "yogurt", "pita", "red bell pepper"]},
+            self.PLANNED)
+        assert result["name"] == "Pepper Chicken"
+        assert result["mild_dislikes"] == ["bell pepper"]
+        assert result["reason"].endswith("Heads up: contains bell pepper.")
+
+    @patch("lib.meal_suggester.anthropic_client", None)
+    def test_a_clean_suggestion_has_no_note(self, tmp_vault):
+        result = self._suggest(
+            tmp_vault, {"Chicken Gyros": ["chicken", "yogurt", "pita"]}, self.PLANNED)
+        assert result["mild_dislikes"] == []
+        assert "Heads up" not in result["reason"]
+
+    def test_claude_picks_get_the_note_too(self, tmp_vault):
+        # An empty week never ranks the pool, so the recipe is looked up by name.
+        pick = {"name": "Fajitas", "reason": "Good start.", "is_new_idea": False,
+                "new_ingredients_needed": []}
+        with patch("lib.meal_suggester.suggest_for_empty_week", return_value=pick):
+            result = self._suggest(tmp_vault, {"Fajitas": ["steak", "bell pepper"]}, [])
+        assert result["reason"] == "Good start. Heads up: contains bell pepper."
+
+    def test_a_new_idea_is_checked_by_the_ingredients_it_needs(self, tmp_vault):
+        pick = {"name": "Stir Fry", "reason": "Quick", "is_new_idea": True,
+                "new_ingredients_needed": ["green bell pepper"]}
+        with patch("lib.meal_suggester.suggest_for_empty_week", return_value=pick):
+            result = self._suggest(tmp_vault, {"Rice": ["rice"]}, [])
+        assert result["reason"] == "Quick. Heads up: contains bell pepper."
