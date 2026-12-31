@@ -298,11 +298,22 @@
 
   function onRowsClick(e) {
     if (state.justDragged || state.busy) return;
+    if (state.armed) {
+      const day = e.target.closest('[data-drop="day"]');
+      if (!day) return;
+      const run = state.armed.run;
+      disarm();
+      run(day.dataset.date);
+      return;
+    }
     const freeze = e.target.closest('[data-freeze]');
     if (freeze) {
       const cook = state.board.cooks[freeze.dataset.freeze];
       move({kind: 'pile', cook_id: cook.id}, {kind: 'freezer'}, cook.left);
+      return;
     }
+    const node = e.target.closest('[data-kind]');
+    if (node) openSheet(sourceOf(node));
   }
 
   // Pointer Events, no library. A press that travels 6 px is a drag; less is a tap.
@@ -362,10 +373,142 @@
   }
 
   // ---------- sheets ----------
+  function arm(label, run) {
+    state.armed = {run};
+    $('db-banner-text').textContent = label;
+    $('db-banner').hidden = false;
+    document.body.classList.add('db-armed');
+  }
+  function disarm() {
+    state.armed = null;
+    $('db-banner').hidden = true;
+    document.body.classList.remove('db-armed');
+  }
+
+  // Actions on the meal itself, through the routes the grid already uses.
+  async function cookCall(method, cook, data, done) {
+    if (state.busy) return;
+    setBusy(true);
+    try {
+      await send(method, '/api/cooks/' + cook.id, data);
+      state.undo = null;
+      await load(state.board.start);
+      say(done);
+    } catch (err) {
+      say(err instanceof TypeError ? "Couldn't save. Nothing changed." : err.message, true);
+    } finally {
+      setBusy(false);
+    }
+  }
+  function rescale(cook, delta) {
+    const scale = Math.min(4, Math.max(0.5, Math.round((cook.scale + delta) * 2) / 2));
+    if (scale === cook.scale) return;
+    cookCall('PATCH', cook,
+             {scale, servings_produced: cook.servings_produced / cook.scale * scale},
+             `${cook.recipe} is now a ${fmt(scale)}× batch`);
+  }
+  function markCooked(cook) {
+    cookCall('PATCH', cook, {cooked_at: new Date().toISOString()},
+             `Marked ${cook.recipe} cooked`);
+  }
+  function removeCook(cook) {
+    const all = fmt(cook.servings_produced);
+    if (!confirm(`Delete ${cook.recipe} and all ${all} of its servings?`)) return;
+    cookCall('DELETE', cook, null, `Deleted ${cook.recipe}`);
+  }
+
+  function openSheet(source) {
+    const b = state.board;
+    const cook = b.cooks[source.cook_id];
+    const sheet = $('db-sheet');
+    sheet.replaceChildren();
+    const then = fn => () => { sheet.close(); fn(); };
+    const centre = {x: innerWidth / 2, y: innerHeight / 2};
+
+    sheet.append(el('h2', {text: cook.recipe}));
+    sheet.append(el('p', {class: 'db-sub', text: source.kind === 'tile'
+      ? `${short(source.date)} · ${source.meal}` +
+        (source.count > 1 ? ` · ×${fmt(source.count)}` : '')
+      : `${fmt(source.left)} not on a day yet`}));
+
+    sheet.append(el('h3', {text: 'Move to…'}));
+    const moves = el('div', {class: 'db-choices'});
+    for (const day of b.days) {
+      if (source.kind === 'tile' && day.date === source.date) continue;
+      moves.append(choice(day.date === b.today ? 'Today' : short(day.date),
+        then(() => place(source, {zone: 'day', date: day.date}, centre))));
+    }
+    moves.append(choice('Later (next week)', then(() => place(source, {zone: 'later'}, centre))));
+    moves.append(choice('Freezer', then(() => place(source, {zone: 'freezer'}, centre))));
+    moves.append(choice('Bin', then(() => place(source, {zone: 'bin'}, centre))));
+    if (source.kind === 'tile' && source.count > 0) {
+      moves.append(choice('Take off this day', then(() => place(source, {zone: 'pile'}, centre))));
+    }
+    sheet.append(moves);
+
+    if (source.kind === 'tile') {
+      sheet.append(el('h3', {text: 'Meal'}));
+      const meals = el('div', {class: 'db-choices'});
+      for (const meal of MEALS) {
+        const button = choice(meal, then(() =>
+          move(source, {kind: 'day', date: source.date, meal})));
+        button.setAttribute('aria-pressed', String(meal === source.meal));
+        button.disabled = meal === source.meal;
+        meals.append(button);
+      }
+      sheet.append(meals);
+    }
+
+    sheet.append(el('h3', {text: 'This meal'}));
+    const more = el('div', {class: 'db-choices'});
+    more.append(choice('Batch −', then(() => rescale(cook, -0.5))));
+    more.append(el('span', {text: fmt(cook.scale) + '×'}));
+    more.append(choice('Batch +', then(() => rescale(cook, 0.5))));
+    if (!cook.cooked_at) {
+      more.append(choice('Mark cooked (uses up ingredients)', then(() => markCooked(cook))));
+    }
+    more.append(el('a', {class: 'db-btn', text: 'Open recipe',
+                         href: '/recipe/' + encodeURIComponent(cook.recipe)}));
+    const remove = choice('Delete meal', then(() => removeCook(cook)));
+    remove.classList.add('db-danger');
+    more.append(remove);
+    sheet.append(more);
+
+    sheet.append(el('div', {class: 'db-sheet-foot'}, choice('Close', () => sheet.close())));
+    sheet.showModal();
+  }
+
+  function openFreezer() {
+    const sheet = $('db-sheet');
+    sheet.replaceChildren();
+    sheet.append(el('h2', {text: 'Freezer'}));
+    const items = state.board.freezer.items;
+    if (!items.length) {
+      sheet.append(el('p', {class: 'db-sub',
+                            text: 'Nothing frozen yet. Drag food here to freeze it.'}));
+    }
+    for (const item of items) {
+      const line = el('div', {class: 'db-choices'});
+      line.append(el('span', {class: 'db-name', text: `${item.recipe} ×${fmt(item.count)}`}));
+      line.append(choice('Put on a day', () => {
+        sheet.close();
+        arm(`Tap a day for ${item.recipe}`, date => move(
+          {kind: 'freezer', cook_id: item.cook_id}, {kind: 'day', date},
+          Math.min(1, item.count)));
+      }));
+      sheet.append(line);
+    }
+    sheet.append(el('div', {class: 'db-sheet-foot'}, choice('Close', () => sheet.close())));
+    sheet.showModal();
+  }
 
   // ---------- add meal ----------
 
   // ---------- wiring ----------
+  $('db-freezer').addEventListener('click', () => {
+    if (!state.justDragged && !state.busy && state.board) openFreezer();
+  });
+  $('db-banner-cancel').addEventListener('click', disarm);
   $('db-rows').addEventListener('click', onRowsClick);
   document.addEventListener('pointerdown', onDown);
   document.addEventListener('pointermove', onMove, {passive: false});

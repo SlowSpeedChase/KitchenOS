@@ -213,3 +213,91 @@ def test_food_from_before_today_waits_in_the_on_hand_row(board_server, page):
     expect(tile(page, stew["id"], days[1])).to_be_visible()
     expect(page.locator(".db-onhand")).to_have_count(0)     # its pill moved to the tile
     expect(pill(page, stew["id"])).to_have_text("+4 left")
+
+
+def _sheet(page):
+    return page.locator("#db-sheet")
+
+
+@covers("/meal-planner", "/api/day-board/move")
+def test_everything_a_drag_does_can_be_done_by_tapping(board_server, page, page_errors):
+    days = window(12)
+    chili = add_cook(board_server, "Board Chili", days[1])
+    open_board(page, board_server, days[0], IPAD_PORTRAIT)
+    frozen = freezer_count(page)
+
+    # Tile to another day.
+    tile(page, chili["id"], days[1]).click()
+    expect(_sheet(page)).to_contain_text("Board Chili")
+    _sheet(page).get_by_role("button", name="Later (next week)").click()
+    expect(tile(page, chili["id"], days[1])).to_have_count(0)
+    page.click("#db-undo")
+    expect(tile(page, chili["id"], days[1])).to_be_visible()
+
+    # Change its meal.
+    tile(page, chili["id"], days[1]).click()
+    _sheet(page).get_by_role("button", name="lunch", exact=True).click()
+    expect(tile(page, chili["id"], days[1])).to_contain_text("lunch")
+    assert cook_row(board_server, chili["id"])[2] == "lunch"
+
+    # A pill to the Freezer, by tapping.
+    pill(page, chili["id"]).click()
+    _sheet(page).get_by_role("button", name="Freezer", exact=True).click()
+    page.locator("#db-bubble .is-default").click()
+    expect(page.locator("#db-freezer-count")).to_have_text(f"{frozen + 5:g}")
+
+    # Take the tile off its day: the food goes back to the pill.
+    tile(page, chili["id"], days[1]).click()
+    _sheet(page).get_by_role("button", name="Take off this day").click()
+    expect(pill(page, chili["id"])).to_have_text("+1 left")
+    assert page_errors == []
+
+
+@covers("/meal-planner", "/api/cooks/<int:cook_id>")
+def test_the_sheet_changes_the_batch_marks_cooked_and_deletes(board_server, page):
+    days = window(13)
+    stew = add_cook(board_server, "Board Stew", days[2])
+    open_board(page, board_server, days[0])
+
+    tile(page, stew["id"], days[2]).click()
+    _sheet(page).get_by_role("button", name="Batch +").click()
+    expect(page.locator("#db-status-text")).to_contain_text("1.5×")
+    expect(pill(page, stew["id"])).to_have_text("+8 left")
+    assert cook_row(board_server, stew["id"])[4] == 1.5
+
+    tile(page, stew["id"], days[2]).click()
+    _sheet(page).get_by_role("button", name="Mark cooked").click()
+    expect(tile(page, stew["id"], days[2])).to_have_class(re.compile("is-cooked"))
+    assert cook_row(board_server, stew["id"])[3]
+
+    # A cooked meal's cook day is fixed: dragging it moves only the serving.
+    finger_drag(page, tile(page, stew["id"], days[2]), row(page, days[4]))
+    expect(tile(page, stew["id"], days[4])).to_be_visible()
+    assert cook_row(board_server, stew["id"])[1] == days[2]
+
+    page.once("dialog", lambda dialog: dialog.accept())
+    tile(page, stew["id"], days[4]).click()
+    _sheet(page).get_by_role("button", name="Delete meal").click()
+    expect(page.locator(f'.db-tile[data-cook="{stew["id"]}"]')).to_have_count(0)
+    assert cook_row(board_server, stew["id"]) is None
+
+
+@covers("/meal-planner", "/api/day-board/move")
+def test_a_frozen_serving_goes_back_on_a_day(board_server, page):
+    days = window(14)
+    # Tacos, because no other test freezes them: the Freezer list is shared.
+    tacos = add_cook(board_server, "Board Tacos", days[0])
+    open_board(page, board_server, days[0])
+    page.click(f'[data-freeze="{tacos["id"]}"]')
+    expect(pill(page, tacos["id"])).to_have_count(0)
+
+    page.click("#db-freezer")
+    line = _sheet(page).locator(".db-choices", has_text="Board Tacos")
+    line.get_by_role("button", name="Put on a day").click()
+    expect(page.locator("#db-banner")).to_contain_text("Tap a day for Board Tacos")
+    row(page, days[3]).click()
+
+    expect(tile(page, tacos["id"], days[3])).to_be_visible()
+    expect(page.locator("#db-banner")).to_be_hidden()
+    saved = placements(board_server, tacos["id"])
+    assert (saved[("slot", days[3], "dinner")], saved[("freezer", None, None)]) == (1.0, 4.0)
