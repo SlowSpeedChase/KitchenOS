@@ -301,6 +301,19 @@ def unimported_meals(week: str) -> list[dict]:
             for d, m, e, first in _legacy_entries(week)]
 
 
+def markdown_meals(week: str) -> list[dict]:
+    """The meals a week's plan file holds that the ledger does not.
+
+    Empty for a week with cooks of its own: there the file is a generated
+    mirror, and reading it back would show every meal twice. Read only.
+    """
+    if day_summary.has_own_cooks(week):
+        return []
+    return [{"date": d, "meal": m, "name": e.name, "kind": e.kind,
+             "servings": float(e.servings)}
+            for d, m, e, _first in _legacy_entries(week)]
+
+
 def import_legacy_week(week: str, skipped: list | None = None) -> list[int]:
     """One-time conversion of a hand-edited week's Markdown to ledger cooks.
 

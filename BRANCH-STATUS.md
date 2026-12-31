@@ -1,18 +1,17 @@
-# Branch Status: mild-dislikes
+# Branch Status: feat/day-board
 
 **Created:** 2026-12-30
-**Design Doc:** none (small change; the behavior is described in CLAUDE.md and docs/API.md)
+**Design Doc:** docs/superpowers/specs/2026-12-30-day-board-design.md (slices 1 and 2)
+**Plan:** docs/superpowers/plans/2026-12-30-day-board.md
 **Current Stage:** review
 
 ## Done
 
-- [x] `**Mild dislike:**` line in the profile note: suggested with a note, still warned about
-- [x] Planner suggestions and Home captions name the food
-- [x] Full test suite passes
-- [x] Run on a copy of the real vault: 13 more recipes can be suggested, pepperoncini still left out
+- [x] All ten plan tasks
+- [x] Unit and browser suites pass, rebased on main
+- [x] Tried on the real iPad with a copy of the real plan
 
 ## Left
 
-- [x] Planner message seen in the running app and Home captions built, both on copied data
-- [ ] Ship check on the final commit
-- [ ] Go live: merge, then deploy
+- [ ] Go live: merge, ship check, deploy
+- [ ] Slice 3 (board as the default at `/meal-planner`) gets its own plan

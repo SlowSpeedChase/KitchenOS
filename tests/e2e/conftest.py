@@ -442,3 +442,38 @@ def totals_server(tmp_path_factory) -> LiveServer:
         yield LiveServer(base_url, vault, db, log)
     finally:
         _stop(proc)
+
+
+#: The day board's kitchen: five recipes, no cooks. Each test adds its own cooks
+#: in a window of its own (tests/e2e/_board.py), so tests cannot collide.
+BOARD_RECIPES = {
+    "Board Chili": "main", "Board Stew": "main", "Board Tacos": "main",
+    "Board Cookies": "dessert", "Board Oats": "breakfast",
+}
+
+
+def _board_recipe(name: str, dish_type: str) -> str:
+    return (
+        f"---\ntitle: {name}\nservings: 6\ndish_type: {dish_type}\n---\n"
+        f"# {name}\n\n## Ingredients\n\n| Amount | Unit | Ingredient |\n|---|---|---|\n"
+        "| 1 | cup | board beans |\n\n## Instructions\n\n1. Cook it.\n")
+
+
+@pytest.fixture(scope="module")
+def board_server(tmp_path_factory) -> LiveServer:
+    """A kitchen of its own for the day board, clock pinned to WINDOW_TODAY."""
+    root = tmp_path_factory.mktemp("kitchenos-board-e2e")
+    vault = root / "KitchenOS"
+    for folder in ("Recipes", "Meal Plans", "Meals", "Shopping Lists"):
+        (vault / folder).mkdir(parents=True)
+    for name, dish_type in BOARD_RECIPES.items():
+        (vault / "Recipes" / f"{name}.md").write_text(_board_recipe(name, dish_type))
+    storage = root / "storage_locations.json"
+    shutil.copy2(REPO / "config" / "storage_locations.json", storage)
+    db = root / "kitchenos.db"
+    log = root / "server.log"
+    proc, base_url = _boot_pinned(vault, db, storage, log)
+    try:
+        yield LiveServer(base_url, vault, db, log)
+    finally:
+        _stop(proc)

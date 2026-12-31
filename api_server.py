@@ -2581,6 +2581,60 @@ def _sync_cook_history(*recipes):
         print(f"Warning: On Track regen failed: {e}", file=sys.stderr)
 
 
+@app.route('/api/day-board', methods=['GET'])
+@require_token
+@_ledger_error
+def api_day_board():
+    """The day board's read model: seven day rows from ``?start=``."""
+    from lib import day_board
+    start, error = _window_start_or_error(request.args.get('start'), json_errors=True)
+    if error:
+        return error
+    return jsonify(day_board.board(start, _resolve_recipes_dir()))
+
+
+@app.route('/api/day-board/move', methods=['POST'])
+@require_token
+@_ledger_error
+def api_day_board_move():
+    """One board gesture: a tile, a pile or a frozen serving goes somewhere.
+
+    Every drag, pill, Freeze button and "Move to…" choice is this call, so each
+    is undone the same way: the move is logged to ``command_log`` with a
+    before/after snapshot, and Undo is ``POST /api/command/<id>/undo``.
+    Replies with the fresh board, so the page keeps no state of its own.
+    """
+    from lib import day_board, serving_ledger
+    from lib.command import log as command_log
+
+    data = request.get_json(force=True, silent=True) or {}
+    source, target = data.get('source') or {}, data.get('target') or {}
+    start, error = _window_start_or_error(data.get('start'), json_errors=True)
+    if error:
+        return error
+    try:
+        cook = serving_ledger.get_cook(int(source.get('cook_id') or 0))
+    except (TypeError, ValueError):
+        cook = None
+    if cook is None:
+        return jsonify({"error": "cook not found"}), 404
+
+    # No wipe: every week this move can change is cleared before the mutation.
+    weeks = day_board.weeks_touched(cook, day_board.target_dates(target))
+    _import_legacy_if_first_write(*weeks)
+    result = day_board.move(source, target, data.get('count'))
+    _regen_weeks(*result["weeks"])
+    _sync_cook_history(result["recipe"])
+
+    command_id = command_log.create(result["label"], {"screen": "board"})
+    command_log.update(command_id, status="done", undo=result["undo"],
+                       response={"status": "done", "lines": [result["label"]]})
+
+    payload = day_board.board(start, _resolve_recipes_dir())
+    payload["undo"] = {"command_id": command_id, "label": result["label"]}
+    return jsonify(payload)
+
+
 @app.route('/api/week-board/<week>', methods=['GET'])
 @require_token
 @_ledger_error
@@ -4005,9 +4059,42 @@ def add_to_meal_plan():
     return error_page(f"Unknown mode: {mode}"), 400
 
 
+def _board_start() -> str | None:
+    """The day board's first row, or None for today.
+
+    ``?start=`` names it. An old ``?week=`` link opens on today when today is
+    in that week, and on that week's Monday otherwise. Anything unreadable
+    falls back to today rather than an error page.
+    """
+    from lib import window_view
+    from lib.today import today
+
+    raw_start = request.args.get('start')
+    if raw_start:
+        try:
+            return window_view.parse_start(raw_start).isoformat()
+        except ValueError:
+            return None
+    week = _current_week(request.args.get('week')) if request.args.get('week') else None
+    if not week:
+        return None
+    monday = date.fromisocalendar(int(week[:4]), int(week[6:]), 1)
+    if monday <= today() <= monday + timedelta(days=6):
+        return None
+    return monday.isoformat()
+
+
 @app.route('/meal-planner', methods=['GET'])
 def meal_planner():
-    """Serve the interactive meal planner board."""
+    """Serve the planner: the day board for ``?view=board``, else the grid.
+
+    A read-only Siri viewing session always gets the grid page, which is the
+    one that knows how to disable its controls.
+    """
+    if request.args.get('view') == 'board' and not _browser_view_config()['readOnly']:
+        html = _serve_page('day_board.html', [
+            ('/*KO_BOARD*/{"start": null}', json.dumps({"start": _board_start()}))])
+        return html, 200, {'Content-Type': 'text/html'}
     html = _serve_page('meal_planner.html', [('vault=KitchenOS', f'vault={VAULT_NAME}')])
     return html, 200, {'Content-Type': 'text/html'}
 

@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="apple-mobile-web-app-title" content="KitchenOS">
+    <meta name="theme-color" content="#f4ede3" media="(prefers-color-scheme: light)">
+    <meta name="theme-color" content="#0f1116" media="(prefers-color-scheme: dark)">
+    <title>Plan · KitchenOS</title>
+    <link rel="stylesheet" href="/static/tokens.css">
+    <link rel="stylesheet" href="/static/kitchenos.css">
+    <link rel="stylesheet" href="/static/day-board.css">
+</head>
+<body>
+<main class="db" id="board">
+    <header class="db-head">
+        <button class="db-nav" id="db-prev" type="button" aria-label="Previous seven days">‹</button>
+        <h1 id="db-label">Plan</h1>
+        <button class="db-nav" id="db-next" type="button" aria-label="Next seven days">›</button>
+        <button class="db-btn" id="db-today" type="button">Today</button>
+        <span class="db-spacer"></span>
+        <button class="db-btn db-primary" id="db-add" type="button">+ Add meal</button>
+        <a class="db-btn" id="db-grid" href="/meal-planner?view=grid">Grid</a>
+    </header>
+
+    <p class="db-banner" id="db-banner" hidden>
+        <span id="db-banner-text"></span>
+        <button class="db-btn" id="db-banner-cancel" type="button">Cancel</button>
+    </p>
+
+    <p class="db-status" id="db-status" role="status" aria-live="polite">
+        <span id="db-status-text">Drag a meal to another day, to Later, the Freezer or the Bin.</span>
+        <button class="db-btn" id="db-undo" type="button" hidden>Undo</button>
+    </p>
+
+    <div class="db-body">
+        <div class="db-rows" id="db-rows"></div>
+        <aside class="db-rail" aria-label="Drop servings here">
+            <div class="db-zone" data-drop="later">
+                <span class="db-zone-icon" aria-hidden="true">⏭</span>
+                <strong>Later</strong><span>next week</span>
+            </div>
+            <button class="db-zone" data-drop="freezer" id="db-freezer" type="button">
+                <span class="db-zone-icon" aria-hidden="true">🧊</span>
+                <strong>Freezer</strong><span><span id="db-freezer-count">0</span> inside</span>
+            </button>
+            <div class="db-zone" data-drop="bin">
+                <span class="db-zone-icon" aria-hidden="true">🗑</span>
+                <strong>Bin</strong><span>throw away</span>
+            </div>
+        </aside>
+    </div>
+</main>
+
+<dialog class="db-sheet" id="db-sheet"></dialog>
+
+<aside class="db-panel" id="db-panel" aria-label="Add a meal" hidden>
+    <div class="db-panel-head">
+        <strong>Add a meal</strong>
+        <button class="db-btn" id="db-panel-close" type="button">Close</button>
+    </div>
+    <input id="db-search" type="search" placeholder="Search recipes" autocomplete="off">
+    <ul id="db-recipes"></ul>
+</aside>
+
+<script>window.KO_BOARD = /*KO_BOARD*/{"start": null};</script>
+<script>
+    // The tell-it bar asks what is on screen. day-board.js keeps the week current.
+    window.kitchenosContext = () => {
+        const ctx = {screen: 'planner'};
+        if (window.KO_BOARD.week) ctx.week = window.KO_BOARD.week;
+        return ctx;
+    };
+</script>
+<script src="/static/day-board.js" defer></script>
+</body>
+</html>
