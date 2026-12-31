@@ -39,6 +39,7 @@ PROMPT_CONTEXT_MAX_CHARS = 16_000
 # [steady] = keeps blood sugar level.
 _TAG_RE = re.compile(r"\[(\w+)\]")
 _DISLIKE_RE = re.compile(r"^-\s*\*\*Dislikes?\b[^*]*\*\*:?\s*(?P<items>.+)$", re.I)
+_MILD_DISLIKE_RE = re.compile(r"^-\s*\*\*Mild\s+dislikes?\b[^*]*\*\*:?\s*(?P<items>.+)$", re.I)
 _BLOCK_RE = re.compile(r"^-\s*\*\*(?P<category>[^:*]+):?\*\*:?\s*(?P<items>.+)$")
 
 
@@ -72,9 +73,21 @@ class Profile:
         "and"/"or" and parentheses, so "pepperoncini/peperoncini" and
         "pepperoncini (peperoncini)" both yield two spellings.
         """
+        return list(dict.fromkeys(self._foods(_DISLIKE_RE) + self.mild_dislikes()))
+
+    def mild_dislikes(self) -> list[str]:
+        """The dislikes that may still be suggested, with a note.
+
+        From the ``**Mild dislike:**`` bullet, read like the Dislike one. A food
+        on both lines is mild. These stay in :meth:`dislikes`, so every warning
+        still names them; only the suggestion filter lets them through.
+        """
+        return self._foods(_MILD_DISLIKE_RE)
+
+    def _foods(self, bullet: re.Pattern) -> list[str]:
         out: list[str] = []
         for line in self.prose.splitlines():
-            m = _DISLIKE_RE.match(line.strip())
+            m = bullet.match(line.strip())
             if not m:
                 continue
             clause = re.split(r"\.\s|\.$|\s[—–-]\s|:|;", m.group("items").strip())[0]

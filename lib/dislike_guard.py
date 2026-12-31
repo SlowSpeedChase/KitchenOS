@@ -134,6 +134,22 @@ def current_dislikes() -> list[str]:
         return []
 
 
+def current_mild_dislikes() -> list[str]:
+    """The subset of :func:`current_dislikes` that may be suggested with a note."""
+    try:
+        from lib import profile as profile_mod
+        p = profile_mod.load_profile()
+        return p.mild_dislikes() if p else []
+    except Exception:
+        return []
+
+
+def mild_hits(items: Iterable[str]) -> list[str]:
+    """The mild dislikes ``items`` contain, each once: what a suggestion's note names."""
+    return list(dict.fromkeys(
+        h["dislike"] for h in scan_items(items, current_mild_dislikes())))
+
+
 def warning_for(names: Iterable[str], recipes_dir: Optional[Path] = None,
                 dislikes: Optional[list[str]] = None) -> list[dict]:
     """Hits across several recipes, each tagged with its ``recipe``.
