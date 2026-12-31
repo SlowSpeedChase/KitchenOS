@@ -1,5 +1,6 @@
 """Tests for API endpoints."""
 
+from datetime import date, timedelta
 import os
 from unittest.mock import patch
 
@@ -393,7 +394,7 @@ def test_inventory_bulk_freeze_applies_to_all(client):
     for item in body['items']:
         assert item['location'] == 'freezer'
         assert item['category'] == 'frozen'
-        assert item['expires'] is None
+        assert item['expires'] == (date.today() + timedelta(days=180)).isoformat()
     _bulk_cleanup(client, 'BulkFreezeKale', 'freezer')
     _bulk_cleanup(client, 'BulkFreezeRice', 'freezer')
 
