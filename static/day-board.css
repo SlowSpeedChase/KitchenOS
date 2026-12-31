@@ -15,6 +15,7 @@ body { margin: 0; background: var(--bg); color: var(--ink);
     border: 1px solid var(--line); border-radius: var(--radius-box);
     background: var(--surface); color: var(--ink);
     font: inherit; font-size: 16px; text-decoration: none; cursor: pointer; }
+.db-btn[hidden] { display: none; }
 .db-nav { padding: 0; font-size: 24px; }
 .db-primary { background: var(--app-kitchenos); border-color: var(--app-kitchenos);
               color: var(--text-on-accent); font-weight: 650; }

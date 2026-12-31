@@ -2593,6 +2593,48 @@ def api_day_board():
     return jsonify(day_board.board(start, _resolve_recipes_dir()))
 
 
+@app.route('/api/day-board/move', methods=['POST'])
+@require_token
+@_ledger_error
+def api_day_board_move():
+    """One board gesture: a tile, a pile or a frozen serving goes somewhere.
+
+    Every drag, pill, Freeze button and "Move to…" choice is this call, so each
+    is undone the same way: the move is logged to ``command_log`` with a
+    before/after snapshot, and Undo is ``POST /api/command/<id>/undo``.
+    Replies with the fresh board, so the page keeps no state of its own.
+    """
+    from lib import day_board, serving_ledger
+    from lib.command import log as command_log
+
+    data = request.get_json(force=True, silent=True) or {}
+    source, target = data.get('source') or {}, data.get('target') or {}
+    start, error = _window_start_or_error(data.get('start'), json_errors=True)
+    if error:
+        return error
+    try:
+        cook = serving_ledger.get_cook(int(source.get('cook_id') or 0))
+    except (TypeError, ValueError):
+        cook = None
+    if cook is None:
+        return jsonify({"error": "cook not found"}), 404
+
+    # No wipe: every week this move can change is cleared before the mutation.
+    weeks = day_board.weeks_touched(cook, day_board.target_dates(target))
+    _import_legacy_if_first_write(*weeks)
+    result = day_board.move(source, target, data.get('count'))
+    _regen_weeks(*result["weeks"])
+    _sync_cook_history(result["recipe"])
+
+    command_id = command_log.create(result["label"], {"screen": "board"})
+    command_log.update(command_id, status="done", undo=result["undo"],
+                       response={"status": "done", "lines": [result["label"]]})
+
+    payload = day_board.board(start, _resolve_recipes_dir())
+    payload["undo"] = {"command_id": command_id, "label": result["label"]}
+    return jsonify(payload)
+
+
 @app.route('/api/week-board/<week>', methods=['GET'])
 @require_token
 @_ledger_error

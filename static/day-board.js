@@ -168,12 +168,142 @@
   }
 
   // ---------- moves ----------
+  function sourceOf(node) {
+    const cook_id = Number(node.dataset.cook);
+    if (node.dataset.kind === 'pile') {
+      return {kind: 'pile', cook_id, left: Number(node.dataset.count),
+              date: node.dataset.date || null};
+    }
+    return {kind: 'tile', cook_id, date: node.dataset.date, meal: node.dataset.meal,
+            count: Number(node.dataset.count)};
+  }
+
+  async function move(source, target, count) {
+    if (state.busy) return;
+    setBusy(true);
+    const body = {
+      source: {kind: source.kind, cook_id: source.cook_id,
+               date: source.date, meal: source.meal},
+      target, start: state.board.start};
+    if (count != null) body.count = count;
+    try {
+      const board = await send('POST', '/api/day-board/move', body);
+      state.board = board;
+      state.undo = board.undo;
+      render();
+      say(board.undo.label);
+    } catch (err) {
+      // A TypeError is the network, not the server: nothing reached the ledger.
+      say(err instanceof TypeError ? "Couldn't save. Nothing moved." : err.message, true);
+      await load(state.board.start);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function undo() {
+    if (!state.undo || state.busy) return;
+    const id = state.undo.command_id;
+    state.undo = null;
+    setBusy(true);
+    try {
+      await send('POST', `/api/command/${id}/undo`);
+      await load(state.board.start);
+      say('Undone.');
+    } catch (err) {
+      await load(state.board.start);
+      say(err instanceof TypeError ? "Couldn't reach KitchenOS. Nothing changed."
+                                   : "Can't undo: this meal changed since.", true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // Where a source goes. Drags and the tap sheet both end here.
+  function place(source, dest, point) {
+    let target;
+    if (dest.zone === 'day') target = {kind: 'day', date: dest.date};
+    else if (dest.zone === 'later') {
+      target = {kind: 'day', date: addDays(source.date || state.board.today, 7)};
+    } else target = {kind: dest.zone};                 // freezer, bin, pile
+    if (source.kind === 'tile') {
+      if (target.kind === 'day' && target.date === source.date) return;
+      if (target.kind !== 'day' && !(source.count > 0)) {
+        say('Nothing on this tile to move.', true);
+        return;
+      }
+      move(source, target);
+      return;
+    }
+    const amount = source.left <= 1 || target.kind !== 'day' ? source.left : 1;
+    move(source, target, amount);
+  }
+
+  // Pointer Events, no library. A press that travels 6 px is a drag; less is a tap.
+  let drag = null;
+  function onDown(e) {
+    if (state.busy || state.armed || e.button > 0 || !state.board) return;
+    const node = e.target.closest('[data-kind]');
+    if (!node) return;
+    drag = {node, id: e.pointerId, x0: e.clientX, y0: e.clientY,
+            moved: false, over: null, ghost: null};
+  }
+  function onMove(e) {
+    if (!drag || e.pointerId !== drag.id) return;
+    if (!drag.moved) {
+      if (Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) < 6) return;
+      drag.moved = true;
+      drag.ghost = drag.node.cloneNode(true);
+      drag.ghost.classList.add('db-ghost');
+      drag.ghost.removeAttribute('data-kind');
+      drag.ghost.setAttribute('aria-hidden', 'true');
+      document.body.append(drag.ghost);
+      drag.node.classList.add('is-dragging');
+      document.body.classList.add('db-dragging');
+    }
+    e.preventDefault();
+    drag.ghost.style.transform = `translate(${e.clientX}px, ${e.clientY}px)`;
+    const under = document.elementFromPoint(e.clientX, e.clientY);
+    const zone = under ? under.closest('[data-drop]') : null;
+    if (zone !== drag.over) {
+      if (drag.over) drag.over.classList.remove('is-over');
+      if (zone) zone.classList.add('is-over');
+      drag.over = zone;
+    }
+  }
+  function endDrag() {
+    if (!drag) return null;
+    const done = drag;
+    drag = null;
+    if (done.ghost) done.ghost.remove();
+    if (done.over) done.over.classList.remove('is-over');
+    done.node.classList.remove('is-dragging');
+    document.body.classList.remove('db-dragging');
+    return done;
+  }
+  function onUp(e) {
+    if (!drag || e.pointerId !== drag.id) return;
+    const done = endDrag();
+    if (!done.moved) return;                     // a tap: the click handler has it
+    // The click that follows a mouse drag must not open the sheet.
+    state.justDragged = true;
+    setTimeout(() => { state.justDragged = false; }, 0);
+    if (!done.over) return;
+    place(sourceOf(done.node),
+          {zone: done.over.dataset.drop, date: done.over.dataset.date},
+          {x: e.clientX, y: e.clientY});
+  }
 
   // ---------- sheets ----------
 
   // ---------- add meal ----------
 
   // ---------- wiring ----------
+  document.addEventListener('pointerdown', onDown);
+  document.addEventListener('pointermove', onMove, {passive: false});
+  document.addEventListener('pointerup', onUp);
+  document.addEventListener('pointercancel', endDrag);
+  $('db-undo').addEventListener('click', undo);
   $('db-prev').addEventListener('click', () => load(state.board.prev));
   $('db-next').addEventListener('click', () => load(state.board.next));
   $('db-today').addEventListener('click', () => load(''));
