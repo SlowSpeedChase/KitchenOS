@@ -787,7 +787,7 @@ class TestMoveItem:
 
 
 class TestFreezeItem:
-    def test_sets_freezer_frozen_and_clears_expiry(self, tmp_vault, tmp_db):
+    def test_sets_freezer_frozen_and_six_months(self, tmp_vault, tmp_db):
         add_items([InventoryItem(name="Chicken", quantity=1, unit="lb",
                                  category="meat", location="fridge",
                                  expires="2026-07-25")])
@@ -795,11 +795,11 @@ class TestFreezeItem:
         assert item is not None
         assert item.location == "freezer"
         assert item.category == "frozen"
-        assert item.expires is None
+        assert item.expires == (date.today() + timedelta(days=180)).isoformat()
         stored = read_inventory()[0]
         assert stored.location == "freezer"
         assert stored.category == "frozen"
-        assert stored.expires is None
+        assert stored.expires == (date.today() + timedelta(days=180)).isoformat()
 
     def test_merges_into_existing_freezer_row(self, tmp_vault, tmp_db):
         add_items([
@@ -950,13 +950,13 @@ class TestPureMutators:
         assert out[0].location_source == "manual"
         assert len(items) == 3
 
-    def test_apply_freeze_moves_sets_category_and_clears_expiry(self):
+    def test_apply_freeze_moves_sets_category_and_six_months(self):
         from lib.inventory import _apply_freeze
         items = self._items()
         out = _apply_freeze(items, [items[2]])
         assert out[0].location == "freezer"
         assert out[0].category == "frozen"
-        assert out[0].expires is None
+        assert out[0].expires == (date.today() + timedelta(days=180)).isoformat()
 
 
 class TestBulkApply:
@@ -1068,13 +1068,13 @@ class TestBulkApply:
         assert items[0].quantity == 3.0
         assert items[0].location == "pantry"
 
-    def test_bulk_freeze_sets_category_and_clears_expiry(self, tmp_vault, tmp_db):
+    def test_bulk_freeze_sets_category_and_six_months(self, tmp_vault, tmp_db):
         from lib.inventory import bulk_apply
         self._seed()
         out = bulk_apply("freeze", [self._ref("Kale", "bunch", "fridge")])
         assert out["items"][0].location == "freezer"
         assert out["items"][0].category == "frozen"
-        assert out["items"][0].expires is None
+        assert out["items"][0].expires == (date.today() + timedelta(days=180)).isoformat()
 
     def test_unit_is_part_of_the_address(self, tmp_vault, tmp_db):
         """The whole point of the fix: same name, different unit, different row."""
@@ -1414,10 +1414,30 @@ def test_moving_fresh_food_to_the_freezer_restarts_its_clock(tmp_db, tmp_vault):
     add_items([InventoryItem(name="Chicken thighs", quantity=1, unit="lb",
                              category="meat", location="fridge",
                              expires="2026-01-02"),
-               InventoryItem(name="Ice packs", quantity=1, category="other",
+               InventoryItem(name="Leftover sauce", quantity=1, category="other",
                              location="fridge")])
     move_item("Chicken thighs", "freezer")
-    move_item("Ice packs", "freezer")
+    move_item("Leftover sauce", "freezer")
     rows = {it.name: it for it in read_inventory()}
     assert rows["Chicken thighs"].expires == (date.today() + timedelta(days=180)).isoformat()
-    assert rows["Ice packs"].expires is None
+    # An undated row gets one too: everything in the freezer is dated.
+    assert rows["Leftover sauce"].expires == (date.today() + timedelta(days=180)).isoformat()
+
+
+def test_moving_onto_an_undated_freezer_row_dates_it(tmp_db, tmp_vault):
+    from lib.inventory import _apply_move
+
+    old = InventoryItem(name="Peas", quantity=1, unit="bag", location="freezer")
+    new = InventoryItem(name="Peas", quantity=1, unit="bag", location="fridge")
+    items = [old, new]
+    assert _apply_move(items, [new], "freezer") == [old]
+    assert old.expires == (date.today() + timedelta(days=180)).isoformat()
+
+
+@pytest.mark.parametrize("how", ["move", "freeze"])
+def test_a_pantry_staple_in_the_freezer_still_never_expires(how):
+    from lib.inventory import _apply_freeze, _apply_move
+
+    items = [InventoryItem(name="butter", quantity=1, location="fridge", source="staple")]
+    out = _apply_move(items, items[:], "freezer") if how == "move" else _apply_freeze(items, items[:])
+    assert out[0].expires is None
